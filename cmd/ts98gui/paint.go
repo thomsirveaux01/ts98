@@ -94,6 +94,13 @@ func (t theme) bevel(hdc win32.HDC, l, top, r, b int32, raised bool) {
 
 // drawClient paints the whole client area.
 func drawClient(hwnd win32.HWND, s *appState) {
+	// Snapshot under the lock. A fetch goroutine may be writing
+	// app.status while we paint, and a torn read here is a crash.
+	mu.Lock()
+	st := *s
+	mu.Unlock()
+	s = &st
+
 	var ps win32.PAINTSTRUCT
 	hdc := win32.BeginPaint(hwnd, &ps)
 	defer win32.EndPaint(hwnd, &ps)

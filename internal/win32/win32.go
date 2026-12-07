@@ -235,6 +235,7 @@ var (
 	pUpdateWindow     = proc(user32, "UpdateWindow")
 	pGetClientRect    = proc(user32, "GetClientRect")
 	pSetWindowTextA   = proc(user32, "SetWindowTextA")
+	pPostMessageA     = proc(user32, "PostMessageA")
 	pSetTimer         = proc(user32, "SetTimer")
 	pKillTimer        = proc(user32, "KillTimer")
 	pInvalidateRect   = proc(user32, "InvalidateRect")
@@ -525,3 +526,9 @@ func TranslateMessage(msg *MSG) { call1(pTranslateMessage, p(msg)) }
 
 // DispatchMessage hands a message to the window procedure.
 func DispatchMessage(msg *MSG) { call1(pDispatchMessageA, p(msg)) }
+// PostMessage queues a message to the window. This is how a worker goroutine
+// asks the message-loop thread to do something -- it is the ONLY safe way for
+// another goroutine to touch the UI.
+func PostMessage(hwnd HWND, msg uint32, wParam, lParam uintptr) {
+	call4(pPostMessageA, uintptr(hwnd), uintptr(msg), wParam, lParam)
+}

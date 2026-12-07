@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"sync"
 	"time"
 
 	"ts98/internal/tsapi"
@@ -91,7 +92,20 @@ func mark(s string) {
 	logf.Write(append([]byte(time.Now().Format("15:04:05 ")+"\n"), append([]byte(s), '\r', '\n')...))
 }
 
-var app appState
+// app holds everything the window draws. mu guards the fields a fetch
+// goroutine writes; the message-loop thread reads them while painting.
+var (
+	app  appState
+	mu   sync.Mutex
+	// fetching stops a second HTTP request starting before the first finishes.
+	fetching sync.Mutex //nolint:staticcheck // used as a TryLock gate
+)
+
+// Results handed from the fetch goroutine to the message loop by WM_REFRESH.
+var (
+	gotStatus *tsapi.Status
+	gotErr    string
+)
 
 func main() {
 	// Open the log first and recover around everything. Without this a crash
@@ -157,6 +171,7 @@ func main() {
 	// never drawn and the message loop never entered. The window should appear
 	// immediately and the timer should fetch; a slow or broken node must not
 	// be able to stop the UI from existing.
+	startFetch(hwnd)
 	mark("entering message loop")
 
 	var msg win32.MSG
@@ -190,8 +205,19 @@ func wndProc(hwnd win32.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 
 	case win32.WM_TIMER:
 		if wParam == timerID {
-			poll(hwnd)
+			startFetch(hwnd)
 		}
+		return 0
+
+	case win32.WM_REFRESH:
+		// The fetch goroutine is done. It has already put the result in app
+		// under mu; all we do is ask for a repaint on this thread.
+		mu.Lock()
+		app.status = gotStatus
+		app.err = gotErr
+		mu.Unlock()
+		win32.SetWindowText(hwnd, titleFor(app.status))
+		win32.InvalidateRect(hwnd, true)
 		return 0
 
 	case win32.WM_CLOSE:
@@ -211,36 +237,39 @@ func wndProc(hwnd win32.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 	return win32.DefWindowProc(hwnd, msg, wParam, lParam)
 }
 
-// poll fetches status and repaints.
+// startFetch begins a status fetch on its OWN goroutine.
 //
-// A failed fetch is shown as a failed fetch. The window must never keep
-// drawing a stale device list as though it were current -- that is the exact
-// lie the LocalAPI liveness work removed.
-func poll(hwnd win32.HWND) {
-	// Guarded: a fault in the HTTP path must not take the window down with
-	// it. The window is the product; the fetch is decoration.
-	defer func() {
-		if r := recover(); r != nil {
-			mark(fmt.Sprintf("poll recovered: %v", r))
-			app.err = "status fetch failed"
-			app.status = nil
-			win32.InvalidateRect(hwnd, true)
+// The fetch must NOT happen on the thread running the message loop. It used
+// to, and that is a bug with a very specific symptom: the HTTP GET blocks for
+// up to the client timeout whenever the node is not answering, so the message
+// loop stops servicing WM_PAINT and the window sits there half-drawn --
+// sidebar text clipped mid-word, detail pane blank. That is what the first VM
+// run showed after the window was uncovered.
+//
+// The fetch posts WM_REFRESH when it is done; the repaint happens on the
+// message-loop thread, where it belongs.
+func startFetch(hwnd win32.HWND) {
+	if !fetching.TryLock() {
+		return // a fetch is already in flight; the next tick will try again
+	}
+	go func() {
+		defer fetching.Unlock()
+		defer func() {
+			if r := recover(); r != nil {
+				mark(fmt.Sprintf("fetch recovered: %v", r))
+			}
+		}()
+
+		s, err := app.client.Status()
+		mu.Lock()
+		if err != nil {
+			gotStatus, gotErr = nil, "Not connected - run: ts98 up"
+		} else {
+			gotStatus, gotErr = s, ""
 		}
+		mu.Unlock()
+		win32.PostMessage(hwnd, win32.WM_REFRESH, 0, 0)
 	}()
-	s, err := app.client.Status()
-	if err != nil {
-		app.status = nil
-		app.err = "Not connected - run: ts98 up"
-		_ = err
-	} else {
-		app.status = s
-		app.err = ""
-	}
-	if app.selected >= len(app.rows()) {
-		app.selected = 0
-	}
-	win32.SetWindowText(hwnd, titleFor(app.status))
-	win32.InvalidateRect(hwnd, true)
 }
 
 func titleFor(s *tsapi.Status) string {
