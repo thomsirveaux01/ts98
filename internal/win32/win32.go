@@ -304,10 +304,22 @@ func call5(l *lazyProc, a, b, c, d, e uintptr) uintptr {
 
 // ---- strings ---------------------------------------------------------------
 
-// CString makes a NUL-terminated copy.
+// CString makes a NUL-terminated copy AND PINS it for the process lifetime.
+//
+// Pinning is not optional. We hand `&b[0]` to Win32 as a uintptr; the compiler
+// does not know the pointer escapes, so without a Go-visible reference the GC
+// is free to reuse the buffer while the OS still holds it. The symptom is not
+// a clean error -- it is a wild pointer, and on this guest it presented as an
+// invalid page fault with EIP landing in .rdata. That is the same hazard
+// already documented for spawn.CreateProcessA, where runtime.KeepAlive is
+// load-bearing, and it was missing here.
+//
+// The leak is deliberate and bounded: this process creates a handful of strings
+// and lives for one session.
 func CString(s string) []byte {
 	b := make([]byte, len(s)+1)
 	copy(b, s)
+	pin = append(pin, b)
 	return b
 }
 

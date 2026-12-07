@@ -80,12 +80,21 @@ const logPath = `C:\TS98GUI.LOG`
 
 var logf *os.File
 
+// echoStdout turns on progress tracing to stdout. OFF BY DEFAULT.
+//
+// A console write can BLOCK when the console window is in a bad state, and a
+// GUI that blocks its own message loop shows the animated-flag busy cursor --
+// which is what the human saw. Diagnostics must never be able to hang the
+// product; pass -trace when you want the noise.
+var echoStdout bool
+
+// noFetch disables the status-polling goroutine. See main().
+var noFetch bool
+
 func mark(s string) {
-	// Also go to stdout. Harmless no-op when the binary is built -H windowsgui
-	// (stdout is a dead handle there), and it is the ONLY way to see progress
-	// when it is built as a console program -- which is how we bisect a
-	// silent startup failure.
-	fmt.Fprint(os.Stdout, s+"\n")
+	if echoStdout {
+		fmt.Fprint(os.Stdout, s+"\n")
+	}
 	if logf == nil {
 		return
 	}
@@ -126,7 +135,14 @@ func main() {
 	mark("ts98gui starting")
 	fs := flag.NewFlagSet("ts98gui", flag.ContinueOnError)
 	addr := fs.String("api", "", "LocalAPI address (default 127.0.0.1:41112)")
+	trace := fs.Bool("trace", false, "also echo progress to stdout (console builds only)")
+	nofetch := fs.Bool("nofetch", false, "do not poll the node; draw an empty window")
 	fs.Parse(os.Args[1:])
+	echoStdout = *trace
+	// BISECT SWITCH. The window crashes on the guest and the only concurrency
+	// in this program is the fetch goroutine, so this flag isolates it: if the
+	// window runs stably with -nofetch, the fetch is implicated.
+	noFetch = *nofetch
 
 	app.client = tsapi.New(*addr)
 	mark("api client ready")
@@ -171,7 +187,9 @@ func main() {
 	// never drawn and the message loop never entered. The window should appear
 	// immediately and the timer should fetch; a slow or broken node must not
 	// be able to stop the UI from existing.
-	startFetch(hwnd)
+	if !noFetch {
+		startFetch(hwnd)
+	}
 	mark("entering message loop")
 
 	var msg win32.MSG
@@ -204,7 +222,7 @@ func wndProc(hwnd win32.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 
 	case win32.WM_TIMER:
-		if wParam == timerID {
+		if wParam == timerID && !noFetch {
 			startFetch(hwnd)
 		}
 		return 0

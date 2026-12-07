@@ -40,6 +40,25 @@ NPIDS="$(printf '%s\n' "$PIDS" | grep -c . || true)"
 PID="$PIDS"
 pgrep -f "vmpath.*$VMNAME" >/dev/null || die "pid $PID is not running $VMNAME"
 
+# ---- 0. GET THE GUEST OFF D: ----------------------------------------------
+#
+# MSCDEX will not re-read the disc while a process has D: as its working
+# directory. The guest then fails with:
+#
+#     Error Reading CD-ROM in Drive D:
+#     Please Insert CD-ROM <OLD VOLUME LABEL>
+#
+# and it looks exactly like "hot-swap does not work". It does; the guest just
+# cannot unmount a disc it is standing on. Move the prompt to C: first.
+#
+# This is why the first version of this script appeared to prove hot-swap
+# broken. It was not broken -- the prompt was sitting on D:.
+echo "move the guest's working directory off D: ..."
+cd /Users/andrew/.lmstudio/scratchpads/g2/vmprobes 2>/dev/null && \
+  [ -x ./ty.sh ] && { ./ty.sh "$PID" front || true; ./ty.sh "$PID" text 'c:' || true; \
+    sleep 0.3; ./ty.sh "$PID" key 36 || true; sleep 1; }
+
+
 # ---- 2. build or accept the ISO -------------------------------------------
 ISO=""
 if [ "${1:-}" = "--iso" ]; then
@@ -72,14 +91,14 @@ end tell
 delay 0.8
 tell application "System Events"
   set proc to first process whose unix id is $PID
-  tell proc to perform action "AXPress" of menu bar item "Media" of menu bar 1
+  tell proc to click menu bar item "Media" of menu bar 1
 end tell
 delay 0.8
 tell application "System Events"
   set proc to first process whose unix id is $PID
   repeat with m in (menu items of menu 1 of menu bar item "Media" of menu bar 1)
     if (name of m) contains "CD-ROM" then
-      tell m to perform action "AXPress"
+      tell m to click
       exit repeat
     end if
   end repeat
@@ -91,7 +110,7 @@ tell application "System Events"
     if (name of m) contains "CD-ROM" then
       repeat with s in (menu items of menu 1 of m)
         if (name of s) is "Image…" then
-          tell s to perform action "AXPress"
+          tell s to click
           return
         end if
       end repeat
