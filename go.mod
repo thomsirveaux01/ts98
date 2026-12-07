@@ -1,4 +1,4 @@
-module tsnet-hello
+module ts98
 
 go 1.27.4
 
