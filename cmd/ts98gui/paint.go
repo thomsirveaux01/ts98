@@ -73,7 +73,8 @@ func (t theme) textIn(hdc win32.HDC, s string, color uintptr, l, top, r, b int32
 	win32.SetTextColor(hdc, color)
 	win32.SetBkMode(hdc, win32.BK_TRANSPARENT)
 	win32.DrawText(hdc, s, &win32.RECT{Left: l, Top: top, Right: r, Bottom: b},
-		uint32(win32.DT_SINGLELINE|win32.DT_CALCRECT))
+		// DT_CALCRECT would MEASURE and not draw. See win32.go.
+		uint32(win32.DT_SINGLELINE|win32.DT_NOPREFIX))
 }
 
 // bevel draws a 1px raised or sunken edge, the way Win98 draws panels.

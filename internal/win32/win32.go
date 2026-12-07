@@ -31,8 +31,9 @@ import (
 )
 
 var (
-	user32 = syscall.NewLazyDLL("user32.dll")
-	gdi32  = syscall.NewLazyDLL("gdi32.dll")
+	kernel32 = syscall.NewLazyDLL("kernel32.dll")
+	user32   = syscall.NewLazyDLL("user32.dll")
+	gdi32    = syscall.NewLazyDLL("gdi32.dll")
 )
 
 type (
@@ -126,19 +127,29 @@ const (
 
 	// System colour indices for SysColorBrush. Using these rather than
 	// hard-coded RGB is what makes the window follow the system theme.
-	COLOR_WINDOW       = 2
-	COLOR_CAPTIONTEXT  = 3
-	COLOR_BTNTEXT      = 12
-	COLOR_3DFACE       = 15
-	COLOR_3DSHADOW     = 17
-	COLOR_3DLIGHT      = 20
-	COLOR_HIGHLIGHT    = 21
-	COLOR_HIGHLIGHTTXT = 22
+	// VERIFIED 2026-12-07 against winuser.h and MS Learn, NOT from memory.
+	// The first version of this block was wrong in six of eight places and
+	// painted the sidebar header black. Do not re-derive these by hand.
+	COLOR_ACTIVECAPTION = 2
+	COLOR_WINDOW        = 5
+	COLOR_CAPTIONTEXT   = 9
+	COLOR_HIGHLIGHT     = 13
+	COLOR_HIGHLIGHTTXT  = 14
+	COLOR_3DFACE        = 15 // == COLOR_BTNFACE
+	COLOR_3DSHADOW      = 16 // == COLOR_BTNSHADOW
+	COLOR_BTNTEXT       = 18
+	COLOR_3DHILIGHT     = 20 // == COLOR_BTNHIGHLIGHT
+	COLOR_3DLIGHT       = 22
 
 	DT_SINGLELINE = 0x00000020
 	DT_VCENTER    = 0x00000004
-	DT_CALCRECT   = 0x00000400
+	DT_NOPREFIX   = 0x00000800
 	DT_ENDELLIPS  = 0x00008000
+	// DT_CALCRECT is NOT a drawing flag. MS Learn, DrawText: "DrawText returns
+	// the height of the formatted text but does not draw the text." Passing it
+	// made the whole window render with no text at all (measured 2026-12-07).
+	// Named so nobody re-adds it by accident.
+	DT_CALCRECT_MEASURE_ONLY = 0x00000400
 
 	WHITE_BRUSH = 0
 	BLACK_BRUSH = 3
@@ -150,15 +161,67 @@ const (
 
 // ---- procedure lookup ------------------------------------------------------
 
-func proc(lib *syscall.LazyDLL, name string) *syscall.LazyProc {
-	p := lib.NewProc(name)
-	// Resolve eagerly, so a missing API panics at startup with its name rather
-	// than faulting at first use somewhere far from the cause.
-	if err := p.Find(); err != nil {
-		panic("win32: missing " + name + ": " + err.Error())
-	}
-	return p
+// lazyProc resolves an entry point on first USE, not at package init.
+//
+// This is not a micro-optimisation. Eager resolution panics during package
+// init, which runs BEFORE main() -- before the caller can open a log file or
+// install a recover(). On a GUI-subsystem binary, where stderr is a dead
+// handle, that panic is completely silent: the process vanishes with no log,
+// no window and no error. That is exactly how the first VM run of ts98gui
+// behaved, and we could not tell which of ~25 entry points was responsible.
+//
+// Resolving lazily turns "the whole program died at startup" into "this one
+// call is unavailable", recorded where the caller can read it.
+type lazyProc struct {
+	lib  *syscall.LazyDLL
+	name string
+	p    *syscall.LazyProc
+	err  error
 }
+
+// resolve performs LoadLibrary+GetProcAddress once and remembers the result.
+func (l *lazyProc) resolve() *syscall.LazyProc {
+	if l.p == nil {
+		p := l.lib.NewProc(l.name)
+		if err := p.Find(); err != nil {
+			l.err = err
+			return nil
+		}
+		l.p = p
+	}
+	return l.p
+}
+
+// missing lists every entry point that failed to resolve, so a caller that is
+// about to give up can say WHICH api was unavailable instead of failing blind.
+func (l *lazyProc) missing() []string {
+	_ = l.resolve()
+	if l.err != nil {
+		return []string{l.name + ": " + l.err.Error()}
+	}
+	return nil
+}
+
+func proc(lib *syscall.LazyDLL, name string) *lazyProc {
+	l := &lazyProc{lib: lib, name: name}
+	allProcs = append(allProcs, l)
+	return l
+}
+
+// Missing reports every entry point in this package that the guest does not
+// have. Empty on a working system.
+func Missing() []string {
+	var out []string
+	for _, l := range allProcs {
+		if m := l.missing(); len(m) > 0 {
+			out = append(out, m...)
+		}
+	}
+	return out
+}
+
+// allProcs is every entry point this package binds, in declaration order.
+var allProcs []*lazyProc
 
 var (
 	pRegisterClassExA = proc(user32, "RegisterClassExA")
@@ -187,30 +250,53 @@ var (
 	pSetBkMode        = proc(gdi32, "SetBkMode")
 	pSetTextColor     = proc(gdi32, "SetTextColor")
 	pGetTextMetricsA  = proc(gdi32, "GetTextMetricsA")
-	pGetModuleHandleA = proc(user32, "GetModuleHandleA")
+	// kernel32, NOT user32. GetModuleHandleA is absent from Win98's user32
+	// (measured #127, 2026-12-07). Binding it to the wrong DLL is silent:
+	// hInstance comes back 0 and the window still gets created.
+	pGetModuleHandleA = proc(kernel32, "GetModuleHandleA")
 )
 
-func call1(p *syscall.LazyProc, a uintptr) uintptr {
+func call1(l *lazyProc, a uintptr) uintptr {
+	p := l.resolve()
+	if p == nil {
+		return 0
+	}
 	r, _, _ := syscall.Syscall(p.Addr(), 1, a, 0, 0)
 	return r
 }
 
-func call2(p *syscall.LazyProc, a, b uintptr) uintptr {
+func call2(l *lazyProc, a, b uintptr) uintptr {
+	p := l.resolve()
+	if p == nil {
+		return 0
+	}
 	r, _, _ := syscall.Syscall(p.Addr(), 2, a, b, 0)
 	return r
 }
 
-func call3(p *syscall.LazyProc, a, b, c uintptr) uintptr {
+func call3(l *lazyProc, a, b, c uintptr) uintptr {
+	p := l.resolve()
+	if p == nil {
+		return 0
+	}
 	r, _, _ := syscall.Syscall(p.Addr(), 3, a, b, c)
 	return r
 }
 
-func call4(p *syscall.LazyProc, a, b, c, d uintptr) uintptr {
+func call4(l *lazyProc, a, b, c, d uintptr) uintptr {
+	p := l.resolve()
+	if p == nil {
+		return 0
+	}
 	r, _, _ := syscall.Syscall6(p.Addr(), 4, a, b, c, d, 0, 0)
 	return r
 }
 
-func call5(p *syscall.LazyProc, a, b, c, d, e uintptr) uintptr {
+func call5(l *lazyProc, a, b, c, d, e uintptr) uintptr {
+	p := l.resolve()
+	if p == nil {
+		return 0
+	}
 	r, _, _ := syscall.Syscall6(p.Addr(), 5, a, b, c, d, e, 0)
 	return r
 }
@@ -406,7 +492,11 @@ func CreateWindow(class, title string, style uint32, x, y, w, h uint32) HWND {
 	ttl := CString(title)
 	pinIt(cls)
 	pinIt(ttl)
-	r, _, _ := syscall.Syscall12(pCreateWindowExA.Addr(), 12,
+	pex := pCreateWindowExA.resolve()
+	if pex == nil {
+		return 0
+	}
+	r, _, _ := syscall.Syscall12(pex.Addr(), 12,
 		0, // dwExStyle
 		ptr(cls),
 		ptr(ttl),
@@ -422,7 +512,11 @@ func CreateWindow(class, title string, style uint32, x, y, w, h uint32) HWND {
 
 // GetMessage waits for a message. Returns 0 to quit, -1 on error.
 func GetMessage(msg *MSG) int32 {
-	r, _, _ := syscall.Syscall(pGetMessageA.Addr(), 2, p(msg), 0, 0)
+	gm := pGetMessageA.resolve()
+	if gm == nil {
+		return -1
+	}
+	r, _, _ := syscall.Syscall(gm.Addr(), 2, p(msg), 0, 0)
 	return int32(r)
 }
 

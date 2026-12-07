@@ -23,6 +23,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime"
 	"time"
 
 	"ts98/internal/tsapi"
@@ -67,14 +68,63 @@ func (s *appState) rows() []row {
 	return out
 }
 
+// logPath is where the GUI records how far it got.
+//
+// A GUI-subsystem binary has no console, so a Go panic at startup vanishes
+// without a trace -- which is exactly what happened on the first VM run of
+// ts98gui: the batch file returned to a prompt with no output and no error.
+// A log file written BEFORE the first Win32 call is the only way to see where
+// a silent startup dies.
+const logPath = `C:\TS98GUI.LOG`
+
+var logf *os.File
+
+func mark(s string) {
+	// Also go to stdout. Harmless no-op when the binary is built -H windowsgui
+	// (stdout is a dead handle there), and it is the ONLY way to see progress
+	// when it is built as a console program -- which is how we bisect a
+	// silent startup failure.
+	fmt.Fprint(os.Stdout, s+"\n")
+	if logf == nil {
+		return
+	}
+	logf.Write(append([]byte(time.Now().Format("15:04:05 ")+"\n"), append([]byte(s), '\r', '\n')...))
+}
+
 var app appState
 
 func main() {
+	// Open the log first and recover around everything. Without this a crash
+	// is invisible: no console, no dialog, no trace.
+	if f, err := os.OpenFile(logPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0); err == nil {
+		logf = f
+		defer logf.Close()
+	} else {
+		mark("cannot open " + logPath + ": " + err.Error())
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			mark(fmt.Sprintf("PANIC: %v", r))
+			mark(fmt.Sprintf("stack: %s", debugStack()))
+		}
+	}()
+
+	mark("ts98gui starting")
 	fs := flag.NewFlagSet("ts98gui", flag.ContinueOnError)
 	addr := fs.String("api", "", "LocalAPI address (default 127.0.0.1:41112)")
 	fs.Parse(os.Args[1:])
 
 	app.client = tsapi.New(*addr)
+	mark("api client ready")
+
+	// Name every entry point the guest lacks BEFORE using any of them. If one
+	// is missing the window will not appear, and this is the only place that
+	// says which one.
+	if m := win32.Missing(); len(m) > 0 {
+		mark(fmt.Sprintf("MISSING WIN32 API: %v", m))
+	} else {
+		mark("all win32 entry points resolve")
+	}
 
 	win32.SetClass(wndProc)
 	win32.RegisterClass(win32.Class{
@@ -82,21 +132,32 @@ func main() {
 		WndProc:    wndProc,
 		Background: win32.SysColorBrush(win32.COLOR_3DFACE),
 	})
+	mark("class registered")
 
 	hwnd := win32.CreateWindow(className, "Tailscale",
 		win32.WS_OVERLAPPED, win32.CW_USEDEFAULT, win32.CW_USEDEFAULT, 660, 440)
 	if hwnd == 0 {
+		mark("CreateWindow FAILED")
 		fmt.Fprintln(os.Stderr, "ts98gui: CreateWindow failed")
 		os.Exit(1)
 	}
+	mark(fmt.Sprintf("window created hwnd=%#x", uint32(hwnd)))
 
+	// Marked individually: the first VM run died somewhere in here and the
+	// log stopped at "window created" with no further word.
 	win32.SetTimer(hwnd, timerID, refreshMS)
+	mark("timer set")
 	win32.ShowWindow(hwnd, win32.SW_SHOWNORMAL)
+	mark("shown")
 	win32.UpdateWindow(hwnd)
+	mark("updated")
 
-	// First fetch before the loop starts, so the window is never blank on
-	// arrival.
-	poll(hwnd)
+	// Do NOT fetch before entering the loop. The first VM run did, and the
+	// process died inside poll() -- the netpoll HTTP path -- with the window
+	// never drawn and the message loop never entered. The window should appear
+	// immediately and the timer should fetch; a slow or broken node must not
+	// be able to stop the UI from existing.
+	mark("entering message loop")
 
 	var msg win32.MSG
 	for {
@@ -112,6 +173,14 @@ func main() {
 		win32.DispatchMessage(&msg)
 	}
 	win32.KillTimer(hwnd, timerID)
+	mark("message loop exited")
+}
+
+// debugStack returns the current goroutine stack, for the panic log only.
+func debugStack() string {
+	buf := make([]byte, 8192)
+	n := runtime.Stack(buf, false)
+	return string(buf[:n])
 }
 
 func wndProc(hwnd win32.HWND, msg uint32, wParam, lParam uintptr) uintptr {
@@ -148,6 +217,16 @@ func wndProc(hwnd win32.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 // drawing a stale device list as though it were current -- that is the exact
 // lie the LocalAPI liveness work removed.
 func poll(hwnd win32.HWND) {
+	// Guarded: a fault in the HTTP path must not take the window down with
+	// it. The window is the product; the fetch is decoration.
+	defer func() {
+		if r := recover(); r != nil {
+			mark(fmt.Sprintf("poll recovered: %v", r))
+			app.err = "status fetch failed"
+			app.status = nil
+			win32.InvalidateRect(hwnd, true)
+		}
+	}()
 	s, err := app.client.Status()
 	if err != nil {
 		app.status = nil
