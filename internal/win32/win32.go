@@ -53,6 +53,18 @@ type RECT struct{ Left, Top, Right, Bottom int32 }
 
 // MSG is the win32 message structure. Field ORDER matters: this is a memory
 // image, not a bag of named values.
+//
+// lPrivate is NOT optional padding. MS Learn, MSG (winuser.h) declares:
+// HWND, UINT message, WPARAM, LPARAM, DWORD time, POINT pt, DWORD lPrivate
+// -- 4+4+4+4+4+8+4 = 32 bytes. Without lPrivate the struct was 28, so
+// GetMessageA wrote 4 bytes past the end of it on every message the loop
+// pulled off the queue.
+//
+// The documented minimum client for lPrivate is Windows 2000, and it is
+// plausible Win98's user32 stops at 28. Modelling it anyway is safe both
+// ways: if the system writes fewer bytes than we provide nothing happens; if
+// it writes all 32 and we only gave it 28 we corrupt our own stack. Never
+// size a foreign struct to the smallest guess.
 type MSG struct {
 	HWND    HWND
 	Message uint32
@@ -60,6 +72,8 @@ type MSG struct {
 	LParam  uintptr
 	Time    uint32
 	Pt      POINT
+	// lPrivate belongs to the system. Never read it, never write it.
+	lPrivate uint32
 }
 
 // WNDCLASSEX describes a window class. cbSize is first and the OS uses it to
@@ -80,12 +94,19 @@ type WNDCLASSEX struct {
 }
 
 // PAINTSTRUCT is filled in by BeginPaint and handed back to EndPaint.
+//
+// rgbReserved is the whole point of this struct being 64 bytes and not 32.
+// MS Learn, PAINTSTRUCT (winuser.h): `BYTE rgbReserved[32]`, documented as
+// "Reserved; used internally by the system" -- i.e. the system writes it.
+// It was missing here, so BeginPaint wrote 64 bytes into a 32-byte Go stack
+// slot and smashed the caller's frame on every single WM_PAINT.
 type PAINTSTRUCT struct {
 	Hdc          HDC
 	Erase        int32
 	PaintRect    RECT
 	Restore      int32
 	fIncExternal int32
+	rgbReserved  [32]byte
 }
 
 // TEXTMETRIC gives real font metrics, so layout follows the system font.
@@ -94,8 +115,12 @@ type TEXTMETRIC struct {
 	TmInternalLeading, TmExternalLeading, TmAveCharWidth, TmMaxCharWidth  int32
 	TmWeight, TmOverhang                                                  int32
 	TmDigitizedAspectX, TmDigitizedAspectY                                int32
-	TmFirstChar, TmLastChar, TmDefaultChar, TmBreakChar                   uint16
-	TmItalic, TmUnderlined, TmStruckOut, TmPitchAndFamily, TmCharSet      byte
+	// The first four are BYTE, not WORD. MS Learn, TEXTMETRICA (wingdi.h):
+	// tmFirstChar, tmLastChar, tmDefaultChar, tmBreakChar are all BYTE, as
+	// are the five flags after them. Declared as uint16 the struct was 4
+	// bytes too large AND every flag field read the wrong byte.
+	TmFirstChar, TmLastChar, TmDefaultChar, TmBreakChar              byte
+	TmItalic, TmUnderlined, TmStruckOut, TmPitchAndFamily, TmCharSet byte
 }
 
 // WndProc is a window procedure. All arguments are uintptr because that is the
@@ -480,6 +505,52 @@ func RegisterClass(c Class) {
 		panic("win32: RegisterClassExA failed for " + c.Name)
 	}
 }
+
+// ---- layout pins -----------------------------------------------------------
+//
+// A Win32 struct declared the wrong size is not a cosmetic bug. The OS fills
+// in the WHOLE structure whether or not we modelled all of it, so a short
+// struct is a buffer overrun straight into the Go stack frame. That is what
+// killed the window: PAINTSTRUCT was 32 bytes and BeginPaint writes 64, so
+// every paint clobbered 32 bytes belonging to the code around it. The guest
+// reported it as an invalid page fault at an address in .text, which reads
+// like "we jumped into data" but is really "we dereferenced a pointer that
+// the overrun had already destroyed".
+//
+// These are COMPILE-TIME checks, not runtime tests, which is the only kind
+// that is any use here: the guest is the one place we cannot run a unit
+// test. An array type with a negative length is a compile error, so a
+// mis-sized struct cannot be built, let alone shipped.
+//
+// Each pair catches one direction: the first fails if the struct is SMALLER
+// than the header says (the dangerous one), the second if it is LARGER (a
+// layout mistake, harmless at runtime but wrong).
+//
+// Sizes are from the MS Learn structure pages, not from memory. If one ever
+// needs changing, change the number and the citation together.
+const (
+	sizePOINT        = 8  // two LONGs
+	sizeRECT         = 16 // four LONGs
+	sizeMSG          = 32 // ... + DWORD lPrivate
+	sizePAINTSTRUCT  = 64 // ... + BYTE rgbReserved[32]
+	sizeTEXTMETRIC   = 56 // 11 LONGs + 9 BYTEs, padded to a 4-byte boundary
+	sizeWNDCLASSEX   = 48 // twelve 4-byte members
+)
+
+type (
+	_ [int(unsafe.Sizeof(POINT{})) - sizePOINT]byte
+	_ [sizePOINT - int(unsafe.Sizeof(POINT{}))]byte
+	_ [int(unsafe.Sizeof(RECT{})) - sizeRECT]byte
+	_ [sizeRECT - int(unsafe.Sizeof(RECT{}))]byte
+	_ [int(unsafe.Sizeof(MSG{})) - sizeMSG]byte
+	_ [sizeMSG - int(unsafe.Sizeof(MSG{}))]byte
+	_ [int(unsafe.Sizeof(PAINTSTRUCT{})) - sizePAINTSTRUCT]byte
+	_ [sizePAINTSTRUCT - int(unsafe.Sizeof(PAINTSTRUCT{}))]byte
+	_ [int(unsafe.Sizeof(TEXTMETRIC{})) - sizeTEXTMETRIC]byte
+	_ [sizeTEXTMETRIC - int(unsafe.Sizeof(TEXTMETRIC{}))]byte
+	_ [int(unsafe.Sizeof(WNDCLASSEX{})) - sizeWNDCLASSEX]byte
+	_ [sizeWNDCLASSEX - int(unsafe.Sizeof(WNDCLASSEX{}))]byte
+)
 
 // idcArrow is the standard arrow cursor resource id.
 const idcArrow = uintptr(32512)

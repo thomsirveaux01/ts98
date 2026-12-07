@@ -78,7 +78,14 @@ func (s *appState) rows() []row {
 // a silent startup dies.
 const logPath = `C:\TS98GUI.LOG`
 
-var logf *os.File
+var (
+	logf *os.File
+	// logMu serialises mark(). The fetch goroutine calls it too, so without
+	// this two goroutines can interleave a timestamp with another goroutine's
+	// text and the log lies about the order events happened in -- which is the
+	// only thing the log is for.
+	logMu sync.Mutex
+)
 
 // echoStdout turns on progress tracing to stdout. OFF BY DEFAULT.
 //
@@ -95,6 +102,8 @@ func mark(s string) {
 	if echoStdout {
 		fmt.Fprint(os.Stdout, s+"\n")
 	}
+	logMu.Lock()
+	defer logMu.Unlock()
 	if logf == nil {
 		return
 	}
