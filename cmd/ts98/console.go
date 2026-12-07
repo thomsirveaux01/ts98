@@ -1,5 +1,5 @@
-// Copyright 2026 Tailscale headless contributors
-// SPDX-License-Identifier: BSD-3-Clause
+// Copyright (c) 2026 the ts98 authors. MIT licensed -- see LICENSE.
+// SPDX-License-Identifier: MIT
 
 //go:build windows
 
