@@ -1,4 +1,4 @@
-// Copyright (c) 2026 the ts98 authors. MIT licensed -- see LICENSE.
+// Copyright (c) 2026 Andrew Cunningham. MIT licensed -- see LICENSE.
 // SPDX-License-Identifier: MIT
 
 //go:build windows

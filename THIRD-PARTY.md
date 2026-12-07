@@ -13,7 +13,7 @@ the source — that mistake has already been made once here.
 | **`golang.org/x/sys`** | BSD 3-Clause | Copyright 2009 The Go Authors | Forked. Stays BSD-3. |
 | **`wireguard-go`** | MIT | (standard MIT) | Forked. Stays MIT. |
 | **SoftEther VPN — `Neo9x_x86.sys`** | Apache 2.0 | Copyright (c) Daiyuu Nobori, SoftEther Project at University of Tsukuba, and SoftEther Corporation | **Used unmodified** as an installed runtime dependency. Not linked, not modified. |
-| **This repository's own code** | MIT | the ts98 authors | `cmd/ts98`, `probe/`, the build harness. |
+| **This repository's own code** | MIT | Andrew Cunningham | `cmd/ts98`, `probe/`, the build harness. |
 
 ## Consequences worth stating plainly
 
