@@ -24,8 +24,16 @@ SOFTWARE.
 
 SCOPE OF THIS LICENSE
 
-This license covers the code in THIS repository that we wrote: the ts98 client
-(cmd/ts98), the Win98 test probes (probe/), and the build harness.
+This license covers the code in THIS repository that we wrote:
+
+  cmd/ts98   - the Windows 98 Tailscale client
+  net/neotun - the tun.Device over SoftEther's Neo9x virtual adapter
+  probe/     - the Win98 test probes
+  - the build harness
+
+`net/neotun` was moved here from inside the tailscale fork on 2026-12-07: it is
+our own code and does not belong in a fork of upstream. It imports only
+`wireguard-go/tun` and the standard library.
 
 It does NOT cover, and cannot relicense:
 

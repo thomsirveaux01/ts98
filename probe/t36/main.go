@@ -31,7 +31,7 @@ import (
 	"os"
 	"time"
 
-	"tailscale.com/net/neotun"
+	"ts98/net/neotun"
 )
 
 const logPath = "C:\\T36LOG.TXT"

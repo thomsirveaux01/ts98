@@ -25,7 +25,7 @@ import (
 	"encoding/binary"
 
 	"github.com/tailscale/wireguard-go/tun"
-	"tailscale.com/net/neotun"
+	"ts98/net/neotun"
 	"fmt"
 	"io"
 	"net"
