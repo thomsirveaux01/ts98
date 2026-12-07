@@ -1,0 +1,433 @@
+// Copyright (c) 2026 Andrew Cunningham. MIT licensed -- see LICENSE.
+// SPDX-License-Identifier: MIT
+
+//go:build windows
+
+// Package win32 is the raw-Win32 layer the ts98 window needs, behind plain Go
+// signatures so that no caller has to touch unsafe.
+//
+// WHY RAW SYSCALLS AND NOT A BINDING LIBRARY
+//
+// The usual Go options are a binding library or cgo. Both are out: cgo does not
+// work in this toolchain, and a binding drags in a dependency surface that has
+// never run on a 233 MHz PII. Everything here is a LazyDLL procedure plus a
+// struct whose layout is copied from the Win32 headers.
+//
+// EVERY ENTRY POINT IS THE A (ANSI) SUFFIX. The W variants are stubs on this
+// guest -- CreateProcessW returns #120 ERROR_CALL_NOT_IMPLEMENTED and the
+// registry W forms are #120 too (docs/18). Assume W is unavailable unless
+// measured otherwise.
+//
+// SCOPE: one window, painted by hand with GDI. No common controls, no COM.
+//
+// Deliberately NOT wrapped: DrawEdge. Its style constants are easy to misremember
+// from the headers and a wrong value draws the wrong bevel rather than failing
+// loudly. gui.drawBevel uses FillRect instead, which is fully under our control.
+package win32
+
+import (
+	"syscall"
+	"unsafe"
+)
+
+var (
+	user32 = syscall.NewLazyDLL("user32.dll")
+	gdi32  = syscall.NewLazyDLL("gdi32.dll")
+)
+
+type (
+	HWND      uintptr
+	HINSTANCE uintptr
+	HDC       uintptr
+	HGDIOBJ   uintptr
+	HBRUSH    uintptr
+	HFONT     uintptr
+	HICON     uintptr
+	HCURSOR   uintptr
+)
+
+type POINT struct{ X, Y int32 }
+
+type RECT struct{ Left, Top, Right, Bottom int32 }
+
+// MSG is the win32 message structure. Field ORDER matters: this is a memory
+// image, not a bag of named values.
+type MSG struct {
+	HWND    HWND
+	Message uint32
+	WParam  uintptr
+	LParam  uintptr
+	Time    uint32
+	Pt      POINT
+}
+
+// WNDCLASSEX describes a window class. cbSize is first and the OS uses it to
+// find the tail, exactly as with STARTUPINFO.
+type WNDCLASSEX struct {
+	Size       uint32
+	Style      uint32
+	WndProc    uintptr
+	Clsextra   int32
+	WndExtra   int32
+	Instance   HINSTANCE
+	Icon       HICON
+	Cursor     HCURSOR
+	Background HBRUSH
+	MenuName   *byte
+	ClassName  *byte
+	SmallIcon  HICON
+}
+
+// PAINTSTRUCT is filled in by BeginPaint and handed back to EndPaint.
+type PAINTSTRUCT struct {
+	Hdc          HDC
+	Erase        int32
+	PaintRect    RECT
+	Restore      int32
+	fIncExternal int32
+}
+
+// TEXTMETRIC gives real font metrics, so layout follows the system font.
+type TEXTMETRIC struct {
+	TmHeight, TmAscent, TmDescent                                         int32
+	TmInternalLeading, TmExternalLeading, TmAveCharWidth, TmMaxCharWidth  int32
+	TmWeight, TmOverhang                                                  int32
+	TmDigitizedAspectX, TmDigitizedAspectY                                int32
+	TmFirstChar, TmLastChar, TmDefaultChar, TmBreakChar                   uint16
+	TmItalic, TmUnderlined, TmStruckOut, TmPitchAndFamily, TmCharSet      byte
+}
+
+// WndProc is a window procedure. All arguments are uintptr because that is the
+// ABI; callers cast.
+type WndProc func(hwnd HWND, msg uint32, wParam, lParam uintptr) uintptr
+
+// ---- message ids and constants ---------------------------------------------
+
+const (
+	WS_OVERLAPPED = 0x00CF0000 // overlapped + caption + sysmenu + thickframe + min/max
+
+	SW_SHOWNORMAL    = 1
+	SW_SHOWMINIMIZED = 2
+
+	WM_CREATE  = 0x0001
+	WM_DESTROY = 0x0002
+	WM_PAINT   = 0x000F
+	WM_CLOSE   = 0x0010
+	WM_COMMAND = 0x0111
+
+	WM_TIMER   = 0x0113
+
+	WM_USER    = 0x0400
+	WM_REFRESH = WM_USER + 1
+
+	// CW_USEDEFAULT lets the system choose a position and size. Typed as
+	// uint32 because 0x80000000 does not fit in a signed int32.
+	CW_USEDEFAULT = uint32(0x80000000)
+
+	// System colour indices for SysColorBrush. Using these rather than
+	// hard-coded RGB is what makes the window follow the system theme.
+	COLOR_WINDOW       = 2
+	COLOR_CAPTIONTEXT  = 3
+	COLOR_BTNTEXT      = 12
+	COLOR_3DFACE       = 15
+	COLOR_3DSHADOW     = 17
+	COLOR_3DLIGHT      = 20
+	COLOR_HIGHLIGHT    = 21
+	COLOR_HIGHLIGHTTXT = 22
+
+	DT_SINGLELINE = 0x00000020
+	DT_VCENTER    = 0x00000004
+	DT_CALCRECT   = 0x00000400
+	DT_ENDELLIPS  = 0x00008000
+
+	WHITE_BRUSH = 0
+	BLACK_BRUSH = 3
+	NULL_BRUSH  = 5
+	GUI_FONT    = 17
+
+	BK_TRANSPARENT = 1
+)
+
+// ---- procedure lookup ------------------------------------------------------
+
+func proc(lib *syscall.LazyDLL, name string) *syscall.LazyProc {
+	p := lib.NewProc(name)
+	// Resolve eagerly, so a missing API panics at startup with its name rather
+	// than faulting at first use somewhere far from the cause.
+	if err := p.Find(); err != nil {
+		panic("win32: missing " + name + ": " + err.Error())
+	}
+	return p
+}
+
+var (
+	pRegisterClassExA = proc(user32, "RegisterClassExA")
+	pCreateWindowExA  = proc(user32, "CreateWindowExA")
+	pDefWindowProcA   = proc(user32, "DefWindowProcA")
+	pGetMessageA      = proc(user32, "GetMessageA")
+	pTranslateMessage = proc(user32, "TranslateMessage")
+	pDispatchMessageA = proc(user32, "DispatchMessageA")
+	pPostQuitMessage  = proc(user32, "PostQuitMessage")
+	pShowWindow       = proc(user32, "ShowWindow")
+	pUpdateWindow     = proc(user32, "UpdateWindow")
+	pGetClientRect    = proc(user32, "GetClientRect")
+	pSetWindowTextA   = proc(user32, "SetWindowTextA")
+	pSetTimer         = proc(user32, "SetTimer")
+	pKillTimer        = proc(user32, "KillTimer")
+	pInvalidateRect   = proc(user32, "InvalidateRect")
+	pGetSysColorBrush = proc(user32, "GetSysColorBrush")
+	pGetSysColor     = proc(user32, "GetSysColor")
+	pLoadCursorA      = proc(user32, "LoadCursorA")
+	pBeginPaint       = proc(user32, "BeginPaint")
+	pEndPaint         = proc(user32, "EndPaint")
+	pFillRect         = proc(user32, "FillRect")
+	pDrawTextA        = proc(user32, "DrawTextA")
+	pGetStockObject   = proc(gdi32, "GetStockObject")
+	pSelectObject     = proc(gdi32, "SelectObject")
+	pSetBkMode        = proc(gdi32, "SetBkMode")
+	pSetTextColor     = proc(gdi32, "SetTextColor")
+	pGetTextMetricsA  = proc(gdi32, "GetTextMetricsA")
+	pGetModuleHandleA = proc(user32, "GetModuleHandleA")
+)
+
+func call1(p *syscall.LazyProc, a uintptr) uintptr {
+	r, _, _ := syscall.Syscall(p.Addr(), 1, a, 0, 0)
+	return r
+}
+
+func call2(p *syscall.LazyProc, a, b uintptr) uintptr {
+	r, _, _ := syscall.Syscall(p.Addr(), 2, a, b, 0)
+	return r
+}
+
+func call3(p *syscall.LazyProc, a, b, c uintptr) uintptr {
+	r, _, _ := syscall.Syscall(p.Addr(), 3, a, b, c)
+	return r
+}
+
+func call4(p *syscall.LazyProc, a, b, c, d uintptr) uintptr {
+	r, _, _ := syscall.Syscall6(p.Addr(), 4, a, b, c, d, 0, 0)
+	return r
+}
+
+func call5(p *syscall.LazyProc, a, b, c, d, e uintptr) uintptr {
+	r, _, _ := syscall.Syscall6(p.Addr(), 5, a, b, c, d, e, 0)
+	return r
+}
+
+// ---- strings ---------------------------------------------------------------
+
+// CString makes a NUL-terminated copy.
+func CString(s string) []byte {
+	b := make([]byte, len(s)+1)
+	copy(b, s)
+	return b
+}
+
+func ptr(b []byte) uintptr {
+	if len(b) == 0 {
+		return 0
+	}
+	return uintptr(unsafe.Pointer(&b[0]))
+}
+
+// p converts a typed pointer to the raw form the API wants. It is generic over
+// the argument only so the conversion happens here, once, rather than in every
+// caller; each site passes a concrete pointer type.
+func p[T any](v *T) uintptr { return uintptr(unsafe.Pointer(v)) }
+
+// ---- GDI -------------------------------------------------------------------
+
+// SysColorBrush returns a theme BRUSH for a COLOR_ index, for FillRect.
+func SysColorBrush(idx int32) HBRUSH { return HBRUSH(call1(pGetSysColorBrush, uintptr(idx))) }
+
+// SysColor returns the theme COLOUR (a COLORREF) for a COLOR_ index, for text.
+//
+// Brush and colour are separate things and must not be confused: passing a
+// brush handle where SetTextColor wants a COLORREF draws in garbage.
+func SysColor(idx int32) uintptr { return call1(pGetSysColor, uintptr(idx)) }
+
+// StockObject returns WHITE_BRUSH, GUI_FONT, etc.
+func StockObject(idx int32) HGDIOBJ { return HGDIOBJ(call1(pGetStockObject, uintptr(idx))) }
+
+// SelectObject puts a font or brush in a DC and returns the one it replaced.
+func SelectObject(hdc HDC, o HGDIOBJ) HGDIOBJ {
+	return HGDIOBJ(call2(pSelectObject, uintptr(hdc), uintptr(o)))
+}
+
+// FillRect paints a rectangle. Three arguments: DC, rect, brush.
+func FillRect(hdc HDC, r *RECT, brush HBRUSH) {
+	call3(pFillRect, uintptr(hdc), p(r), uintptr(brush))
+}
+
+// SetTextColor sets the foreground colour (a COLORREF).
+func SetTextColor(hdc HDC, rgb uintptr) { call2(pSetTextColor, uintptr(hdc), rgb) }
+
+// SetBkMode sets transparent (1) or opaque (2) background.
+func SetBkMode(hdc HDC, mode int32) { call2(pSetBkMode, uintptr(hdc), uintptr(mode)) }
+
+// GetTextMetrics measures the font currently selected in the DC.
+func GetTextMetrics(hdc HDC, tm *TEXTMETRIC) bool {
+	return call2(pGetTextMetricsA, uintptr(hdc), p(tm)) != 0
+}
+
+// DrawText draws text clipped to r. Returns the number of bytes drawn.
+func DrawText(hdc HDC, s string, r *RECT, flags uint32) int32 {
+	b := CString(s)
+	return int32(call5(pDrawTextA, uintptr(hdc), ptr(b), uintptr(int32(len(s))),
+		p(r), uintptr(flags)))
+}
+
+// ---- window ----------------------------------------------------------------
+
+// GetClientRect returns the client area in client coordinates.
+func GetClientRect(hwnd HWND) RECT {
+	var r RECT
+	call2(pGetClientRect, uintptr(hwnd), p(&r))
+	return r
+}
+
+// BeginPaint prepares a paint DC. Pass the same PAINTSTRUCT to EndPaint.
+func BeginPaint(hwnd HWND, ps *PAINTSTRUCT) HDC {
+	return HDC(call2(pBeginPaint, uintptr(hwnd), p(ps)))
+}
+
+// EndPaint finishes the paint and validates the region.
+func EndPaint(hwnd HWND, ps *PAINTSTRUCT) {
+	call2(pEndPaint, uintptr(hwnd), p(ps))
+}
+
+// SetWindowText changes the title bar text.
+func SetWindowText(hwnd HWND, s string) {
+	b := CString(s)
+	call2(pSetWindowTextA, uintptr(hwnd), ptr(b))
+}
+
+// InvalidateRect marks the client area dirty.
+func InvalidateRect(hwnd HWND, erase bool) {
+	e := uintptr(0)
+	if erase {
+		e = 1
+	}
+	call3(pInvalidateRect, uintptr(hwnd), 0, e)
+}
+
+// SetTimer starts a timer that posts WM_TIMER.
+func SetTimer(hwnd HWND, id uintptr, ms uint32) uintptr {
+	return call4(pSetTimer, uintptr(hwnd), id, uintptr(ms), 0)
+}
+
+// KillTimer stops a timer.
+func KillTimer(hwnd HWND, id uintptr) { call2(pKillTimer, uintptr(hwnd), id) }
+
+// ShowWindow shows, hides, minimises.
+func ShowWindow(hwnd HWND, cmd int32) { call2(pShowWindow, uintptr(hwnd), uintptr(cmd)) }
+
+// UpdateWindow forces an immediate WM_PAINT.
+func UpdateWindow(hwnd HWND) { call1(pUpdateWindow, uintptr(hwnd)) }
+
+// DefWindowProc handles everything we do not.
+func DefWindowProc(hwnd HWND, msg uint32, wParam, lParam uintptr) uintptr {
+	return call4(pDefWindowProcA, uintptr(hwnd), uintptr(msg), wParam, lParam)
+}
+
+// PostQuitMessage ends the message loop.
+func PostQuitMessage(code int32) { call1(pPostQuitMessage, uintptr(code)) }
+
+// ModuleHandle returns the instance handle. "" means this executable.
+func ModuleHandle() HINSTANCE {
+	return HINSTANCE(call1(pGetModuleHandleA, 0))
+}
+
+// Class holds the pieces of a window class we care about.
+type Class struct {
+	Name     string
+	WndProc  WndProc
+	Background HBRUSH
+	Cursor   HCURSOR
+}
+
+// pin stops the GC from collecting something the OS holds a raw pointer to.
+//
+// This is not decoration. RegisterClassExA stores the lpszClassName POINTER;
+// nothing in Go references that buffer afterwards, so without pinning it the GC
+// is free to reuse the memory and the window class silently corrupts. The same
+// hazard is why spawn.KeepAlive's buffers are kept alive across syscalls.
+var pin = make([]interface{}, 0, 16)
+
+func pinIt(v interface{}) { pin = append(pin, v) }
+
+// RegisterClass registers a window class. It panics on failure, which at
+// startup is the right behaviour: there is no window to fall back to.
+func RegisterClass(c Class) {
+	name := CString(c.Name)
+	pinIt(name)
+
+	cursor := c.Cursor
+	if cursor == 0 {
+		// IDC_ARROW as a resource id, the documented way to get the default.
+		cursor = HCURSOR(call2(pLoadCursorA, 0, idcArrow))
+	}
+
+	wc := WNDCLASSEX{
+		Size:       uint32(unsafe.Sizeof(WNDCLASSEX{})),
+		Instance:   ModuleHandle(),
+		WndProc:    syscall.NewCallback(wndProcThunk),
+		Cursor:     cursor,
+		Background: c.Background,
+		ClassName:  &name[0],
+	}
+	if call1(pRegisterClassExA, p(&wc)) == 0 {
+		panic("win32: RegisterClassExA failed for " + c.Name)
+	}
+}
+
+// idcArrow is the standard arrow cursor resource id.
+const idcArrow = uintptr(32512)
+
+// currentClass is the single window procedure the app registered. win32 only
+// ever needs one.
+var currentClass WndProc
+
+func wndProcThunk(hwnd, msg, wParam, lParam uintptr) uintptr {
+	if currentClass == nil {
+		return DefWindowProc(HWND(hwnd), uint32(msg), wParam, lParam)
+	}
+	return currentClass(HWND(hwnd), uint32(msg), wParam, lParam)
+}
+
+// SetClass records the procedure the thunk dispatches to.
+func SetClass(fn WndProc) { currentClass = fn }
+
+// CreateWindow makes the top-level window. CreateWindowExA takes twelve
+// arguments, so this cannot go through the small call helpers.
+func CreateWindow(class, title string, style uint32, x, y, w, h uint32) HWND {
+	cls := CString(class)
+	ttl := CString(title)
+	pinIt(cls)
+	pinIt(ttl)
+	r, _, _ := syscall.Syscall12(pCreateWindowExA.Addr(), 12,
+		0, // dwExStyle
+		ptr(cls),
+		ptr(ttl),
+		uintptr(style),
+		uintptr(x), uintptr(y), uintptr(w), uintptr(h),
+		0, // hWndParent
+		0, // hMenu
+		uintptr(ModuleHandle()),
+		0, // lpParam
+	)
+	return HWND(r)
+}
+
+// GetMessage waits for a message. Returns 0 to quit, -1 on error.
+func GetMessage(msg *MSG) int32 {
+	r, _, _ := syscall.Syscall(pGetMessageA.Addr(), 2, p(msg), 0, 0)
+	return int32(r)
+}
+
+// TranslateMessage turns key downs into character messages.
+func TranslateMessage(msg *MSG) { call1(pTranslateMessage, p(msg)) }
+
+// DispatchMessage hands a message to the window procedure.
+func DispatchMessage(msg *MSG) { call1(pDispatchMessageA, p(msg)) }

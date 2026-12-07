@@ -45,13 +45,15 @@ import (
 	"strings"
 	"time"
 
+	"ts98/internal/tsapi"
+
+	"tailscale.com/client/local"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tsnet"
 )
 
 const (
-	// Mirrors tailscaled's default LocalAPI port.
-	apiAddr = "127.0.0.1:41112"
+	apiAddr = tsapi.DefaultAddr
 	version = "ts98 0.1 (Go-98 fork)"
 )
 
@@ -75,17 +77,6 @@ func say(s string) {
 	logLine(s)
 }
 
-// peerJSON is what the GUI's device list is built from. Field names mirror the
-// Win11 Tailscale GUI's information architecture: name, addresses, status.
-type peerJSON struct {
-	HostName string   `json:"hostName"`
-	DNSName  string   `json:"dnsName"`
-	OS       string   `json:"os"`
-	IPs      []string `json:"ips"`
-	Online   bool     `json:"online"`
-	LastSeen string   `json:"lastSeen,omitempty"`
-	Tags     []string `json:"tags,omitempty"`
-}
 
 // peerOf maps an ipnstate peer onto the wire format.
 //
@@ -93,8 +84,8 @@ type peerJSON struct {
 // AddrPorts (ip:port), which is not the tailnet address -- reading Addrs as the
 // IP produced a wrong answer once already (docs/17 §8). TailscaleIPs is
 // []netip.Addr and is the one the GUI wants.
-func peerOf(p *ipnstate.PeerStatus) peerJSON {
-	out := peerJSON{}
+func peerOf(p *ipnstate.PeerStatus) tsapi.Peer {
+	out := tsapi.Peer{}
 	if p == nil {
 		return out
 	}
@@ -117,22 +108,53 @@ func peerOf(p *ipnstate.PeerStatus) peerJSON {
 	return out
 }
 
-type statusJSON struct {
-	Version   string     `json:"version"`
-	State     string     `json:"backendState"`
-	HostName  string     `json:"hostName"`
-	IPs       []string   `json:"ips"`
-	UptimeSec int64      `json:"uptimeSec"`
-	Self      peerJSON   `json:"self"`
-	Peers     []peerJSON `json:"peers"`
-}
+// localClient talks to the node's own LocalBackend IN PROCESS. tsnet exposes it
+// via Server.LocalClient(), and its Status() re-reads the netmap on every call,
+// which is what makes `ts98 status` (and therefore the GUI) live rather than a
+// snapshot frozen at `up` time.
+//
+// It was previously assumed tsnet had no way to re-read a running server; that
+// was wrong and cost the GUI its liveness. Verified present at
+// tsnet/tsnet.go:495 in the win9x branch.
+var localClient *local.Client
 
-// snap is the device list served by the LocalAPI. It is a SNAPSHOT taken when
-// `up` came online: tsnet's public API exposes no status/watch accessor, so
-// there is currently no way to re-read the netmap from a running server.
-// Refreshing the peer list therefore requires restarting the node. Do not let
-// the GUI imply this is live -- see rules.md.
-var snap statusJSON
+// liveStatus reads the current state straight from the backend.
+//
+// Uptime and the version are ours; everything else comes from the backend, so a
+// peer joining or dropping shows up on the next call without restarting `up`.
+func liveStatus() tsapi.Status {
+	s := tsapi.Status{Version: version, State: "Running", UptimeSec: int64(time.Since(started).Seconds())}
+	if localClient == nil {
+		s.State = "Starting"
+		return s
+	}
+	st, err := localClient.Status(context.Background())
+	if err != nil {
+		// The node is up but the backend cannot answer. Report that rather than
+		// serving a stale list, which is the lie this function exists to avoid.
+		s.State = "Error"
+		return s
+	}
+
+	s.State = st.BackendState
+	s.AuthURL = st.AuthURL
+	var ips []string
+	for _, a := range st.TailscaleIPs {
+		ips = append(ips, a.String())
+	}
+	s.IPs = ips
+	if st.Self != nil {
+		s.Self = peerOf(st.Self)
+		s.HostName = s.Self.HostName
+	}
+	for _, p := range st.Peer {
+		s.Peers = append(s.Peers, peerOf(p))
+	}
+	sort.Slice(s.Peers, func(i, j int) bool {
+		return strings.ToLower(s.Peers[i].HostName) < strings.ToLower(s.Peers[j].HostName)
+	})
+	return s
+}
 
 // ---- `ts98 up` -------------------------------------------------------------
 
@@ -188,22 +210,19 @@ func cmdUp(args []string) int {
 	}
 	say("tailscaleIPs=" + strings.Join(ips, ","))
 
-	// The device list. Status.Peer is keyed by public key and holds POINTERS.
-	snap = statusJSON{Version: version, State: "Running", HostName: *host, IPs: ips}
-	snap.Self = peerOf(st.Self)
-	for _, p := range st.Peer {
-		snap.Peers = append(snap.Peers, peerOf(p))
+	// From here on the device list is read LIVE on every request. See liveStatus.
+	lc, err := srv.LocalClient()
+	if err != nil {
+		say("LocalClient unavailable; status will report Starting: " + err.Error())
+	} else {
+		localClient = lc
 	}
-	sort.Slice(snap.Peers, func(i, j int) bool {
-		return strings.ToLower(snap.Peers[i].HostName) < strings.ToLower(snap.Peers[j].HostName)
-	})
-	say("peers=" + fmt.Sprint(len(snap.Peers)))
+	say("peers=" + fmt.Sprint(len(liveStatus().Peers)))
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		snap.UptimeSec = int64(time.Since(started).Seconds())
-		json.NewEncoder(w).Encode(snap)
+		json.NewEncoder(w).Encode(liveStatus())
 	})
 	mux.HandleFunc("/shutdown", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" {
@@ -226,17 +245,7 @@ func cmdUp(args []string) int {
 
 // ---- `ts98 status` ---------------------------------------------------------
 
-func getJSON(path string, out interface{}) error {
-	c := &http.Client{Timeout: 5 * time.Second}
-	resp, err := c.Get("http://" + apiAddr + path)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	return json.NewDecoder(resp.Body).Decode(out)
-}
-
-func printStatus(s statusJSON) {
+func printStatus(s *tsapi.Status) {
 	fmt.Printf("%s\n", s.HostName)
 	fmt.Printf("  state   %s\n", s.State)
 	fmt.Printf("  ips     %s\n", strings.Join(s.IPs, ", "))
@@ -260,9 +269,10 @@ func cmdStatus(args []string) int {
 	watch := fs.Bool("watch", false, "stream one JSON object per refresh")
 	fs.Parse(args)
 
+	c := tsapi.New("")
 	for {
-		var s statusJSON
-		if err := getJSON("/status", &s); err != nil {
+		s, err := c.Status()
+		if err != nil {
 			fmt.Fprintln(os.Stderr, "ts98: cannot reach the node - is `ts98 up` running?", err)
 			return 1
 		}
@@ -275,22 +285,19 @@ func cmdStatus(args []string) int {
 		if !*watch {
 			return 0
 		}
-		// Stream interval. The GUI spawns ONE of these and reads lines, so this
-		// is the only per-refresh cost - no process respawn per tick.
-		time.Sleep(6 * time.Second)
+		// Stream interval. Cheap: one in-process HTTP GET against the running
+		// node, no subprocess per tick.
+		time.Sleep(5 * time.Second)
 	}
 }
 
 // ---- `ts98 down` -----------------------------------------------------------
 
 func cmdDown(args []string) int {
-	c := &http.Client{Timeout: 5 * time.Second}
-	resp, err := c.Post("http://"+apiAddr+"/shutdown", "", nil)
-	if err != nil {
+	if err := tsapi.New("").Shutdown(); err != nil {
 		fmt.Fprintln(os.Stderr, "ts98: cannot reach the node - is `ts98 up` running?", err)
 		return 1
 	}
-	defer resp.Body.Close()
 	fmt.Println("node stopping")
 	return 0
 }
