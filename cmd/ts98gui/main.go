@@ -239,6 +239,7 @@ func wndProc(hwnd win32.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 	case win32.WM_REFRESH:
 		// The fetch goroutine is done. It has already put the result in app
 		// under mu; all we do is ask for a repaint on this thread.
+		mark("wm_refresh received")
 		mu.Lock()
 		app.status = gotStatus
 		app.err = gotErr
@@ -277,6 +278,7 @@ func wndProc(hwnd win32.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 // message-loop thread, where it belongs.
 func startFetch(hwnd win32.HWND) {
 	if !fetching.TryLock() {
+		mark("fetch: skipped, previous fetch STILL in flight")
 		return // a fetch is already in flight; the next tick will try again
 	}
 	go func() {
@@ -287,7 +289,9 @@ func startFetch(hwnd win32.HWND) {
 			}
 		}()
 
+		mark("fetch: GET http://" + app.client.Addr + "/status")
 		s, err := app.client.Status()
+		mark(fmt.Sprintf("fetch: Status returned, err=%v", err))
 		mu.Lock()
 		if err != nil {
 			gotStatus, gotErr = nil, "Not connected - run: ts98 up"
@@ -295,7 +299,8 @@ func startFetch(hwnd win32.HWND) {
 			gotStatus, gotErr = s, ""
 		}
 		mu.Unlock()
-		win32.PostMessage(hwnd, win32.WM_REFRESH, 0, 0)
+		r := win32.PostMessage(hwnd, win32.WM_REFRESH, 0, 0)
+		mark(fmt.Sprintf("fetch: PostMessage(WM_REFRESH) -> %d", r))
 	}()
 }
 

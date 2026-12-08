@@ -612,6 +612,6 @@ func DispatchMessage(msg *MSG) { call1(pDispatchMessageA, p(msg)) }
 // PostMessage queues a message to the window. This is how a worker goroutine
 // asks the message-loop thread to do something -- it is the ONLY safe way for
 // another goroutine to touch the UI.
-func PostMessage(hwnd HWND, msg uint32, wParam, lParam uintptr) {
-	call4(pPostMessageA, uintptr(hwnd), uintptr(msg), wParam, lParam)
+func PostMessage(hwnd HWND, msg uint32, wParam, lParam uintptr) uintptr {
+	return call4(pPostMessageA, uintptr(hwnd), uintptr(msg), wParam, lParam)
 }
