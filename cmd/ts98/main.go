@@ -39,6 +39,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"sort"
@@ -118,6 +119,10 @@ func peerOf(p *ipnstate.PeerStatus) tsapi.Peer {
 // tsnet/tsnet.go:495 in the win9x branch.
 var localClient *local.Client
 
+// hostName is the -hostname flag, remembered so liveStatus can label the
+// node even before the backend exists.
+var hostName string
+
 // liveStatus reads the current state straight from the backend.
 //
 // Uptime and the version are ours; everything else comes from the backend, so a
@@ -126,6 +131,7 @@ func liveStatus() tsapi.Status {
 	s := tsapi.Status{Version: version, State: "Running", UptimeSec: int64(time.Since(started).Seconds())}
 	if localClient == nil {
 		s.State = "Starting"
+		s.HostName = hostName
 		return s
 	}
 	st, err := localClient.Status(context.Background())
@@ -183,7 +189,48 @@ func cmdUp(args []string) int {
 	say(version + " up")
 	say("state=" + *dir + " hostname=" + *host)
 
-	srv := &tsnet.Server{
+	hostName = *host
+
+	// LocalAPI binds BEFORE the node starts, and `/status` answers
+	// immediately at every phase: "Starting" while registration is in
+	// flight, then live backend data. Before this, /status only existed
+	// after srv.Up() returned -- and on Win98 a query into a port that
+	// never answers hangs FOREVER (client timeouts never fire), which is
+	// how the GUI froze at "not connected" for hours on 2026-12-07.
+	var srv *tsnet.Server
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(liveStatus())
+	})
+	mux.HandleFunc("/shutdown", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			http.Error(w, "POST only", 405)
+			return
+		}
+		fmt.Fprint(w, "shutting down\n")
+		say("shutdown requested")
+		go func() {
+			if srv != nil {
+				time.Sleep(500 * time.Millisecond)
+				srv.Close()
+			}
+			os.Exit(0)
+		}()
+	})
+
+	ln, lerr := net.Listen("tcp", apiAddr)
+	if lerr != nil {
+		say("LocalAPI bind FAILED on " + apiAddr + ": " + lerr.Error())
+		return 1
+	}
+	say("LocalAPI on http://" + apiAddr + "/status (serving from t=0)")
+	go func() {
+		say("LocalAPI serve ended: " + fmt.Sprint(http.Serve(ln, mux)))
+	}()
+
+	srv = &tsnet.Server{
 		Dir:      *dir,
 		Hostname: *host,
 		Logf:     func(f string, a ...interface{}) { say("tsnet: " + fmt.Sprintf(f, a...)) },
@@ -219,27 +266,10 @@ func cmdUp(args []string) int {
 	}
 	say("peers=" + fmt.Sprint(len(liveStatus().Peers)))
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(liveStatus())
-	})
-	mux.HandleFunc("/shutdown", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "POST" {
-			http.Error(w, "POST only", 405)
-			return
-		}
-		fmt.Fprint(w, "shutting down\n")
-		say("shutdown requested")
-		go func() { time.Sleep(500 * time.Millisecond); srv.Close(); os.Exit(0) }()
-	})
-
-	say("LocalAPI on http://" + apiAddr + "/status")
 	say("ready")
-	if err := http.ListenAndServe(apiAddr, mux); err != nil {
-		say("LocalAPI FAILED: " + err.Error())
-		return 1
-	}
+	// LocalAPI is already serving (it bound before srv.Up). Block this
+	// goroutine forever; tsnet owns the node's lifetime.
+	<-make(chan struct{})
 	return 0
 }
 

@@ -113,16 +113,41 @@ func mark(s string) {
 // app holds everything the window draws. mu guards the fields a fetch
 // goroutine writes; the message-loop thread reads them while painting.
 var (
-	app  appState
-	mu   sync.Mutex
-	// fetching stops a second HTTP request starting before the first finishes.
-	fetching sync.Mutex //nolint:staticcheck // used as a TryLock gate
+	app appState
+	mu  sync.Mutex
 )
 
-// Results handed from the fetch goroutine to the message loop by WM_REFRESH.
+// FETCH WATCHDOG (2026-12-07).
+//
+// The old gate was a TryLock mutex: one hung GET blocked every later fetch
+// forever, and on Win98 GETs CAN hang forever (client timeouts never fire,
+// and a query into a not-yet-serving port used to block until `up`
+// finished). The GUI sat at "not connected" permanently because of it.
+//
+// New design: generations. Every fetch gets an id; results come back keyed
+// by id; the message loop applies only the newest generation and abandons
+// older ones after fetchAbandonAfter. A hung fetch leaks one goroutine,
+// capped at maxOutstanding -- the UI can never be wedged by it again.
+//
+// All of this state is touched ONLY by the message-loop thread; fetch
+// goroutines communicate through the results map (mutex) and the generation
+// id carried in WM_REFRESH's wParam.
+type fetchResult struct {
+	s   *tsapi.Status
+	err string
+}
+
 var (
-	gotStatus *tsapi.Status
-	gotErr    string
+	fetchSeq    uint32 // id of the most recently started fetch
+	outstanding int    // started, not yet collected
+	lastFetchAt time.Time
+	results     = map[uint32]fetchResult{}
+	resultsMu   sync.Mutex
+)
+
+const (
+	fetchAbandonAfter = 12 * time.Second
+	maxOutstanding    = 3
 )
 
 func main() {
@@ -237,12 +262,28 @@ func wndProc(hwnd win32.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 		return 0
 
 	case win32.WM_REFRESH:
-		// The fetch goroutine is done. It has already put the result in app
-		// under mu; all we do is ask for a repaint on this thread.
-		mark("wm_refresh received")
+		// A fetch goroutine finished; wParam is its generation. Collect its
+		// own result, and apply it only if it is still the newest fetch.
+		gen := uint32(wParam)
+		resultsMu.Lock()
+		res, ok := results[gen]
+		delete(results, gen)
+		resultsMu.Unlock()
+		if !ok {
+			mark(fmt.Sprintf("wm_refresh: gen %d has no result (ignored)", gen))
+			return 0
+		}
+		if outstanding > 0 {
+			outstanding--
+		}
+		if gen != fetchSeq {
+			mark(fmt.Sprintf("wm_refresh: gen %d stale (current %d), dropped", gen, fetchSeq))
+			return 0
+		}
+		mark("wm_refresh: applying result")
 		mu.Lock()
-		app.status = gotStatus
-		app.err = gotErr
+		app.status = res.s
+		app.err = res.err
 		mu.Unlock()
 		win32.SetWindowText(hwnd, titleFor(app.status))
 		win32.InvalidateRect(hwnd, true)
@@ -277,30 +318,41 @@ func wndProc(hwnd win32.HWND, msg uint32, wParam, lParam uintptr) uintptr {
 // The fetch posts WM_REFRESH when it is done; the repaint happens on the
 // message-loop thread, where it belongs.
 func startFetch(hwnd win32.HWND) {
-	if !fetching.TryLock() {
-		mark("fetch: skipped, previous fetch STILL in flight")
-		return // a fetch is already in flight; the next tick will try again
+	if outstanding > 0 && time.Since(lastFetchAt) < fetchAbandonAfter {
+		return // a fetch is in flight and not yet old enough to abandon
 	}
+	if outstanding >= maxOutstanding {
+		mark(fmt.Sprintf("fetch: %d hung fetches outstanding, standing down", outstanding))
+		return
+	}
+	if outstanding > 0 {
+		mark(fmt.Sprintf("fetch: abandoning gen %d after %s, starting a new one",
+			fetchSeq, time.Since(lastFetchAt).Truncate(time.Second)))
+	}
+	fetchSeq++
+	gen := fetchSeq
+	outstanding++
+	lastFetchAt = time.Now()
+	mark(fmt.Sprintf("fetch: gen %d GET http://%s/status (outstanding %d)", gen, app.client.Addr, outstanding))
 	go func() {
-		defer fetching.Unlock()
 		defer func() {
 			if r := recover(); r != nil {
-				mark(fmt.Sprintf("fetch recovered: %v", r))
+				mark(fmt.Sprintf("fetch gen %d recovered: %v", gen, r))
 			}
 		}()
-
-		mark("fetch: GET http://" + app.client.Addr + "/status")
 		s, err := app.client.Status()
-		mark(fmt.Sprintf("fetch: Status returned, err=%v", err))
-		mu.Lock()
-		if err != nil {
-			gotStatus, gotErr = nil, "Not connected - run: ts98 up"
+		mark(fmt.Sprintf("fetch: gen %d Status returned, err=%v", gen, err))
+		res := fetchResult{}
+		if err == nil {
+			res.s = s
 		} else {
-			gotStatus, gotErr = s, ""
+			res.err = "Not connected - run: ts98 up"
 		}
-		mu.Unlock()
-		r := win32.PostMessage(hwnd, win32.WM_REFRESH, 0, 0)
-		mark(fmt.Sprintf("fetch: PostMessage(WM_REFRESH) -> %d", r))
+		resultsMu.Lock()
+		results[gen] = res
+		resultsMu.Unlock()
+		r := win32.PostMessage(hwnd, win32.WM_REFRESH, uintptr(gen), 0)
+		mark(fmt.Sprintf("fetch: gen %d PostMessage -> %d", gen, r))
 	}()
 }
 
