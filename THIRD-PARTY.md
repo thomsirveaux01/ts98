@@ -12,7 +12,8 @@ the source — that mistake has already been made once here.
 | **tailscale.com** | BSD 3-Clause | Copyright (c) 2020 Tailscale Inc & contributors | Forked. Our Win9x patches are derivative works and **stay BSD-3**. |
 | **`golang.org/x/sys`** | BSD 3-Clause | Copyright 2009 The Go Authors | Forked. Stays BSD-3. |
 | **`wireguard-go`** | MIT | (standard MIT) | Forked. Stays MIT. |
-| **SoftEther VPN — `Neo9x_x86.sys`** | Apache 2.0 | Copyright (c) Daiyuu Nobori, SoftEther Project at University of Tsukuba, and SoftEther Corporation | **Used unmodified** as an installed runtime dependency. Not linked, not modified. |
+| **SoftEther VPN — `Neo9x_x86.sys`** | Apache 2.0 | Copyright (c) Daiyuu Nobori, SoftEther Project at University of Tsukuba, and SoftEther Corporation | **NOT USED. Reference only, read-only.** The shipped adapter was closed as a dead end on 2026-12-08 (`docs/19` §14): the binary is a 2009 build that imports no `NdisMIndicate*`, so it cannot deliver a packet to the OS. We keep it as a source of the INF shape and the wire protocol, and ship nothing from it. |
+| **I217-LM_W98** | GPL-2.0-or-later | sdz-mods | **Reference only, never linked.** Read for the Win98 NDIS 5 build recipe and the Win9x compat-layer design. Any code we derive from it ships **separately under GPL**, not in this tree. |
 | **This repository's own code** | MIT | Andrew Cunningham | `cmd/ts98`, `probe/`, the build harness. |
 
 ## Consequences worth stating plainly
@@ -24,14 +25,17 @@ the source — that mistake has already been made once here.
   BSD-3. That does not force this repository's source to be BSD-3; it means the
   BSD notice must travel with any *binary* distribution. That is what this file
   is for.
-- **The Neo9x driver is the one component we may eventually have to replace.**
-  Two different obligations, easy to conflate:
-  - *Shipping it unmodified* → attribution only. Done, above.
-  - *Modifying it* → we would need a Windows 9x / NDIS 5 build environment,
-    because **SoftEther's tree contains no 9x build recipe at all**
-    (`Neo.vcproj` builds only Win32/x64 against the Windows 7 DDK, with no
-    `WIN9X` and no `NDIS30_MINIPORT`). The `.sys` we use ships prebuilt with no
-    build configuration beside it. See `docs/19` §9b.
+- **We ship no third-party driver.** The Neo9x adapter is no longer a runtime
+  dependency — it was closed as a dead end on 2026-12-08 (`docs/19` §14), and
+  the replacement will be **our own** NDIS 5.0 miniport (`docs/20` §10). Two
+  obligations stay on the record because they are easy to conflate:
+  - *Reading* Apache-2.0 or GPL source and citing it → fine, no obligation.
+  - *Deriving* from GPL source → that code ships **separately under GPL**.
+    Nothing GPL-licensed goes into this MIT tree.
+  SoftEther's tree also contains **no 9x build recipe at all**
+  (`Neo.vcproj` builds only Win32/x64 against the Windows 7 DDK, with no
+  `WIN9X` and no `NDIS30_MINIPORT`), which is a second reason the prebuilt
+  `.sys` could never have been ours to maintain. See `docs/19` §9b.
 
 ## SoftEther's own warnings
 
@@ -43,8 +47,10 @@ Windows 98 does not enforce driver signing, so this does not block anything,
 but it is a real caveat and belongs on the record.
 
 SoftEther's `LICENSE` also points at `src/THIRD_PARTY.TXT` for bundled
-components. We use only the bare Neo9x adapter driver via its INF, not their
-client, so those bundled parts are not in scope — re-check if that ever changes.
+components. **We no longer install anything from SoftEther**, so those bundled
+parts are out of scope entirely. This section is kept only because it records
+why the prebuilt binary was never a good idea: its build provenance is
+unverifiable and it cannot be rebuilt.
 
 ## Clean-room note — standing rule
 
