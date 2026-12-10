@@ -149,7 +149,13 @@ type Device struct {
 	closed    chan struct{}
 	closeOnce sync.Once
 
-	ourIP  netip.Addr // this node's tailnet IPv4; needed for ARP replies
+	ourIP netip.Addr // this node's tailnet IPv4; needed for ARP replies
+	//
+	// known is "this address is a peer right now"; arpAt is "when we last put an
+	// entry in the guest's cache for it". They are separate on purpose: a peer
+	// that joined two seconds ago is known but not yet injected, and an ARP
+	// REQUEST for it must be answered, not logged as a stranger.
+	known  map[[4]byte]bool
 	arpAt  map[[4]byte]time.Time
 	seq    uint32
 	logged map[string]bool
@@ -207,6 +213,7 @@ func Open(cfg Config) (*Device, error) {
 		ev:     make(chan tun.Event, 4),
 		closed: make(chan struct{}),
 		arpAt:  make(map[[4]byte]time.Time),
+		known:  make(map[[4]byte]bool),
 		logged: make(map[string]bool),
 	}
 	// Byte views over the parameter blocks, built once. They must point at d's
@@ -320,6 +327,14 @@ func (d *Device) Read(slab []byte, packets []tun.ReadPacket) (int, error) {
 			// array with a length that is not in range is a panic inside the
 			// client — which on this guest means a dead tunnel and no log line.
 			ln := int(d.inBuf.Len)
+			// Gap means the driver's ring wrapped before we got here: frames were
+			// lost BEFORE this one, not in it. Count it loudly and still deliver
+			// the frame — dropping a good packet because an earlier one was lost
+			// would turn a slow consumer into packet loss on top of the loss it
+			// already caused.
+			if d.inBuf.Gap != 0 {
+				d.counts.RxGap += uint64(d.inBuf.Gap)
+			}
 			switch {
 			case d.inBuf.Seq == 0:
 				kind = kindNone
@@ -329,11 +344,6 @@ func (d *Device) Read(slab []byte, packets []tun.ReadPacket) (int, error) {
 			case ln < ethHeader || ln > rawFrameLen:
 				kind = kindDrop
 				d.counts.RxBadLen++
-			case d.inBuf.Gap != 0:
-				// Frames were lost before we got here. Reported, not ignored:
-				// a consumer that is too slow must never be able to look clean.
-				kind = kindNone
-				d.counts.RxGap += uint64(d.inBuf.Gap)
 			case ethTypeOf(d.inBuf.Data[:]) == 0x0800 && isIPv4(d.inBuf.Data[ethHeader:ln]):
 				n = ln - ethHeader
 				if n > len(slab)-off {
@@ -507,10 +517,16 @@ func (d *Device) SyncPeers(ips []netip.Addr, minInterval time.Duration) (int, er
 	}
 
 	d.mu.Lock()
-	for k := range d.arpAt {
+	for k := range d.known {
 		if !want[k] {
+			// Peer gone: forget it, so a return re-injects, and so a later ARP
+			// request for it is correctly a stranger.
+			delete(d.known, k)
 			delete(d.arpAt, k)
 		}
+	}
+	for k := range want {
+		d.known[k] = true
 	}
 	d.mu.Unlock()
 
@@ -603,7 +619,7 @@ func (d *Device) answerARP(target netip.Addr) {
 	d.mu.Lock()
 	haveOur := d.ourIP.Is4()
 	our := d.ourIP.As4()
-	_, known := d.arpAt[tb]
+	_, known := d.known[tb]
 	d.mu.Unlock()
 
 	if haveOur && our == tb {
@@ -791,13 +807,23 @@ func createFile(path string) (uintptr, error) {
 	if err != nil {
 		return 0, err
 	}
+	// CreateFileA takes SEVEN arguments. An earlier draft passed eight — an
+	// extra 0 between lpSecurityAttributes and dwCreationDisposition — which
+	// put dwCreationDisposition = 0 (not a valid value) in slot 5 and moved
+	// OPEN_EXISTING into dwFlagsAndAttributes. On Win98 that answers
+	// ERROR_FILE_NOT_FOUND, so the client reported "the driver is not loaded"
+	// about a driver that was demonstrably loaded and answering OID queries
+	// (ipconfig showed the adapter up with our MAC and 10.99.0.1). A wrong
+	// argument count does not fail to compile, does not fail to link, and does
+	// not fail safely. Count them against the prototype, not against each other.
 	r0, _, e1 := syscall.SyscallN(pCreateFileA.Addr(),
-		uintptr(unsafe.Pointer(b)),
-		uintptr(genericRead|genericWrite),
-		0, // no sharing: a second client must fail loudly rather than race
-		0, 0,
-		uintptr(openExisting),
-		0, 0)
+		uintptr(unsafe.Pointer(b)),        // lpFileName
+		uintptr(genericRead|genericWrite), // dwDesiredAccess
+		0,                                 // dwShareMode: no sharing, so a
+		0,                                 //   second client fails loudly
+		uintptr(openExisting),             // dwCreationDisposition
+		0,                                 // dwFlagsAndAttributes
+		0)                                 // hTemplateFile
 	runtime.KeepAlive(b)
 	if r0 == ^uintptr(0) {
 		return 0, e1
