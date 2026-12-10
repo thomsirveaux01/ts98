@@ -66,7 +66,7 @@ There is no userspace relay alternative; that option was withdrawn.
 | Go-98 toolchain | built and running on the guest |
 | CLI / node | joins and holds the tailnet |
 | serve + receive via netstack | proven (Gate F) |
-| **driver** | **does not exist yet** |
+| **driver** | **separate private repo (`ts98-driver`) — no driver code in this tree** |
 | GUI | all prior code discarded; the design is kept |
 | tray | not started |
 
@@ -92,6 +92,13 @@ MIT for **code we wrote only**. See `LICENSE` and `THIRD-PARTY.md`.
 Linking is not licensing: `ts98` imports BSD-3 `tailscale.com`, which does not
 relicense this source — it means the BSD notice travels with a binary. That is
 what `THIRD-PARTY.md` is for.
+
+**No driver code is in this repository.** The Win9x NDIS 5.0 miniport lives in
+its own private repo, `ts98-driver`, because the licensing of that tree is
+**undecided**: one of its files (`ts98min.inf`) is a modified derivative of
+SoftEther's Apache-2.0 Neo9x INF, and the tree was written against GPL-2.0
+reference drivers. Do not move driver code into this MIT tree, and do not
+treat that repo's contents as MIT, until licensing is settled.
 
 Driver code derived from GPL-2.0 references **ships separately under its own
 licence**, not merged into this tree.

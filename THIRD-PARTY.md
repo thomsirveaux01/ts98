@@ -27,7 +27,14 @@ the source — that mistake has already been made once here.
   is for.
 - **We ship no third-party driver.** The Neo9x adapter is no longer a runtime
   dependency — it was closed as a dead end on 2026-12-08 (`docs/19` §14), and
-  the replacement will be **our own** NDIS 5.0 miniport (`docs/20` §10). Two
+  the replacement is our NDIS 5.0 miniport (`docs/20` §10), which lives in the
+  separate private repo `ts98-driver` and **not in this tree**. Provenance of
+  that tree, measured 2026-12-10: the C sources are ours (5 trivial lines of
+  overlap with the reference trees), but **`ts98min.inf` is a modified
+  derivative of SoftEther's Apache-2.0 Neo9x INF** — it still carries their
+  URL, build number, `DriverVer`/`DriverVersion` values and `KeepLink`
+  parameter. That tree therefore has **no licence chosen** and stays out of
+  this MIT repo until that is decided. Two
   obligations stay on the record because they are easy to conflate:
   - *Reading* Apache-2.0 or GPL source and citing it → fine, no obligation.
   - *Deriving* from GPL source → that code ships **separately under GPL**.
