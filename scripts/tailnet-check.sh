@@ -13,12 +13,18 @@
 # Usage:
 #   scripts/tailnet-check.sh            check once
 #   scripts/tailnet-check.sh --watch N  check every N seconds, log transitions
+#   scripts/tailnet-check.sh --ping     also ping the node's tailnet IP
 #
 # Exit 0 = node online. Exit 1 = offline or not listed. Exit 2 = cannot tell
 # (no tailscale CLI) — deliberately NOT reported as a pass.
 set -uo pipefail
 
-NODE="${TS98_NODE:-ts98-1-1}"
+# The CURRENT node is `ts98-1` (registered from the pristine VM, 2026-12-10,
+# tailnet IPv4 100.97.57.59). `ts98-1-1` is the OLD pre-pristine node: still
+# listed, permanently offline. That stale name was the default here until
+# 2026-12-10, so this gate was reporting the liveness of a machine that no
+# longer exists — a light wired to the wrong device. Override with TS98_NODE.
+NODE="${TS98_NODE:-ts98-1}"
 TS="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 [ -x "$TS" ] || TS="$(command -v tailscale || true)"
 HIST="${TS98_HIST:-$HOME/.lmstudio/scratchpads/g2/tailnet-history.log}"
@@ -26,8 +32,14 @@ HIST="${TS98_HIST:-$HOME/.lmstudio/scratchpads/g2/tailnet-history.log}"
 check_once() {
   if [ -z "$TS" ]; then echo "NO-TAILSCALE-CLI"; return 2; fi
   local line
-  line="$("$TS" status 2>/dev/null | grep -i -- "$NODE" | head -1)"
-  if [ -z "$line" ]; then echo "NOT-LISTED"; return 1; fi
+  # Match the HOSTNAME COLUMN exactly, case-insensitively. A substring grep for
+  # "ts98-1" also matches "ts98-1-1", and `head -1` then returns whichever sorts
+  # first in `status` output — so the gate could report the OLD offline node
+  # while the live one was up, or the reverse. Column 2 of `tailscale status` is
+  # the machine name. tolower() on both sides, not IGNORECASE: IGNORECASE is a
+  # GNU awk extension and macOS ships one-true-awk.
+  line="$("$TS" status 2>/dev/null | awk -v n="$NODE" 'tolower($2)==tolower(n) {print; exit}')"
+  if [ -z "$line" ]; then echo "NOT-LISTED  $NODE"; return 1; fi
   if printf '%s' "$line" | grep -qi "offline"; then
     echo "OFFLINE  $line"; return 1
   fi
@@ -60,4 +72,23 @@ out="$(check_once)"; rc=$?
 printf '%s\n' "$out"
 if [ $rc -eq 0 ]; then st=ONLINE; elif [ $rc -eq 1 ]; then st=OFFLINE; else st=UNKNOWN; fi
 record "$st"
+
+# --ping: the stronger gate. `status` ONLINE only means the CONTROL PLANE sees
+# the node; it says nothing about whether IP traffic round-trips, which is the
+# thing the project exists to do. Opt-in rather than default because data-plane
+# reachability still depends on adapter addressing/routing being programmed — so
+# a ping failure today is expected, not a regression. Once addressing lands this
+# is the gate that actually matters.
+if [ "${1:-}" = "--ping" ] && [ $rc -eq 0 ]; then
+  # $out is "ONLINE   <ip> <name> ..." — the state word is field 1, the IP is
+  # field 2. Taking field 1 pinged the literal string "ONLINE".
+  nip="$(printf '%s' "$out" | awk '{print $2}')"
+  if ping -c 3 -t 6 "$nip" >/dev/null 2>&1; then
+    echo "PING OK    $nip"; record "PING-OK"
+  else
+    echo "PING FAIL  $nip (control plane up, data plane not answering)"
+    record "PING-FAIL"
+  fi
+fi
+
 exit $rc
