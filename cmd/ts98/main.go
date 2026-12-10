@@ -3,6 +3,8 @@
 // Two-process design, deliberately mirroring tailscale(1)/tailscaled:
 //
 //	ts98 up          start the node and stay in the foreground
+//	                 (-tun: route real IP traffic through the ts98 miniport
+//	                 adapter instead of the in-process fake TUN; see net/ts98tun)
 //	ts98 down        ask the running node to stop
 //	ts98 status      print node status (--json, or --watch to stream)
 //	ts98 version
@@ -27,11 +29,12 @@
 // does the spawning — which matters because CreateProcessW on Win98 is still
 // unmeasured (docs/18 does not contain it).
 //
-// STATUS SCOPE — read this before adding a field. v1 reports the LOCAL node
-// only (hostname, tailnet IPs, backend state, uptime). The peer/device list
-// that the GUI's main view is built around is NOT here yet; getting the netmap
-// out of tsnet is the next increment. Do not let the GUI invent data the CLI
-// does not report.
+// STATUS SCOPE — read this before adding a field. Status reports the local
+// node (hostname, tailnet IPs, backend state, uptime) AND the live peer list,
+// read from the backend on every request — not a snapshot taken at `up` time.
+// Do not let the GUI invent data the CLI does not report, and do not add a
+// field to the GUI that this file cannot answer (there is no key-expiry field
+// in ipnstate.PeerStatus, for example).
 package main
 
 import (
@@ -41,12 +44,14 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"sort"
 	"strings"
 	"time"
 
 	"ts98/internal/tsapi"
+	"ts98/net/ts98tun"
 
 	"tailscale.com/client/local"
 	"tailscale.com/ipn/ipnstate"
@@ -59,7 +64,7 @@ const (
 )
 
 var (
-	logf   *os.File
+	logf    *os.File
 	started time.Time
 )
 
@@ -77,7 +82,6 @@ func say(s string) {
 	fmt.Println(s)
 	logLine(s)
 }
-
 
 // peerOf maps an ipnstate peer onto the wire format.
 //
@@ -170,6 +174,11 @@ func cmdUp(args []string) int {
 	host := fs.String("hostname", "TS98-1", "tailnet hostname")
 	logPath := fs.String("log", "c:\\ts98log.txt", "log file")
 	con := fs.Bool("console", false, "allocate a console so a background node can be watched")
+	useTun := fs.Bool("tun", false, "route real IP traffic through the ts98 miniport adapter")
+	tunPath := fs.String("tun-device", ts98tun.DefaultDevicePath, "ts98 miniport device path")
+	tunMTU := fs.Int("tun-mtu", ts98tun.DefaultMTU, "tunnel MTU (why not 1500: see ts98tun.DefaultMTU)")
+	tunARP := fs.Int("tun-arp-secs", 60, "re-inject each peer's ARP reply at least this often")
+	tunDiag := fs.Int("tun-diag-secs", 30, "log tunnel counters every N seconds (0 to disable)")
 	fs.Parse(args)
 
 	if *con {
@@ -230,10 +239,47 @@ func cmdUp(args []string) int {
 		say("LocalAPI serve ended: " + fmt.Sprint(http.Serve(ln, mux)))
 	}()
 
+	// The tunnel device. tsnet reads Server.Tun exactly once, inside Up, and
+	// "must be set before calling Start" is a hard requirement (tsnet.go:358).
+	// With a Tun set, tsnet does NOT build its fake netstack TUN and instead
+	// leaves ProcessLocalIPs/ProcessSubnets false with
+	// CheckLocalTransportEndpoints true (tsnet.go:952-958): tunnel packets that
+	// no gVisor endpoint claims are written to OUR device — injected into the 98
+	// stack, into the game's socket — and frames the stack sends are read back
+	// out and routed to peers. That is the tailscaled-shaped data path, and it
+	// is the entire reason the driver exists.
+	var dev *ts98tun.Device
+	if *useTun {
+		d, derr := ts98tun.Open(ts98tun.Config{
+			DevicePath: *tunPath,
+			MTU:        *tunMTU,
+			Logf:       func(f string, a ...interface{}) { say("tun: " + fmt.Sprintf(f, a...)) },
+		})
+		if derr != nil {
+			// Fail loudly. Falling back to the fake TUN here would produce a node
+			// that reports Running and looks perfectly healthy while carrying no
+			// traffic at all — the single most confusing failure mode this project
+			// has chased, so it is not an available outcome.
+			say("TUN OPEN FAILED: " + derr.Error())
+			say("not starting: -tun was asked for, and a node without the adapter " +
+				"looks exactly like a node that is merely not connected")
+			return 1
+		}
+		dev = d
+	}
+
 	srv = &tsnet.Server{
 		Dir:      *dir,
 		Hostname: *host,
 		Logf:     func(f string, a ...interface{}) { say("tsnet: " + fmt.Sprintf(f, a...)) },
+	}
+	// Assigned conditionally, NOT as `Tun: dev` in the literal above. A nil
+	// *ts98tun.Device stored in a tun.Device field is a NON-NIL interface holding
+	// a nil pointer, so tsnet's `s.Tun == nil` test would be false and it would
+	// skip its fake TUN in favour of a device that does not exist: the no-flag
+	// path would silently become the broken path.
+	if dev != nil {
+		srv.Tun = dev
 	}
 
 	st, err := srv.Up(context.Background())
@@ -257,6 +303,13 @@ func cmdUp(args []string) int {
 	}
 	say("tailscaleIPs=" + strings.Join(ips, ","))
 
+	// The device needs our own address in order to answer ARP for ourselves, and
+	// tsnet only knows it after Up() — which is why it is a setter and not a
+	// Config field (Tun must be set before Up, the address cannot be).
+	if dev != nil {
+		dev.SetOurIPv4(ip4)
+	}
+
 	// From here on the device list is read LIVE on every request. See liveStatus.
 	lc, err := srv.LocalClient()
 	if err != nil {
@@ -266,11 +319,64 @@ func cmdUp(args []string) int {
 	}
 	say("peers=" + fmt.Sprint(len(liveStatus().Peers)))
 
+	if dev != nil {
+		go tunPump(dev, time.Duration(*tunARP)*time.Second, time.Duration(*tunDiag)*time.Second)
+	}
+
 	say("ready")
 	// LocalAPI is already serving (it bound before srv.Up). Block this
 	// goroutine forever; tsnet owns the node's lifetime.
 	<-make(chan struct{})
 	return 0
+}
+
+// tunPump keeps the guest's ARP cache populated with one entry per peer, and
+// prints the tunnel counters on a timer.
+//
+// WHY THIS LOOP IS load-bearing AND NOT HOUSEKEEPING: Windows 98 emits no IPv4
+// frame at all to a peer it has no MAC for — it ARPs, gets nothing, and the
+// packet dies (docs/20 §10.13). The driver's canned mode-12 inject is the only
+// measured way to put those entries in the cache (§10.20), and 98 expires them,
+// so "do it once at startup" is not a design that works.
+//
+// The counters print on the same loop because on this guest a log file is the
+// only instrument available: a tunnel that is quietly dropping frames has to
+// show it in a number, or it reads exactly like a tunnel that is idle.
+func tunPump(dev *ts98tun.Device, minARP, diagEvery time.Duration) {
+	if minARP <= 0 {
+		minARP = 60 * time.Second
+	}
+	// 5 s: short enough that a peer that just joined is reachable almost at once,
+	// long enough that the idle cost is nothing on a single 300 MHz core.
+	// time.Tick is deliberate — this loop lives as long as the process, and `up`
+	// ends by process exit rather than by unwinding goroutines.
+	for range time.Tick(5 * time.Second) {
+		if localClient != nil {
+			st, err := localClient.Status(context.Background())
+			if err != nil {
+				say("tun: status failed: " + err.Error())
+			} else {
+				var peers []netip.Addr
+				for _, p := range st.Peer {
+					if p == nil {
+						continue
+					}
+					for _, a := range p.TailscaleIPs {
+						if a.Is4() {
+							peers = append(peers, a)
+						}
+					}
+				}
+				n, serr := dev.SyncPeers(peers, minARP)
+				if n > 0 || serr != nil {
+					say(fmt.Sprintf("tun: peers=%d arp-injected=%d err=%v", len(peers), n, serr))
+				}
+			}
+		}
+		if diagEvery > 0 {
+			say(dev.Diag())
+		}
+	}
 }
 
 // ---- `ts98 status` ---------------------------------------------------------
