@@ -153,7 +153,7 @@ const (
 func main() {
 	// Open the log first and recover around everything. Without this a crash
 	// is invisible: no console, no dialog, no trace.
-	if f, err := os.OpenFile(logPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0); err == nil {
+	if f, err := os.OpenFile(logPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0644); err == nil {
 		logf = f
 		defer logf.Close()
 	} else {

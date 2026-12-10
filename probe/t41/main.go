@@ -58,14 +58,14 @@ func probe(name string) {
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "/child" {
 		// Proof the child really ran, not merely that CreateProcess returned.
-		f, err := os.OpenFile("C:\\T41CHILD.TXT", os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0)
+		f, err := os.OpenFile("C:\\T41CHILD.TXT", os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0644)
 		if err == nil {
 			f.Write([]byte("child ran\r\n"))
 			f.Close()
 		}
 		return
 	}
-	if f, err := os.OpenFile(logPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0); err == nil {
+	if f, err := os.OpenFile(logPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0644); err == nil {
 		logf = f
 	}
 	os.Remove("C:\\T41CHILD.TXT")

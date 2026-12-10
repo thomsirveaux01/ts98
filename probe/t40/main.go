@@ -77,11 +77,11 @@ func main() {
 	// Child mode: test 3 re-runs this very executable. Without this guard the
 	// child would run the whole probe again and recurse until the guest died.
 	if len(os.Args) > 1 && os.Args[1] == "/nochild" {
-		os.WriteFile("c:\\t40c3.txt", []byte("child"), 0)
+		os.WriteFile("c:\\t40c3.txt", []byte("child"), 0644)
 		return
 	}
 
-	if f, err := os.OpenFile(logPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0); err == nil {
+	if f, err := os.OpenFile(logPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0644); err == nil {
 		logf = f
 	}
 	say("T40 start - can we spawn a process?")

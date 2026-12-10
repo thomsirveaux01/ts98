@@ -189,7 +189,7 @@ func cmdUp(args []string) int {
 		}
 	}
 
-	if f, err := os.OpenFile(*logPath, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0); err == nil {
+	if f, err := os.OpenFile(*logPath, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0644); err == nil {
 		logf = f
 	} else {
 		fmt.Println("log file unavailable:", err)

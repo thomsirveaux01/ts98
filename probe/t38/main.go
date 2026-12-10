@@ -44,7 +44,7 @@ func tryDial(label, addr string) {
 }
 
 func main() {
-	if f, err := os.OpenFile(logPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0); err == nil {
+	if f, err := os.OpenFile(logPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0644); err == nil {
 		logf = f
 	}
 	say("T38 start - OS-stack reachability WITH CONTROLS")

@@ -60,7 +60,7 @@ func say(s string) {
 }
 
 func main() {
-	f, err := os.OpenFile(logPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0)
+	f, err := os.OpenFile(logPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0644)
 	if err != nil {
 		fmt.Println("CREATEFILE FAILED:", err)
 	} else {

@@ -36,7 +36,7 @@ func log(s string) {
 }
 
 func main() {
-	if f, err := os.OpenFile(`C:\T42LOG.TXT`, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0); err == nil {
+	if f, err := os.OpenFile(`C:\T42LOG.TXT`, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0644); err == nil {
 		logf = f
 		defer logf.Close()
 	}

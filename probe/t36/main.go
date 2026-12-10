@@ -44,7 +44,7 @@ const logPath = "C:\\T36LOG.TXT"
 var logf *os.File
 
 func openLog() {
-	f, err := os.OpenFile(logPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0)
+	f, err := os.OpenFile(logPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0644)
 	if err != nil {
 		fmt.Println("CREATEFILE FAILED:", err)
 		return
