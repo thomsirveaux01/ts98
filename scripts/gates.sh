@@ -70,6 +70,9 @@ else
   build ts98c.exe     "-s -w"               cmd/ts98
   build ts98gui.exe   "-H windowsgui -s -w" cmd/ts98gui
   build ts98guic.exe  "-s -w"               cmd/ts98gui
+  # ts98ip is the registry configurator that gives the adapter its tailnet
+  # address. It runs on the guest, so it is gated like anything else that does.
+  build ts98ip.exe    "-s -w"               probe/ts98ip
 fi
 
 # ------------------------------------------------------- per-binary PE gates
