@@ -60,7 +60,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -113,35 +112,67 @@ type registryAPI struct {
 
 var reg registryAPI
 
-// openReg resolves the registry entry points. kernel32 first: on 9x that is
-// where they are implemented, and if this succeeds we have also proven the
-// statement for every future 9x binary of ours.
-func openReg() error {
-	names := []string{"RegOpenKeyExA", "RegEnumKeyA", "RegEnumValueA",
-		"RegQueryValueExA", "RegSetValueExA", "RegCloseKey"}
+// provenance records which DLL provided each entry point, because that is the
+// fact every future 9x binary of ours needs and it is not what the docs say.
+//
+// MEASURED ON THIS GUEST 2026-12-10: RegOpenKeyExA is NOT in kernel32.dll.
+// Searching kernel32 for it answers ERROR_PROC_NOT_FOUND (#127). So the registry
+// API on Windows 98 SE is split across two modules — the legacy Win32s-era set
+// (RegCloseKey, RegEnumKey, ...) from one and the Ex variants from the other —
+// and a search that picks ONE module for the whole API set is the wrong shape.
+// Each procedure is therefore resolved on its own and reported individually.
+var provenance = map[string]string{}
+
+// resolve finds one export, kernel32 first, and says which module answered.
+func resolve(name string) (*syscall.LazyProc, string, error) {
 	for _, mod := range []string{"kernel32.dll", "advapi32.dll"} {
-		d := syscall.NewLazyDLL(mod)
-		ok := true
-		for _, n := range names {
-			if d.NewProc(n).Find() != nil {
-				continue
-			}
-			ok = false
-			break
+		p := syscall.NewLazyDLL(mod).NewProc(name)
+		// Find() returns an ERROR: nil means the export was found. Getting this
+		// test backwards is what let a kernel32 with no RegOpenKeyExA be accepted
+		// and then panic on Addr() — the first guest run of this tool.
+		if err := p.Find(); err == nil {
+			return p, mod, nil
 		}
-		if !ok {
+	}
+	return nil, "", fmt.Errorf("%s not exported by kernel32.dll or advapi32.dll", name)
+}
+
+// openReg resolves the whole set up front. Resolving lazily would defer the
+// failure to the first call, which on this guest means a Go panic in the middle
+// of a registry walk instead of one line saying what is missing.
+func openReg() error {
+	list := []struct {
+		name string
+		slot **syscall.LazyProc
+	}{
+		{"RegOpenKeyExA", &reg.openKey},
+		{"RegEnumKeyA", &reg.enumKey},
+		{"RegEnumValueA", &reg.enumValue},
+		{"RegQueryValueExA", &reg.queryValue},
+		{"RegSetValueExA", &reg.setValue},
+		{"RegCloseKey", &reg.closeKey},
+	}
+	var missing []string
+	for _, w := range list {
+		p, mod, err := resolve(w.name)
+		if err != nil {
+			missing = append(missing, err.Error())
 			continue
 		}
-		reg.from = mod
-		reg.openKey = d.NewProc(names[0])
-		reg.enumKey = d.NewProc(names[1])
-		reg.enumValue = d.NewProc(names[2])
-		reg.queryValue = d.NewProc(names[3])
-		reg.setValue = d.NewProc(names[4])
-		reg.closeKey = d.NewProc(names[5])
-		return nil
+		*w.slot = p
+		provenance[w.name] = mod
+		if !strings.Contains(reg.from, mod) {
+			if reg.from == "" {
+				reg.from = mod
+			} else {
+				reg.from += "+" + mod
+			}
+		}
 	}
-	return errors.New("ts98ip: no module exports the full registry API set")
+	if len(missing) > 0 {
+		return fmt.Errorf("%s", strings.Join(missing, "; "))
+	}
+	return nil
 }
 
 // ---- thin wrappers, each annotated with the prototype's argument count ------
@@ -385,7 +416,11 @@ func dumpOne(r *rep, class, sub string, only func(string, valueInfo) bool) []val
 }
 
 func cmdDump(r *rep, match string) {
-	r.f("ts98ip dump — registry API from %s", reg.from)
+	r.f("ts98ip dump — registry API modules: %s", reg.from)
+	for _, n := range []string{"RegOpenKeyExA", "RegEnumKeyA", "RegEnumValueA",
+		"RegQueryValueExA", "RegSetValueExA", "RegCloseKey"} {
+		r.f("PROC %s from %s", n, provenance[n])
+	}
 	r.f("NOTE rendering: [a,b] is REG_MULTI_SZ, bare text is REG_SZ")
 	for _, class := range []string{classNet, classNetTran} {
 		h, err := regOpen(hkeyLocalMachine, class, keyRead)
