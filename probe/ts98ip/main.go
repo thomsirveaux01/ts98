@@ -60,6 +60,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -203,19 +204,94 @@ func regClose(h uintptr) {
 	syscall.SyscallN(reg.closeKey.Addr(), h)
 }
 
-// RegEnumKeyA(hKey, dwIndex, lpName, lpcchName) -> LSTATUS
-func regEnumKeys(h uintptr) []string {
+// RegEnumKeyA(hKey, dwIndex, lpName, lpcchName) -> LSTATUS.
+//
+// Returns the names AND the status of the call that ended the walk. The status
+// is not decoration: the first guest run of this tool reported "0 subkeys" for
+// both class keys because the failure was discarded on the floor, and every
+// caller read that as "there is nothing here".
+func regEnumKeys(h uintptr) ([]string, string) {
 	var out []string
+	st := "ok"
 	for i := uint32(0); ; i++ {
 		buf := make([]byte, nameMax)
 		n := uint32(nameMax)
 		r, _, _ := syscall.SyscallN(reg.enumKey.Addr(), h, uintptr(i),
 			uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&n)))
 		if r != errorSuccess {
-			return out
+			st = fmt.Sprintf("index %d -> %d (%s)", i, r, errnoName(syscall.Errno(r)))
+			return out, st
 		}
 		out = append(out, string(buf[:n]))
 	}
+}
+
+// errnoName labels the codes we are likely to meet, because a bare number in a
+// guest log has to be read on the Mac and then looked up, and that round trip
+// is exactly what this whole tool is trying to avoid.
+func errnoName(e syscall.Errno) string {
+	switch uint32(e) {
+	case 0:
+		return "ERROR_SUCCESS"
+	case 2:
+		return "ERROR_FILE_NOT_FOUND"
+	case 234:
+		return "ERROR_MORE_DATA"
+	case 1009:
+		return "ERROR_BADDB"
+	case 1010:
+		return "ERROR_KEY_DELETED"
+	case 1017:
+		return "ERROR_INVALID_HANDLE"
+	case 1018:
+		return "ERROR_READ_FAILED"
+	case 1024:
+		return "ERROR_ERROR"
+	case 1029:
+		return "ERROR_NO_MORE_ITEMS"
+	case 120:
+		return "ERROR_CALL_NOT_IMPLEMENTED"
+	}
+	return "errno" + e.Error()
+}
+
+// probeSubkeys lists a class key's subkeys by OPENING each conventional name
+// instead of enumerating.
+//
+// WHY: RegEnumKeyA resolved from advapi32, the parent key opened fine, and the
+// walk then returned ZERO subkeys for both Class\Net and Class\NetTrans on this
+// guest (measured 2026-12-10) — where subkeys demonstrably exist, since the
+// Network applet lists the bindings and REGDEL.EXE targets
+// Class\Net\0004. So enumeration is not trusted here. RegOpenKeyExA, on the
+// other hand, has been seen to work. Windows 9x names these subkeys 0000,
+// 0001, ... zero-padded to four digits, so opening the names directly needs
+// only the call we can rely on. `dump` prints a control (opening a name that
+// cannot exist) so a RegOpenKeyExA that accepted everything would be caught
+// rather than silently producing a phantom adapter list.
+func probeSubkeys(class string, max int) []string {
+	var out []string
+	for i := 0; i < max; i++ {
+		name := fmt.Sprintf("%04d", i)
+		h, err := regOpen(hkeyLocalMachine, class+`\`+name, keyRead)
+		if err != nil {
+			continue
+		}
+		regClose(h)
+		out = append(out, name)
+	}
+	return out
+}
+
+// knownValues are the names this tool cares about, read directly with
+// RegQueryValueExA. Value enumeration is attempted too, but a fixed list means
+// a broken RegEnumValueA cannot hide the one value `set` needs to write.
+var knownValues = []string{
+	"DriverDesc", "Driver", "DriverDate", "DriverVersion", "InfSection",
+	"NetCfgInstanceId", "NetCfgInstanceID", "PnpInstanceID", "PnpID",
+	"IPAddress", "SubnetMask", "Gateway", "EnableDHCP", "DhcpIPAddress",
+	"DhcpServer", "DhcpSubnetMask", "NameServer", "Domain", "Hostname",
+	"ServiceProvider", "NetBIOS", "UseZeroBroadcast", "LeaseObtainedTime",
+	"LeaseTerminatesTime", "AlwaysConnectWith", "Comment",
 }
 
 // regEnumValueAt returns (name, type, data) for one index, or ok=false when the
@@ -388,7 +464,14 @@ type valueInfo struct {
 	data []byte
 }
 
-// dumpOne prints every value under one subkey and returns them.
+// dumpOne prints the values under one subkey and returns them.
+//
+// It reads TWO ways. Enumeration (RegEnumValueA) is tried first because it is
+// the complete list; then the fixed knownValues list is read directly with
+// RegQueryValueExA. The second pass is not redundancy for its own sake:
+// RegEnumKeyA on this guest resolved and then reported nothing (see probeSubkeys),
+// so an enumeration that quietly returns an empty list is a demonstrated failure
+// mode here, and `set` must still be able to find IPAddress and SubnetMask.
 func dumpOne(r *rep, class, sub string, only func(string, valueInfo) bool) []valueInfo {
 	path := class + `\` + sub
 	h, err := regOpen(hkeyLocalMachine, path, keyRead)
@@ -398,20 +481,42 @@ func dumpOne(r *rep, class, sub string, only func(string, valueInfo) bool) []val
 	}
 	defer regClose(h)
 
+	seen := map[string]bool{}
 	var out []valueInfo
+	n := 0
 	for i := uint32(0); ; i++ {
 		name, typ, data, ok := regEnumValueAt(h, i)
 		if !ok {
 			break
 		}
+		n++
+		seen[name] = true
 		vi := valueInfo{name, typ, data}
 		out = append(out, vi)
 		if only != nil && !only(name, vi) {
 			continue
 		}
-		// One line per value: class|subkey|value|type|rendered
 		r.f("V %s|%s|%s|%s", path, name, typeName(typ), renderValue(typ, data))
 	}
+	r.f("ENUMVALUE %s enumerated=%d", path, n)
+
+	miss := []string{}
+	for _, name := range knownValues {
+		if seen[name] {
+			continue
+		}
+		t, d, err := regQuery(h, name)
+		if err != nil {
+			continue
+		}
+		miss = append(miss, name)
+		out = append(out, valueInfo{name, t, d})
+		if only != nil && !only(name, valueInfo{name, t, d}) {
+			continue
+		}
+		r.f("Q %s|%s|%s|%s", path, name, typeName(t), renderValue(t, d))
+	}
+	r.f("QUERY %s extra-not-enumerated=%d %s", path, len(miss), strings.Join(miss, ","))
 	return out
 }
 
@@ -422,45 +527,62 @@ func cmdDump(r *rep, match string) {
 		r.f("PROC %s from %s", n, provenance[n])
 	}
 	r.f("NOTE rendering: [a,b] is REG_MULTI_SZ, bare text is REG_SZ")
+
 	for _, class := range []string{classNet, classNetTran} {
 		h, err := regOpen(hkeyLocalMachine, class, keyRead)
 		if err != nil {
 			r.f("CLASS %s ERR %v", class, err)
 			continue
 		}
-		subs := regEnumKeys(h)
+		// Control: a name that cannot exist must FAIL to open. If it opens,
+		// probeSubkeys is worthless and the list below is fiction.
+		ch, cerr := regOpen(hkeyLocalMachine, class+`\ZZZZ`, keyRead)
+		if cerr == nil {
+			regClose(ch)
+			r.f("CONTROL %s open-of-ZZZZ SUCCEEDED — probeSubkeys is INVALID", class)
+		} else {
+			r.f("CONTROL %s open-of-ZZZZ rejected as expected", class)
+		}
+		ens, est := regEnumKeys(h)
+		r.f("ENUMKEY %s found=%d stop=%s", class, len(ens), est)
+		probed := probeSubkeys(class, 16)
+		r.f("PROBE %s found=%d %s", class, len(probed), strings.Join(probed, ","))
 		regClose(h)
-		r.f("CLASS %s subkeys=%d", class, len(subs))
-		for _, s := range subs {
-			// Read DriverDesc first so a filtered dump still says what the
-			// subkey IS; without it a subkey number alone is useless.
-			ph, err := regOpen(hkeyLocalMachine, class+`\`+s, keyRead)
-			if err != nil {
-				r.f("KEY %s\\%s ERR %v", class, s, err)
-				continue
-			}
-			desc := ""
-			if _, d, err := regQuery(ph, "DriverDesc"); err == nil {
-				desc = renderValue(regSz, d)
-			}
-			regClose(ph)
+
+		for _, sub := range probed {
+			desc := readDesc(class, sub)
 			if match != "" && !strings.Contains(strings.ToLower(desc), strings.ToLower(match)) {
+				r.f("SKIP %s"+`\`+"%s desc=%s (no match %q)", class, sub, desc, match)
 				continue
 			}
-			r.f("SUBKEY %s\\%s desc=%s", class, s, desc)
-			dumpOne(r, class, s, nil)
+			r.f("SUBKEY %s"+`\`+"%s desc=%s", class, sub, desc)
+			dumpOne(r, class, sub, nil)
 		}
 	}
 }
 
-// findBinding returns the NetTrans subkey whose DriverDesc mentions `match`.
-func findBinding(match string) (string, string, error) {
-	h, err := regOpen(hkeyLocalMachine, classNetTran, keyRead)
+// readDesc returns DriverDesc, which is what says whether a numbered subkey is
+// ours. Without it a subkey number is meaningless.
+func readDesc(class, sub string) string {
+	h, err := regOpen(hkeyLocalMachine, class+`\`+sub, keyRead)
 	if err != nil {
-		return "", "", err
+		return ""
 	}
-	subs := regEnumKeys(h)
-	regClose(h)
+	defer regClose(h)
+	t, d, err := regQuery(h, "DriverDesc")
+	if err != nil {
+		return "(no DriverDesc: " + err.Error() + ")"
+	}
+	return renderValue(t, d)
+}
+
+func findBinding(match string) (string, string, error) {
+	// Probed, not enumerated — see probeSubkeys for why RegEnumKeyA is not
+	// trusted on this guest.
+	subs := probeSubkeys(classNetTran, 16)
+	if len(subs) == 0 {
+		return "", "", errors.New("no numbered subkeys found under Class\\NetTrans; run `ts98ip dump` and read the PROBE/CONTROL lines")
+	}
 
 	var hits []struct{ sub, desc string }
 	for _, s := range subs {
