@@ -67,6 +67,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"ts98/internal/report"
 	"unsafe"
 )
 
@@ -435,25 +436,25 @@ func typeName(typ uint32) string {
 
 // ---- the report -------------------------------------------------------------
 
-// rep is the output channel: stdout AND a file, appended and closed per line.
-// The per-line close is not tidiness — a Go process that dies leaves buffered
-// output in orphaned clusters that read back as a 0-byte file (docs/04 §16).
-type rep struct {
-	path string
-}
+// rep is a thin shim over the shared reporter (ts98/internal/report), now the
+// only place file-output logic lives. The version deleted here opened the
+// report file and `return`ed on error — which is how this tool reported "done"
+// while never creating IPD1.TXT or IPS1.TXT on the guest (docs/20 §10.22).
+type rep struct{ l *report.Log }
 
-func (r *rep) f(format string, a ...interface{}) {
-	line := fmt.Sprintf(format, a...)
-	fmt.Println(line)
-	if r.path == "" {
-		return
+func newRep(path string) *rep { return &rep{l: report.New(path)} }
+
+func (r *rep) f(format string, a ...interface{}) { r.l.F(format, a...) }
+
+// finish says whether the report file was real, then exits. os.Exit skips
+// deferred calls, so the summary cannot be a defer — every exit path has to go
+// through here or the one line that admits the file failed is the line you
+// lose.
+func finish(r *rep, code int) {
+	if r != nil {
+		fmt.Println(r.l.Summary())
 	}
-	f, err := os.OpenFile(r.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return
-	}
-	f.WriteString(line + "\r\n")
-	f.Close()
+	os.Exit(code)
 }
 
 // ---- commands ---------------------------------------------------------------
@@ -723,7 +724,7 @@ func main() {
 	args := os.Args[1:]
 	if len(args) == 0 {
 		usage()
-		os.Exit(2)
+		finish(nil, 2)
 	}
 	cmd := args[0]
 	fs := map[string]string{}
@@ -743,11 +744,11 @@ func main() {
 	if _, ok := fs["out"]; !ok {
 		out = `C:\TS98\TS98IP.TXT`
 	}
-	r := &rep{path: out}
+	r := newRep(out)
 
 	if err := openReg(); err != nil {
 		r.f("FATAL %v", err)
-		os.Exit(1)
+		finish(r, 1)
 	}
 
 	switch cmd {
@@ -760,7 +761,7 @@ func main() {
 		}
 		if err := cmdShow(r, key, match); err != nil {
 			r.f("ERROR %v", err)
-			os.Exit(1)
+			finish(r, 1)
 		}
 	case "set":
 		ip, mask := fs["ip"], fs["mask"]
@@ -769,7 +770,7 @@ func main() {
 		if err1 != nil || err2 != nil || !a1.Is4() || !a2.Is4() {
 			r.f("ERROR -ip and -mask are both required and both must be dotted IPv4")
 			usage()
-			os.Exit(2)
+			finish(r, 2)
 		}
 		match := "ts98"
 		if m, ok := fs["match"]; ok {
@@ -777,10 +778,11 @@ func main() {
 		}
 		if err := cmdSet(r, fs["key"], match, ip, mask, fs["gw"]); err != nil {
 			r.f("ERROR %v", err)
-			os.Exit(1)
+			finish(r, 1)
 		}
 	default:
 		usage()
-		os.Exit(2)
+		finish(r, 2)
 	}
+	finish(r, 0)
 }

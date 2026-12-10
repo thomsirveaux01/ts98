@@ -42,6 +42,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -166,6 +167,23 @@ func liveStatus() tsapi.Status {
 	return s
 }
 
+// openAppendLog opens p read/write, creating it if needed, and positions the
+// handle at end-of-file. It is the Win98-safe stand-in for
+// O_WRONLY|O_CREATE|O_APPEND: same visible behaviour for a single writer, and
+// no FILE_APPEND_DATA anywhere in the access mask. See the note at the call
+// site in cmdUp.
+func openAppendLog(p string) (*os.File, error) {
+	f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := f.Seek(0, io.SeekEnd); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 // ---- `ts98 up` -------------------------------------------------------------
 
 func cmdUp(args []string) int {
@@ -189,10 +207,25 @@ func cmdUp(args []string) int {
 		}
 	}
 
-	if f, err := os.OpenFile(*logPath, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0644); err == nil {
-		logf = f
-	} else {
+	// NO O_APPEND HERE, AND THAT IS NOT AN OVERSIGHT.
+	//
+	// Measured on the Win98 SE guest 2026-12-10 (docs/20 §10.23): 98's
+	// CreateFileA rejects the FILE_APPEND_DATA access right outright with
+	// ERROR_INVALID_PARAMETER (#87) — alone, with SYNCHRONIZE, combined with
+	// GENERIC_WRITE, and in the exact mask Go's syscall.Open builds for
+	// O_APPEND, at all three dispositions. Any Go program here that opens with
+	// O_APPEND therefore cannot create its file at all. That is why this node's
+	// -log and tsnet's tailscaled.log[12].txt were empty while
+	// tailscaled.state (opened O_TRUNC) was written on the same boot.
+	//
+	// The replacement is open + seek to end. This handle is long-lived, so the
+	// seek happens once — correct for a single writer, which a log file this
+	// process owns is. Do not "restore" O_APPEND on the theory that it is more
+	// correct: on this platform it is a guaranteed failure.
+	if f, err := openAppendLog(*logPath); err != nil {
 		fmt.Println("log file unavailable:", err)
+	} else {
+		logf = f
 	}
 
 	say(version + " up")
