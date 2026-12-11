@@ -50,8 +50,10 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -95,7 +97,7 @@ func closeSetupLog() {
 
 func setupRun(args []string) int {
 	fs := flag.NewFlagSet("setup", flag.ExitOnError)
-	dir := fs.String("state", "c:\\ts98", "state directory (node key lives here)")
+	dir := fs.String("state", defaultStateDir, "state directory (node key lives here)")
 	host := fs.String("hostname", "TS98-1", "tailnet hostname")
 	logPath := fs.String("log", "c:\\ts98\\setup.log", "log file")
 	mask := fs.String("mask", defaultMask, "subnet mask to write (why /10: see setup.go header)")
@@ -103,7 +105,7 @@ func setupRun(args []string) int {
 	noReboot := fs.Bool("no-reboot", false, "do not reboot at the end")
 	rebootDelay := fs.Int("reboot-delay", 20, "seconds to wait before rebooting, so output can be read")
 	authWait := fs.Int("auth-wait", int(defaultAuthWait/time.Second), "seconds to wait for interactive login")
-	browser := fs.Bool("browser", false, "try to open the auth URL in the default browser (opt-in: launches IE)")
+	popup := fs.Bool("popup", false, "also show the auth URL in a dialog box (see showAuthPopup)")
 	fs.Parse(args)
 
 	if f, err := openAppendLog(*logPath); err != nil {
@@ -113,6 +115,7 @@ func setupRun(args []string) int {
 	}
 
 	say("=== ts98 setup ===")
+	say(rootsNote)
 	say("state=" + *dir + " hostname=" + *host + " mask=" + *mask)
 	hostName = *host
 
@@ -164,6 +167,38 @@ func setupRun(args []string) int {
 	shown := ""
 	deadline := time.Now().Add(wait)
 	say("waiting up to " + wait.String() + " for the node to register...")
+
+	// The link goes up ONCE and then the console is silent for minutes while a
+	// person reads a ~100-character URL off a 300 MHz screen and retypes it on
+	// another machine. By the time they look back, the URL has scrolled. So it is
+	// repeated on a timer until someone authenticates.
+	//
+	// The repeat writes through say() like everything else. say() has no lock: a
+	// line could interleave with one from the main goroutine. That costs a
+	// garbled log line and nothing else, which is cheaper than threading a mutex
+	// through every say() call in the file.
+	urlMu := &sync.Mutex{}
+	currentURL := ""
+	stopNag := make(chan struct{})
+	defer close(stopNag)
+	go func() {
+		t := time.NewTicker(nagEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-stopNag:
+				return
+			case <-t.C:
+				urlMu.Lock()
+				u := currentURL
+				urlMu.Unlock()
+				if u != "" {
+					say("still waiting to be authenticated -- open this on ANOTHER machine:")
+					say("  " + u)
+				}
+			}
+		}
+	}()
 auth:
 	for {
 		n, err := w.Next()
@@ -180,7 +215,10 @@ auth:
 		}
 		if u := n.BrowseToURL; u != nil && *u != "" && *u != shown {
 			shown = *u
-			printAuthURL(*u, *browser)
+			urlMu.Lock()
+			currentURL = *u
+			urlMu.Unlock()
+			printAuthURL(*u, *popup, filepath.Join(filepath.Dir(*logPath), authURLFileName))
 		}
 		if n.State != nil {
 			say("state: " + (*n.State).String())
@@ -291,23 +329,58 @@ auth:
 	return 0
 }
 
+// authURLFileName and nagEvery: the link is also written to a file (8.3-clean,
+// beside the log) so it can be opened or copied without reading the screen, and
+// repeated on this interval while setup waits.
+const (
+	authURLFileName = "AUTHURL.TXT"
+	nagEvery        = 75 * time.Second
+)
+
 // printAuthURL makes the link impossible to miss, because on this platform it is
-// the whole interactive auth path: the guest has a 300 MHz CPU, and the fastest
-// way to authenticate is often to read the URL out and type it somewhere else.
-func printAuthURL(u string, launchBrowser bool) {
+// the whole interactive auth path -- and because the link is NOT for this
+// machine.
+//
+// DO NOT HAND THE URL TO THIS MACHINE'S BROWSER, and there is deliberately no
+// code path here that would. Windows 98 ships IE 5.5 with a CryptoAPI stack that
+// cannot negotiate modern TLS or validate a current CA chain; the human
+// confirmed on 2026-12-10 that the login site will not load or authenticate
+// there. An earlier version had an opt-in -browser flag that called
+// ShellExecuteA; it could only ever produce a browser error page on a box that
+// takes minutes to start a browser, so it is deleted rather than defaulted off.
+// The flow is: read the URL here, open it on any other device, come back. setup
+// waits, and nothing here needs to be pressed.
+func printAuthURL(u string, popup bool, urlPath string) {
+	bar := strings.Repeat("=", 76)
 	say("")
-	say("To finish, open this link in a browser on ANY device:")
+	say(bar)
+	say("  AUTHENTICATE THIS NODE -- open this link on ANOTHER device")
+	say("  (this machine's own browser cannot load the site)")
+	say(bar)
 	say("")
-	say("  " + u)
+	say(u)
 	say("")
-	say("Then come back here. setup waits; nothing else needs to be pressed.")
-	if launchBrowser {
-		if err := openInBrowser(u); err != nil {
-			say("browser: could not open it here (" + err.Error() + ") -- use the URL above")
-		} else {
-			say("browser: asked the shell to open it")
-		}
+	if p := writeAuthURLFile(u, urlPath); p != "" {
+		say("Also written to " + p)
 	}
+	say("Then come back here. setup waits; nothing else needs to be pressed.")
+	if popup {
+		showAuthPopup(u)
+	}
+}
+
+// writeAuthURLFile puts the link in a plain text file so it can be read or
+// copied without transcribing a screen. Best-effort: a failure here costs the
+// convenience, not the authentication, so it reports and moves on.
+func writeAuthURLFile(u, p string) string {
+	if p == "" {
+		return ""
+	}
+	if err := os.WriteFile(p, []byte(u+"\r\n"), 0o644); err != nil {
+		say("could not write " + p + " (" + err.Error() + ") -- use the URL above")
+		return ""
+	}
+	return p
 }
 
 // parseMask validates a dotted-quad NETMASK -- not a prefix length, and not an
@@ -379,33 +452,48 @@ func reboot() error {
 	return nil
 }
 
-// openInBrowser hands the URL to the shell. Opt-in, never assumed: on a 300 MHz
-// box launching IE is a multi-minute event, and setup must work when there is no
-// browser at all. ShellExecuteA is the A-form, so it is not a #120 stub.
-func openInBrowser(u string) error {
-	shell32 := syscall.NewLazyDLL("shell32.dll")
-	se := shell32.NewProc("ShellExecuteA")
-	if err := se.Find(); err != nil {
-		return fmt.Errorf("shell32!ShellExecuteA not found: %w", err)
-	}
-	verb, err := syscall.BytePtrFromString("open")
-	if err != nil {
-		return err
-	}
-	urlb, err := syscall.BytePtrFromString(u)
-	if err != nil {
-		return err
-	}
-	const swShownormal = 1
-	r, _, _ := syscall.SyscallN(se.Addr(), 0,
-		uintptr(unsafe.Pointer(verb)),
-		uintptr(unsafe.Pointer(urlb)),
-		0, 0, swShownormal)
-	// ShellExecuteA returns an HINSTANCE; values <= 32 are errors.
-	if r <= 32 {
-		return fmt.Errorf("ShellExecuteA returned %d", r)
-	}
-	runtime.KeepAlive(verb)
-	runtime.KeepAlive(urlb)
-	return nil
+// showAuthPopup puts the link in a dialog box, for when the console window has
+// been buried. It is the second half of the human's 2026-12-10 instruction:
+// either show it in the CLI and pause, or pop it up -- never open it locally.
+//
+// THREE things this has to get right, and each is why it looks over-built:
+//
+//  1. MessageBoxA does not return until the box is dismissed. The auth watcher
+//     runs in THIS process, so calling it on the current goroutine would stall
+//     the watch loop and setup would never notice a completed login. Hence the
+//     goroutine.
+//  2. LockOSThread, so a parked modal loop cannot idle out a pooled worker
+//     thread that the runtime wants to reuse.
+//  3. MessageBoxA, not MessageBoxW -- the W form is a #120 stub on 98 (docs/18).
+//
+// STATUS: compiles; MessageBoxA is documented for 9x; NOT yet shown on the
+// guest, which is why -popup defaults to false. Flip it once it has been seen.
+func showAuthPopup(u string) {
+	go func() {
+		runtime.LockOSThread()
+		user32 := syscall.NewLazyDLL("user32.dll")
+		mb := user32.NewProc("MessageBoxA")
+		if err := mb.Find(); err != nil {
+			say("popup: user32!MessageBoxA not found (" + err.Error() + ")")
+			return
+		}
+		text, err := syscall.BytePtrFromString(
+			"Open this link on another machine to finish authenticating.\r\n\r\n" +
+				u + "\r\n\r\nThis machine's own browser cannot load the site.")
+		if err != nil {
+			return
+		}
+		title, err := syscall.BytePtrFromString("ts98 setup: authenticate this node")
+		if err != nil {
+			return
+		}
+		const mbIconInformation = 0x00000040
+		const mbTopmost = 0x00040000
+		syscall.SyscallN(mb.Addr(), 0,
+			uintptr(unsafe.Pointer(text)),
+			uintptr(unsafe.Pointer(title)),
+			mbIconInformation|mbTopmost)
+		runtime.KeepAlive(text)
+		runtime.KeepAlive(title)
+	}()
 }

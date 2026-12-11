@@ -58,18 +58,21 @@ build() { # name, extra ldflags
   fi
 }
 
-if [ $# -ge 1 ] && [ -f "$1" ]; then
+# NOTE the -d, not -f: the argument is a DIRECTORY of prebuilt binaries.
+# This line used to test -f, so passing a directory silently fell through to the
+# build branch and gated .gateout's stale binaries instead of yours (rules.md).
+if [ $# -ge 1 ] && [ -d "$1" ]; then
   head "gating pre-built binaries in $1 (skipping build)"
   mkdir -p "$OUT"
   for f in "$1"/*.exe; do cp "$f" "$OUT/"; done
 else
-  # -H windowsgui is what makes it a GUI binary; the guest currently refuses
-  # those, so every GUI target is ALSO built as a console binary and both are
-  # gated. See docs/04 §7b.
+  # The GUI target is gone: cmd/ts98gui was deleted 2026-12-10 (all existing GUI
+  # code thrown out, theory kept -- docs/02 D8). When the GUI is rebuilt, its
+  # target goes here. -H windowsgui makes a GUI-subsystem binary; gate BOTH that
+  # and a console build, because the guest has refused GUI subsystems before
+  # (docs/04 §7b).
   build ts98.exe      "-H windowsgui -s -w" cmd/ts98
   build ts98c.exe     "-s -w"               cmd/ts98
-  build ts98gui.exe   "-H windowsgui -s -w" cmd/ts98gui
-  build ts98guic.exe  "-s -w"               cmd/ts98gui
   # ts98ip is the registry configurator that gives the adapter its tailnet
   # address. It runs on the guest, so it is gated like anything else that does.
   build ts98ip.exe    "-s -w"               probe/ts98ip

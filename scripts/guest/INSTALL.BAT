@@ -1,0 +1,61 @@
+@ECHO OFF
+rem ===================================================================
+rem  INSTALL.BAT - put the ts98 client and driver on this machine.
+rem
+rem  Run from the guest:  D:\INSTALL
+rem
+rem  This stages files. It does NOT install the network adapter: that step
+rem  is the Add New Hardware wizard, and it is the one part of installing
+rem  ts98 that is still done by hand. INSTALL.BAT prints the remaining
+rem  steps when it finishes.
+rem
+rem  8.3 names and CRLF only. COMMAND.COM cannot run or argument-match a
+rem  long base name (docs/04).
+rem ===================================================================
+
+if not exist C:\TS98 md C:\TS98
+
+copy /y D:\TS98.EXE     C:\TS98\TS98.EXE
+copy /y D:\ROOTS.PEM    C:\TS98\ROOTS.PEM
+copy /y D:\TS98MIN.SYS  C:\TS98\TS98MIN.SYS
+copy /y D:\TS98MIN.INF  C:\TS98\TS98MIN.INF
+
+rem Verify by existence, not by ERRORLEVEL: COPY reports failure in ways
+rem COMMAND.COM does not surface reliably, and a half-staged C:\TS98 is
+rem the worst outcome, because every later failure then looks like a
+rem driver or network fault.
+for %%F in (TS98.EXE ROOTS.PEM TS98MIN.SYS TS98MIN.INF) do call :check %%F
+if "%BAD%" == "" goto :ok
+
+echo.
+echo *** STAGING INCOMPLETE - the files above are missing from C:\TS98.
+echo *** Is D: the ts98 deploy folder? Nothing below will work until this
+echo *** copies cleanly.
+goto :end
+
+:ok
+echo.
+echo Staged into C:\TS98:
+dir /b C:\TS98
+echo.
+echo Next steps:
+echo   1. Install the adapter - Control Panel, Add New Hardware, Have Disk,
+echo      point it at C:\TS98\TS98MIN.INF
+echo   2. C:\TS98\TS98.EXE setup
+echo      It prints an authentication link. Open that link on ANOTHER
+echo      machine: this machine's own browser cannot load the site.
+echo      No -state flag is needed - both setup and up default to
+echo      C:\TS98\STATE, and they must stay the same folder or the second
+echo      command registers a second node.
+echo   3. Reboot.
+echo   4. C:\TS98\TS98.EXE up -tun
+goto :end
+
+:check
+if not exist C:\TS98\%1 (
+  echo MISSING: %1
+  set BAD=1
+)
+goto :end
+
+:end

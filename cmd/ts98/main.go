@@ -65,6 +65,17 @@ import (
 const (
 	apiAddr = tsapi.DefaultAddr
 	version = "ts98 0.1 (Go-98 fork)"
+
+	// defaultStateDir is where the node key lives, and BOTH subcommands use this
+	// one constant. It used to be "c:\\ts98" spelled twice: the parent folder, not
+	// a state folder. A bare `setup` therefore wrote its key somewhere `up` would
+	// not look, and the second command quietly registered a SECOND node under the
+	// same hostname. c:\\ts98\\state is also what the launcher batch file passes,
+	// and "nothing on C:\\ root" is a standing rule.
+	defaultStateDir = "c:\\ts98\\state"
+	// defaultUpLog lives with the state, off the C:\\ root. It used to be
+	// c:\\ts98log.txt, which also broke that rule.
+	defaultUpLog = "c:\\ts98\\up.log"
 )
 
 var (
@@ -191,9 +202,9 @@ func openAppendLog(p string) (*os.File, error) {
 
 func cmdUp(args []string) int {
 	fs := flag.NewFlagSet("up", flag.ExitOnError)
-	dir := fs.String("state", "c:\\ts98", "state directory (node key lives here)")
+	dir := fs.String("state", defaultStateDir, "state directory (node key lives here)")
 	host := fs.String("hostname", "TS98-1", "tailnet hostname")
-	logPath := fs.String("log", "c:\\ts98log.txt", "log file")
+	logPath := fs.String("log", defaultUpLog, "log file")
 	con := fs.Bool("console", false, "allocate a console so a background node can be watched")
 	useTun := fs.Bool("tun", false, "route real IP traffic through the ts98 miniport adapter")
 	tunPath := fs.String("tun-device", ts98tun.DefaultDevicePath, "ts98 miniport device path")
@@ -232,6 +243,7 @@ func cmdUp(args []string) int {
 	}
 
 	say(version + " up")
+	say(rootsNote)
 	say("state=" + *dir + " hostname=" + *host)
 
 	hostName = *host
@@ -475,6 +487,11 @@ func cmdDown(args []string) int {
 }
 
 func main() {
+	// FIRST ACTION, before any subcommand runs: locate the TLS trust anchors.
+	// This is the only point reliably earlier than the first TLS handshake, which
+	// is what crypto/x509's lazy root load needs. See cmd/ts98/roots.go.
+	rootsNote = ensureTLSRoots()
+
 	if len(os.Args) < 2 {
 		fmt.Fprint(os.Stderr, "usage: ts98 <setup|up|down|status|version>\n")
 		os.Exit(2)
