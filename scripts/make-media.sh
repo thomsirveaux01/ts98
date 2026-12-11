@@ -84,7 +84,13 @@ say "== TS98.EXE  (go build ./cmd/ts98)"
 
 # ---- ROOTS.PEM ------------------------------------------------------------
 say "== ROOTS.PEM (tools/makeroots)"
-( cd "$REPO" && "$GOBIN" run ./tools/makeroots -src "$REPO/../ts/net/bakedroots/bakedroots.go" -out "$OUT/ROOTS.PEM" ) \
+# env -u, not a bare "go run": makeroots is a HOST tool, and every shell in this
+# project exports GOOS=windows GOARCH=386 for the client build. Without clearing
+# them the tool is cross-compiled to a .exe and the script dies with
+# "exec format error" -- which reads like a broken tool and is really the caller's
+# environment. The TS98.EXE line above sets them explicitly; this one has to unset
+# them. Measured 2026-12-11 running --verify from such a shell.
+( cd "$REPO" && env -u GOOS -u GOARCH -u GO386 "$GOBIN" run ./tools/makeroots -src "$REPO/../ts/net/bakedroots/bakedroots.go" -out "$OUT/ROOTS.PEM" ) \
   || die "makeroots failed"
 
 # ---- text and batch files -------------------------------------------------
