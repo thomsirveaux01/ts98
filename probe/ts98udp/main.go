@@ -258,71 +258,19 @@ func main() {
 		return m[size]
 	}
 
-	sendTo := func(dst string, size int, label string, m map[int]*tally, total *int) {
-		addr, e := net.ResolveUDPAddr("udp", dst)
-		if e != nil {
-			r.f("RESOLVE %s %v", dst, e)
-			return
-		}
-		for n := 0; n < count; n++ {
-			seq++
-			p := build(size, seq)
-			pc.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			w, e := pc.WriteTo(p, addr)
-			*total++
-			t := tallyOf(m, size)
-			t.sent++
-			if e != nil {
-				t.bad++
-				if t.badWhy == "" {
-					t.badWhy = "send:" + e.Error()
-				}
-				r.f("SEND %s size=%d n=%d ERR %v", label, size, n+1, e)
-				continue
-			}
-			r.f("SEND %s size=%d n=%d wrote=%d to=%s", label, size, n+1, w, addr.String())
-			if gapMS > 0 {
-				time.Sleep(time.Duration(gapMS) * time.Millisecond)
-			}
-		}
-	}
-
-	if to != "" {
-		for _, s := range sizes {
-			sendTo(to, s, "uni", uniPer, &uniSent)
-		}
-	}
-	// Broadcast is the discovery mechanism every period game uses (DirectPlay
-	// session announce, LAN server browse). Recorded here as an observation, not
-	// a verdict: whether the stack even emits it, and whether SendTo refuses it,
-	// both matter, and neither can be seen from a unicast test. It is counted in
-	// its OWN table so it can never appear as an inbound loss.
-	if bcast != "" {
-		sendTo(bcast, 128, "bcast", bcPer, &bcSent)
-	}
-	r.f("SENDPHASE %s done uni_sent=%d bcast_sent=%d", tick(), uniSent, bcSent)
-
-	// Receive until the window closes. Deadlines rather than a goroutine: one
-	// thread, no shared state, and a stuck read shows up as the window expiring
-	// rather than as a hang.
-	deadline := start.Add(time.Duration(secs) * time.Second)
+	// handleOne reads at most one datagram, waiting no longer than d, and tallies
+	// it. It returns true if a datagram arrived. Split out of the receive loop so
+	// the SEND loop can call it -- see drain.
 	buf := make([]byte, 65536)
-	for {
-		left := time.Until(deadline)
-		if left <= 0 {
-			break
-		}
-		if left > 2*time.Second {
-			left = 2 * time.Second
-		}
-		pc.SetReadDeadline(time.Now().Add(left))
+	handleOne := func(d time.Duration) bool {
+		pc.SetReadDeadline(time.Now().Add(d))
 		n, from, e := pc.ReadFrom(buf)
 		if e != nil {
 			if ne, ok := e.(net.Error); ok && ne.Timeout() {
-				continue
+				return false
 			}
 			r.f("RECV ERR %v", e)
-			continue
+			return false
 		}
 		seqn, ok, why := check(buf[:n])
 		status := "ok"
@@ -365,6 +313,99 @@ func main() {
 		}
 		r.f("RECV %s size=%d seq=%d from=%s src=%s %s",
 			tick(), n, seqn, from.String(), fromHost, status)
+		return true
+	}
+
+	// drain spends the gap reading instead of sleeping.
+	//
+	// THIS IS THE FIX FOR A MEASUREMENT ARTIFACT THAT LASTED DAYS. The send loop
+	// used to `time.Sleep` the whole gap and only started reading after the last
+	// datagram went out. Inbound datagrams that arrived during our own send phase
+	// therefore sat in the socket receive buffer, which on Win98 SE holds on the
+	// order of 8 KB -- about nineteen datagrams of mixed size -- and everything
+	// past that was dropped by the stack before we ever looked. The result looked
+	// exactly like a size-dependent inbound hole above ~1350 bytes, reproduced
+	// "every run", and was not monotone in size, because it was neither a size
+	// effect nor an MTU effect: it was OUR OWN PROBE REFUSING TO READ WHILE IT WAS
+	// BUSY SENDING. The driver counters were already telling us this -- client tx
+	// and driver indicated rose by the full frame count, delta arithmetic exact,
+	// with no unaccounted frames anywhere -- and we did not believe the counters.
+	//
+	// Any test that claims to measure BIDIRECTIONAL traffic has to be reading
+	// while it writes, which is what a game does. drain is what makes that true.
+	drain := func(d time.Duration) {
+		end := time.Now().Add(d)
+		for {
+			left := time.Until(end)
+			if left <= 0 {
+				return
+			}
+			if left > 25*time.Millisecond {
+				left = 25 * time.Millisecond
+			}
+			handleOne(left)
+		}
+	}
+
+	sendTo := func(dst string, size int, label string, m map[int]*tally, total *int) {
+		addr, e := net.ResolveUDPAddr("udp", dst)
+		if e != nil {
+			r.f("RESOLVE %s %v", dst, e)
+			return
+		}
+		for n := 0; n < count; n++ {
+			seq++
+			p := build(size, seq)
+			pc.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			w, e := pc.WriteTo(p, addr)
+			*total++
+			t := tallyOf(m, size)
+			t.sent++
+			if e != nil {
+				t.bad++
+				if t.badWhy == "" {
+					t.badWhy = "send:" + e.Error()
+				}
+				r.f("SEND %s size=%d n=%d ERR %v", label, size, n+1, e)
+				continue
+			}
+			r.f("SEND %s size=%d n=%d wrote=%d to=%s", label, size, n+1, w, addr.String())
+			if gapMS > 0 {
+				// drain, not sleep: see drain above. Sleeping here is what made
+				// every inbound-loss number this tool ever produced meaningless.
+				drain(time.Duration(gapMS) * time.Millisecond)
+			}
+		}
+	}
+
+	if to != "" {
+		for _, s := range sizes {
+			sendTo(to, s, "uni", uniPer, &uniSent)
+		}
+	}
+	// Broadcast is the discovery mechanism every period game uses (DirectPlay
+	// session announce, LAN server browse). Recorded here as an observation, not
+	// a verdict: whether the stack even emits it, and whether SendTo refuses it,
+	// both matter, and neither can be seen from a unicast test. It is counted in
+	// its OWN table so it can never appear as an inbound loss.
+	if bcast != "" {
+		sendTo(bcast, 128, "bcast", bcPer, &bcSent)
+	}
+	r.f("SENDPHASE %s done uni_sent=%d bcast_sent=%d", tick(), uniSent, bcSent)
+
+	// Receive until the window closes, through the same handleOne the send phase
+	// used. Deadlines rather than a goroutine: one thread, no shared state, and a
+	// stuck read shows up as the window expiring rather than as a hang.
+	deadline := start.Add(time.Duration(secs) * time.Second)
+	for {
+		left := time.Until(deadline)
+		if left <= 0 {
+			break
+		}
+		if left > 2*time.Second {
+			left = 2 * time.Second
+		}
+		handleOne(left)
 	}
 
 	// SUMMARY first: it is the one line that survives a bad OCR pass, so it must
