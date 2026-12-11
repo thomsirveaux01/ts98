@@ -513,7 +513,7 @@ func main() {
 	rootsNote = ensureTLSRoots()
 
 	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stderr, "usage: ts98 <setup|up|down|status|version>\n")
+		fmt.Fprint(os.Stderr, "usage: ts98 <setup|up|down|status|version|roots-check>\n")
 		os.Exit(2)
 	}
 	var code int
@@ -526,6 +526,8 @@ func main() {
 		code = cmdDown(os.Args[2:])
 	case "status":
 		code = cmdStatus(os.Args[2:])
+	case "roots-check":
+		code = cmdRootsCheck(os.Args[2:])
 	case "version":
 		fmt.Println(version)
 	default:
