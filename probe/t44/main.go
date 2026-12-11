@@ -37,9 +37,11 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -64,8 +66,8 @@ func mimeLookup(ext string) (out string) {
 }
 
 const (
-	logPath  = `C:\T44LOG.TXT`
-	testKey  = `Software\TS98P31`
+	logPath          = `C:\T44LOG.TXT`
+	testKey          = `Software\TS98P31`
 	errorNoMoreItems = 259
 )
 
@@ -102,17 +104,53 @@ func main() {
 	say("T44 fork#31 W->A shim probe -- %s", time.Now().Format("2006-01-02 15:04:05"))
 	say("IsWin9x=%v  exe=%q", syscall.IsWin9x(), os.Args[0])
 
-	regRead()
-	regWriteRoundTrip()
-	mimePath()
-	envVars()
-	execPath()
-	findPath()
+	section("registry read", regRead)
+	section("registry write", regWriteRoundTrip)
+	section("mime", mimePath)
+	section("environment", envVars)
+	section("pipes / CancelIo", pipePath)
+	section("os/exec", execPath)
+	section("FindFirstFile", findPath)
 
 	say("---- verdict: %d checks, %d failed ----", runs, fails)
 	if fails != 0 {
 		os.Exit(1)
 	}
+}
+
+// section runs one group of checks with a net under it.
+//
+// This exists because of what the FIRST run of this probe did: the os/exec group
+// panicked inside (*Cmd).Start's deferred cleanup, so the groups after it never
+// ran, the verdict line was never printed, and the log simply stopped mid-file.
+// A panic is a result, not a reason to stop reporting results -- and the text
+// belongs in the log, where the host can read it with vhdread.py, rather than on
+// a console window that scrolls the important line off the top.
+func section(name string, fn func()) {
+	defer func() {
+		r := recover()
+		if r == nil {
+			return
+		}
+		runs++
+		fails++
+		say("PANIC %-33s %v", name, r)
+		buf := make([]byte, 8192)
+		n := runtime.Stack(buf, false)
+		shown := 0
+		for _, line := range strings.Split(string(buf[:n]), "\n") {
+			if line == "" {
+				continue
+			}
+			if shown >= 12 {
+				say("      ... stack truncated")
+				break
+			}
+			say("      %s", line)
+			shown++
+		}
+	}()
+	fn()
 }
 
 // ---- registry, read side (through syscall's dispatch) ----------------------
@@ -516,13 +554,21 @@ func envVars() {
 	} else {
 		check("os.Setenv short value", os.Getenv("TS98P31VAR") == small, "round trip")
 	}
-	// And a value longer than the 100-character first buffer Getenv tries.
-	long := strings.Repeat("0123456789", 30) // 300 chars
-	if err := os.Setenv("TS98P31LONG", long); err != nil {
-		check("os.Setenv 300-char value", false, err.Error())
-	} else {
-		got := os.Getenv("TS98P31LONG")
-		check("os.Setenv 300-char value", got == long, fmt.Sprintf("len=%d", len(got)))
+	// Values longer than the 100-character first buffer syscall.Getenv tries.
+	// This is the fork#32 regression: the W->A env shim answered a too-small
+	// buffer with (0, ERROR_MORE_DATA), and Getenv's grow loop treats
+	// "n <= len(buffer)" as success -- so the value came back EMPTY and found,
+	// and the loop never grew. 300 chars forces one grow, 1000 forces two.
+	for _, n := range []int{300, 1000} {
+		want := strings.Repeat("0123456789", n/10)
+		name := fmt.Sprintf("os.Setenv %d-char value", n)
+		key := fmt.Sprintf("TS98P31L%d", n)
+		if err := os.Setenv(key, want); err != nil {
+			check(name, false, err.Error())
+			continue
+		}
+		got := os.Getenv(key)
+		check(name, got == want, fmt.Sprintf("want=%d got=%d", len(want), len(got)))
 	}
 	// Negative control: unset must read as unset, not as "".
 	os.Unsetenv("TS98P31GONE")
@@ -548,10 +594,148 @@ func head(s string, n int) string {
 	return s[:n]
 }
 
+// ---- pipes, and the CancelIoEx path ---------------------------------------
+
+// pipePath covers what killed the first run. internal/poll.(*FD).Close calls
+// syscall.CancelIoEx for every kindPipe handle, and CancelIoEx is Vista+ -- on
+// Win98 the LazyProc PANICS ("Failed to find CancelIoEx procedure in
+// kernel32.dll: winapi error #127"), and os.Pipe is exactly how os/exec builds a
+// child's stdout, so every captured-output exec died on the way out. fork#32
+// routes it to the 95-era CancelIo, so both questions get asked here: is
+// CancelIo actually present on 98 SE (the fallback depends on it), and does
+// closing a pipe survive.
+func pipePath() {
+	say("---- 5. pipes and CancelIo (fork#32) ----")
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		check("os.Pipe", false, err.Error())
+		return
+	}
+	check("os.Pipe returns both ends", pr != nil && pw != nil, "handles open")
+
+	const msg = "T44PIPE"
+	var werr error
+	if _, werr = pw.Write([]byte(msg)); werr != nil {
+		check("pipe write+read", false, werr.Error())
+	} else {
+		buf := make([]byte, 16)
+		n, rerr := pr.Read(buf)
+		check("pipe write+read", rerr == nil && n == len(msg) && string(buf[:n]) == msg,
+			fmt.Sprintf("n=%d rerr=%v", n, rerr))
+	}
+
+	// Does CancelIo answer on this box? Addr() inside syscall.CancelIo panics on
+	// a missing export, so the recover is the assertion.
+	var cerr error
+	answers := func() (ok bool) {
+		defer func() { ok = recover() == nil }()
+		cerr = syscall.CancelIo(syscall.Handle(pw.Fd()))
+		return true
+	}()
+	check("CancelIo present on a pipe handle", answers, fmt.Sprintf("err=%v", cerr))
+
+	// The close itself: FD.Close -> CancelIoEx.
+	closed := func() (ok bool) {
+		defer func() { ok = recover() == nil }()
+		pw.Close()
+		pr.Close()
+		return true
+	}()
+	check("pipe close does not panic", closed, "both ends closed")
+
+	// Negative control: a closed pipe must not read.
+	buf := make([]byte, 16)
+	_, rerr := pr.Read(buf)
+	check("negative: read after close fails", rerr != nil, fmt.Sprintf("err=%v", rerr))
+}
+
 // ---- os/exec ---------------------------------------------------------------
 
+// execHung is set by bounded when a check does not come back. It is not a
+// "skip because flaky" flag: once one pipe-backed exec has hung, every other
+// pipe-backed exec in the group hangs for the same reason, and sitting through
+// four 90-second timeouts on a 300 MHz guest buys nothing. They are reported as
+// SKIP with the reason, which keeps the count honest.
+var execHung bool
+
+// bounded runs fn and gives it d to finish.
+//
+// The work is not rescued -- a hung child stays hung and the guest keeps the
+// process -- the point is that a HANG becomes a named result: the probe still
+// reaches its verdict line, and every goroutine's stack lands in the log on the
+// way past. That matters more than it sounds. The second run of this probe hung
+// inside the first CombinedOutput, and the only evidence was a console window
+// whose scroll-back had already pushed the interesting line off the top; the log
+// just stopped mid-file with no verdict and no reason.
+func bounded(name string, d time.Duration, fn func()) (hung bool) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn()
+	}()
+	select {
+	case <-done:
+		return false
+	case <-time.After(d):
+		runs++
+		fails++
+		execHung = true
+		say("HANG  %-34s no result after %v", name, d)
+		dumpStacks()
+		return true
+	}
+}
+
+// dumpStacks writes every goroutine's stack into the log. runtime.Stack(all) is
+// the only way to see which frame a blocked goroutine is parked in from a host
+// that cannot attach a debugger, and the log is readable with vhdread.py while
+// the process is still sitting there blocked.
+func dumpStacks() {
+	buf := make([]byte, 1<<15)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			buf = buf[:n]
+			break
+		}
+		buf = make([]byte, len(buf)*2)
+	}
+	say("      ---- all goroutine stacks, %d bytes ----", len(buf))
+	for _, line := range strings.Split(string(buf), "\n") {
+		if line != "" {
+			say("      %s", line)
+		}
+	}
+}
+
+// execTo runs comspec /c <line> with stdout and stderr into a file, and returns
+// what the file holds. No pipes anywhere in this path, which is the point: it
+// measures CreateProcessA + STARTF_USESTDHANDLES + Wait + the exit code without
+// the pipe machinery, so a hang here and a hang in CombinedOutput are different
+// diagnoses.
+func execTo(comspec, line, path, dir string) (string, error) {
+	os.Remove(path)
+	f, err := os.Create(path)
+	if err != nil {
+		return "", err
+	}
+	c := exec.Command(comspec, "/c", line)
+	if dir != "" {
+		c.Dir = dir
+	}
+	c.Stdout = f
+	c.Stderr = f
+	runErr := c.Run()
+	f.Close()
+	body, rerr := os.ReadFile(path)
+	if runErr != nil {
+		return string(body), runErr
+	}
+	return string(body), rerr
+}
+
 func execPath() {
-	say("---- 5. os/exec (CreateProcessA, STARTUPINFOA, ANSI env block) ----")
+	say("---- 6. os/exec (CreateProcessA, STARTUPINFOA, ANSI env block) ----")
 
 	comspec := os.Getenv("COMSPEC")
 	if comspec == "" {
@@ -563,15 +747,95 @@ func execPath() {
 	}
 	say("      COMSPEC = %s", comspec)
 
-	// stdout through a redirected handle: proves STARTUPINFOA + STARTF_USESTDHANDLES
-	// + that a child actually started.
+	// 6a. Child output into a FILE.
+	var body string
+	var ferr error
+	hung := bounded("exec child output to file", 120*time.Second, func() {
+		body, ferr = execTo(comspec, "echo T44FILEMARKER", `C:\T44\EXEC1.TXT`, "")
+	})
+	if hung {
+		check("exec child output to file", false, "hung -- see the stacks above")
+	} else {
+		check("exec child output to file", ferr == nil && strings.Contains(body, "T44FILEMARKER"),
+			fmt.Sprintf("err=%v body=%q", ferr, head(body, 70)))
+	}
+
+	// 6b. Exit status, with no pipes at all (Stdout is nil, so the child gets
+	// NUL). A shim that always reported success passes 6a and fails here.
+	if execHung {
+		say("SKIP  %-34s exec group already hung", "child exit status is real")
+	} else {
+		code, err := runExit(comspec, "/c", "exit", "3")
+		check("child exit status is real", code == 3, fmt.Sprintf("code=%d err=%v", code, err))
+	}
+
+	// 6c. Negative control: a program that does not exist must produce an error.
+	if execHung {
+		say("SKIP  %-34s exec group already hung", "negative: missing program errors")
+	} else {
+		_, err := runExit(`C:\TS98NOSUCHPROG.EXE`, "/c", "echo hi")
+		check("negative: missing program errors", err != nil, fmt.Sprintf("err=%v", err))
+	}
+
+	// 6d. lpCurrentDirectory is a separate conversion from the command line.
+	if execHung {
+		say("SKIP  %-34s exec group already hung", "lpCurrentDirectory applied")
+	} else {
+		var out2 string
+		var derr error
+		hung := bounded("exec with -dir", 120*time.Second, func() {
+			out2, derr = execTo(comspec, "cd", `C:\T44\EXEC2.TXT`, `C:\WINDOWS\SYSTEM`)
+		})
+		if hung {
+			check("lpCurrentDirectory applied", false, "hung")
+		} else {
+			check("lpCurrentDirectory applied", derr == nil && strings.Contains(strings.ToUpper(out2), `SYSTEM`),
+				fmt.Sprintf("err=%v out=%q", derr, head(out2, 70)))
+		}
+	}
+
+	// 6e. EOF on an anonymous pipe, with NO child in sight. io.ReadAll(pr) only
+	// returns once every write handle is closed -- which is exactly what
+	// CombinedOutput waits for before it reports the child's output. If THIS
+	// hangs, os.Pipe EOF is broken and exec is broken because of it, whatever
+	// CreateProcess is doing.
+	var eofN int
+	var eofErr error
+	hung = bounded("pipe EOF with no child", 90*time.Second, func() {
+		pr, pw, e := os.Pipe()
+		if e != nil {
+			eofErr = e
+			return
+		}
+		go func() {
+			pw.Write([]byte("T44EOF"))
+			pw.Close()
+		}()
+		b, e := io.ReadAll(pr)
+		eofN, eofErr = len(b), e
+		pr.Close()
+	})
+	if hung {
+		check("pipe EOF with no child", false, "hung -- the reader never saw EOF")
+	} else {
+		check("pipe EOF with no child", eofErr == nil && eofN == 6,
+			fmt.Sprintf("n=%d err=%v", eofN, eofErr))
+	}
+
+	// 6f. The original question: CombinedOutput, which is a pipe plus a copy
+	// goroutine plus Wait. Skipped once the group has hung -- see execHung.
+	if execHung {
+		say("SKIP  %-34s exec group already hung", "exec echo -> captured stdout")
+		say("SKIP  %-34s exec group already hung", "child environment is readable ANSI")
+		return
+	}
 	out, err := run(comspec, "/c", "echo T44MARKER")
 	check("exec echo -> captured stdout", err == nil && strings.Contains(out, "T44MARKER"),
 		fmt.Sprintf("out=%q err=%v", head(out, 80), err))
 
-	// The environment block. If the wide block were passed unchanged, or the ANSI
+	// The environment block: if the wide block were passed unchanged, or the ANSI
 	// block were passed with CREATE_UNICODE_ENVIRONMENT still set, the child's
-	// environment is garbage and `set` shows it: no COMSPEC= line, or a name
+	// environment is garbage and `set` shows it -- no COMSPEC= line, or a name
 	// full of interleaved NULs.
 	envOut, err := run(comspec, "/c", "set")
 	hasComspec := false
@@ -583,21 +847,6 @@ func execPath() {
 	check("child environment is readable ANSI", err == nil && hasComspec,
 		fmt.Sprintf("err=%v lines=%d hasCOMSPEC=%v head=%q", err,
 			strings.Count(envOut, "\n"), hasComspec, head(envOut, 70)))
-
-	// Exit status. A shim that always reported success passes the two lines above
-	// and fails here.
-	code, err := runExit(comspec, "/c", "exit", "3")
-	check("child exit status is real", code == 3, fmt.Sprintf("code=%d err=%v", code, err))
-
-	// Negative control: a program that does not exist must produce an error.
-	_, err = run(`C:\TS98NOSUCHPROG.EXE`, "/c", "echo hi")
-	check("negative: missing program errors", err != nil, fmt.Sprintf("err=%v", err))
-
-	// Working directory: lpCurrentDirectory is a separate conversion.
-	out2, err := runIn(comspec, []string{"/c", "cd"}, `C:\WINDOWS\SYSTEM`)
-	check("lpCurrentDirectory applied",
-		err == nil && strings.Contains(strings.ToUpper(out2), `SYSTEM`),
-		fmt.Sprintf("out=%q err=%v", head(out2, 70), err))
 }
 
 func run(name string, args ...string) (string, error) {
