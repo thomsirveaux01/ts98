@@ -14,6 +14,9 @@
 #   LICENSE.TXT   ./LICENSE
 #   INSTALL.BAT   scripts/guest/INSTALL.BAT
 #   START98.BAT   scripts/guest/START98.BAT
+#   START98.PIF   go run ./tools/makepif -- a launcher whose MS-DOS window
+#                 closes itself when the node stops (tools/makepif/main.go
+#                 carries the measurement that led here)
 #   TS98MIN.INF   ../ts98-driver/ts98min.inf
 #   TS98MIN.SYS   built on the Win2K/VC6 VM -- this script CANNOT build it, so it
 #                 requires the file to already be there and reports on it. That
@@ -102,6 +105,20 @@ cp "$REPO/scripts/guest/INSTALL.BAT" "$OUT/INSTALL.BAT" || die "copying INSTALL.
 cp "$REPO/scripts/guest/START98.BAT" "$OUT/START98.BAT" || die "copying START98.BAT failed"
 cp "$REPO/scripts/guest/RCHK.BAT"   "$OUT/RCHK.BAT"   || die "copying RCHK.BAT failed"
 
+# ---- START98.PIF ----------------------------------------------------------
+# A .PIF and not a batch, because on 9x the PIF flag is the ONLY thing that
+# closes an MS-DOS window when the program in it ends. Both alternatives were
+# measured on ts98-dev 2026-12-11 and both leave a window for a human: `exit`
+# at the end of a batch, and launching through `command.com /c` (which ends the
+# shell and then prints "This MS-DOS program has terminated. Click the Close
+# button..."). The exit code is not a lever either. See tools/makepif/main.go.
+# It points at C:\TS98, not D:: INSTALL stages the .pif and every later boot
+# runs it with no disc mounted.
+say "== START98.PIF (tools/makepif)"
+( cd "$REPO" && env -u GOOS -u GOARCH -u GO386 "$GOBIN" run ./tools/makepif \
+    -out "$OUT/START98.PIF" -program 'C:\TS98\START98.BAT' -title 'ts98 node' ) \
+  || die "makepif failed"
+
 say "== TS98MIN.INF (from ts98-driver)"
 cp "$DRIVER/ts98min.inf" "$OUT/TS98MIN.INF" || die "copying ts98min.inf failed"
 
@@ -128,7 +145,7 @@ fi
   printf '           %s\r\n' "$(git -C "$REPO" log -1 --format=%s)"
   printf '  Driver:  ts98-driver %s\r\n\r\n' "$(git -C "$DRIVER" rev-parse --short HEAD 2>/dev/null || echo unknown)"
   printf '  MD5 MANIFEST (README.TXT itself is not listed)\r\n\r\n'
-  for f in TS98.EXE TS98MIN.SYS TS98MIN.INF ROOTS.PEM INSTALL.BAT START98.BAT LICENSE.TXT THIRDPTY.TXT; do
+  for f in TS98.EXE TS98MIN.SYS TS98MIN.INF ROOTS.PEM INSTALL.BAT START98.BAT START98.PIF LICENSE.TXT THIRDPTY.TXT; do
     printf '    %-13s %s\r\n' "$f" "$(md5 -q "$OUT/$f")"
   done
   printf '\r\n'
@@ -162,6 +179,11 @@ fi
     LICENSE.TXT   ts98/LICENSE.
     INSTALL.BAT   ts98/scripts/guest/INSTALL.BAT.
     START98.BAT   ts98/scripts/guest/START98.BAT.
+    START98.PIF   ts98> go run ./tools/makepif -program C:\TS98\START98.BAT
+                  -- a Windows 9x program-information file with the "close
+                  window on exit" flag set, so the MS-DOS window goes away by
+                  itself when the node stops instead of waiting for a click.
+                  Generated from scratch: no Microsoft file is in the repo.
     RCHK.BAT      ts98/scripts/guest/RCHK.BAT.
 
   CLIENT AND DRIVER ARE ONE ARTEFACT. From TSH6 the client refuses a driver
@@ -173,6 +195,7 @@ WHAT IS IN IT
 
   INSTALL.BAT    stage the client and driver into C:\TS98
   START98.BAT    start the node; staged into C:\TS98 by INSTALL
+  START98.PIF    the same, in a launcher that closes its own window
   RCHK.BAT       trust-path self-test; run it with D:\RCHK
   TS98.EXE       the client, and the node
   TS98MIN.SYS    the NDIS 5.0 miniport: the virtual network card
@@ -207,6 +230,11 @@ THE STATION ADDRESS
 STARTING IT ON ANY LATER BOOT
 
   C:\TS98\START98
+
+  Or C:\TS98\START98.PIF, the same thing through a launcher that
+  closes its own MS-DOS window once the node stops. Plain START98
+  leaves the window sitting there afterwards: 9x has no other lever
+  than the PIF flag, and the exit code is not one.
 
 SELF-TEST: IS THE TRUST PATH REAL?
 
@@ -272,7 +300,7 @@ if [ "$MODE" = verify ]; then
   say ""
   say "== comparison: media vs freshly built =="
   rc=0
-  for f in TS98.EXE TS98MIN.SYS TS98MIN.INF ROOTS.PEM INSTALL.BAT START98.BAT RCHK.BAT LICENSE.TXT THIRDPTY.TXT README.TXT; do
+  for f in TS98.EXE TS98MIN.SYS TS98MIN.INF ROOTS.PEM INSTALL.BAT START98.BAT START98.PIF RCHK.BAT LICENSE.TXT THIRDPTY.TXT README.TXT; do
     a="$(md5 -q "$MEDIA/$f" 2>/dev/null || echo MISSING)"
     b="$(md5 -q "$OUT/$f" 2>/dev/null || echo MISSING)"
     if [ "$a" = "$b" ]; then say "  SAME     $f"; else say "  DIFFERS  $f   media=$a  fresh=$b"; rc=1; fi

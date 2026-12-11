@@ -35,8 +35,16 @@ echo starting the ts98 node on this machine...
 C:\TS98\TS98.EXE up -tun
 
 :end
-rem exit: without this the window stays open. Windows 95/98 keep an
-rem MS-DOS window after the program ends (KB Q145701; Win98 Resource Kit
-rem "Close on exit"), and a non-zero exit code guarantees it. Exit 0 and
-rem say so explicitly, so a finished run never leaves a box to click.
+rem exit ends this batch's command.com. It does NOT close the window:
+rem measured on ts98-dev 2026-12-11, a batch ending with `exit` still left
+rem its box sitting at a prompt (9x starts a persistent shell for it), and
+rem the other thing to try -- launching through `command.com /c` -- ends the
+rem shell and then waits for a human with "This MS-DOS program has
+rem terminated. Click the Close button...". The exit code decides neither:
+rem KB Q145701 only says the window stays open by default on 95/98/Me.
+rem
+rem What does close it is the PIF "Close on exit" flag, which is why INSTALL
+rem also stages C:\TS98\START98.PIF. Run that and the window goes away by
+rem itself when the node stops. ts98> tools/makepif generates it; it was
+rem measured closing its own window on the guest the same day.
 exit

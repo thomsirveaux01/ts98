@@ -22,6 +22,7 @@ copy /y D:\ROOTS.PEM    C:\TS98\ROOTS.PEM
 copy /y D:\TS98MIN.SYS  C:\TS98\TS98MIN.SYS
 copy /y D:\TS98MIN.INF  C:\TS98\TS98MIN.INF
 copy /y D:\START98.BAT  C:\TS98\START98.BAT
+copy /y D:\START98.PIF  C:\TS98\START98.PIF
 copy /y D:\LICENSE.TXT  C:\TS98\LICENSE.TXT
 copy /y D:\THIRDPTY.TXT C:\TS98\THIRDPTY.TXT
 
@@ -42,7 +43,7 @@ rem Verify by existence, not by ERRORLEVEL: COPY reports failure in ways
 rem COMMAND.COM does not surface reliably, and a half-staged C:\TS98 is
 rem the worst outcome, because every later failure then looks like a
 rem driver or network fault.
-for %%F in (TS98.EXE ROOTS.PEM TS98MIN.SYS TS98MIN.INF START98.BAT LICENSE.TXT THIRDPTY.TXT) do call :check %%F
+for %%F in (TS98.EXE ROOTS.PEM TS98MIN.SYS TS98MIN.INF START98.BAT START98.PIF LICENSE.TXT THIRDPTY.TXT) do call :check %%F
 if "%BAD%" == "" goto :ok
 
 echo.
@@ -70,6 +71,8 @@ echo   4. C:\TS98\START98
 echo      That is the whole command from then on, on every boot. The
 echo      hostname and state folder come from C:\TS98\TS98.CFG, which step
 echo      2 wrote, so no flags are needed and none should be added.
+echo      C:\TS98\START98.PIF does the same thing through a launcher that
+echo      closes its own MS-DOS window when the node stops.
 goto :end
 
 :check
@@ -80,8 +83,16 @@ if not exist C:\TS98\%1 (
 goto :end
 
 :end
-rem exit: without this the window stays open. Windows 95/98 keep an
-rem MS-DOS window after the program ends (KB Q145701; Win98 Resource Kit
-rem "Close on exit"), and a non-zero exit code guarantees it. Exit 0 and
-rem say so explicitly, so a finished run never leaves a box to click.
+rem exit ends this batch's command.com. It does NOT close the window:
+rem measured on ts98-dev 2026-12-11, a batch ending with `exit` still left
+rem its box sitting at a prompt (9x starts a persistent shell for it), and
+rem the other thing to try -- launching through `command.com /c` -- ends the
+rem shell and then waits for a human with "This MS-DOS program has
+rem terminated. Click the Close button...". The exit code decides neither:
+rem KB Q145701 only says the window stays open by default on 95/98/Me.
+rem
+rem What does close it is the PIF "Close on exit" flag, which is why INSTALL
+rem also stages C:\TS98\START98.PIF. Run that and the window goes away by
+rem itself when the node stops. ts98> tools/makepif generates it; it was
+rem measured closing its own window on the guest the same day.
 exit
