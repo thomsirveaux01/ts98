@@ -703,10 +703,29 @@ func (d *Device) Diag() string {
 		return fmt.Sprintf("ts98tun client: rx=%d tx=%d arp=%d rxgap=%d rxbig=%d txnotip4=%d txbig=%d txerr=%d (driver stats: %v)",
 			c.Rx, c.Tx, c.ARP, c.RxGap, c.RxTooBig, c.TxNotIP4, c.TxTooBig, c.TxErr, err)
 	}
-	return fmt.Sprintf("ts98tun client: rx=%d tx=%d arp=%d rxarp=%d rxunk=%d rxgap=%d rxbig=%d txnotip4=%d txbig=%d txerr=%d"+
-		" | driver: sent=%d indicated=%d txqDelivered=%d txqDrops=%d capture=%d",
-		c.Rx, c.Tx, c.ARP, c.RxARP, c.RxUnknown, c.RxGap, c.RxTooBig, c.TxNotIP4, c.TxTooBig, c.TxErr,
-		s.FramesSent, s.FramesIndicated, s.TxqDelivered, s.TxqDrops, s.CaptureEnabled)
+	// The raw-inject counters ride on the SAME line as everything else, on
+	// purpose. The 2026-12-10 concurrent-traffic loss (inbound datagrams vanish
+	// while the guest is also transmitting) could not be attributed with the
+	// counters we were printing: client tx and driver indicated both rose by the
+	// full frame count while the application received a third of the datagrams.
+	// Two suspects survive that measurement -- INJECT_RAW refusing a slot because
+	// every raw slot is still Queued, which shows up ONLY as RawBusy/RawRejected,
+	// and the frame reaching the stack and being dropped inside it. Reading the
+	// first one needs these numbers, and a counter reachable only through a
+	// separate probe is a counter that is not there when the run happens.
+	rs, rerr := d.RawStats()
+	if rerr != nil {
+		return fmt.Sprintf("ts98tun client: rx=%d tx=%d arp=%d rxarp=%d rxunk=%d rxgap=%d rxbig=%d txnotip4=%d txbig=%d txerr=%d"+
+			" | driver: sent=%d indicated=%d txqDelivered=%d txqDrops=%d capture=%d | raw: %v",
+			c.Rx, c.Tx, c.ARP, c.RxARP, c.RxUnknown, c.RxGap, c.RxTooBig, c.TxNotIP4, c.TxTooBig, c.TxErr,
+			s.FramesSent, s.FramesIndicated, s.TxqDelivered, s.TxqDrops, s.CaptureEnabled, rerr)
+	}
+	return fmt.Sprintf("ts98tun client: rx=%d tx=%d arp=%d noqueue=%d rxarp=%d rxunk=%d rxgap=%d rxbig=%d txnotip4=%d txbig=%d txerr=%d"+
+		" | driver: sent=%d indicated=%d txqDelivered=%d txqDrops=%d capture=%d"+
+		" | raw: inj=%d indic=%d busy=%d rej=%d lastlen=%d",
+		c.Rx, c.Tx, c.ARP, c.TxNotQueued, c.RxARP, c.RxUnknown, c.RxGap, c.RxTooBig, c.TxNotIP4, c.TxTooBig, c.TxErr,
+		s.FramesSent, s.FramesIndicated, s.TxqDelivered, s.TxqDrops, s.CaptureEnabled,
+		rs.RawInjected, rs.RawIndicated, rs.RawBusy, rs.RawRejected, rs.RawLastLen)
 }
 
 // ---- internals --------------------------------------------------------------
