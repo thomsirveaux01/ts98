@@ -148,6 +148,7 @@ func main() {
 	out := `C:\TS98\UDP1.TXT`
 	bcast := ""
 	rcvbuf := 0
+	holdSec := 0
 
 	args := os.Args[1:]
 	for i := 0; i < len(args); i++ {
@@ -177,6 +178,8 @@ func main() {
 			bcast = val
 		case "rcvbuf":
 			rcvbuf, _ = strconv.Atoi(val)
+		case "hold":
+			holdSec, _ = strconv.Atoi(val)
 		case "sizes":
 			sizes = nil
 			for _, p := range strings.Split(val, ",") {
@@ -440,6 +443,28 @@ func main() {
 		sendTo(bcast, 128, "bcast", bcPer, &bcSent)
 	}
 	r.f("SENDPHASE %s done uni_sent=%d bcast_sent=%d", tick(), uniSent, bcSent)
+
+	// -hold N: sit on the socket WITHOUT READING for N seconds, then drain.
+	//
+	// This is the receive-buffer measurement, and it deliberately reproduces what
+	// used to be a bug. To size a queue you have to stop draining it; the fixed
+	// probe drains continuously, which is correct for a game and useless for
+	// measuring a buffer. So: burst the peer during the hold, then read everything
+	// that is still there. Survivors x size ~= the queue that survived, and the
+	// SOCKOPT line above says what the socket claimed that queue was. Two numbers
+	// that agree is a measurement; one of them alone is a story.
+	//
+	// Pair it with a peer that bursts: --gap 0 --count 40 --sizes 1024 is 40 KB
+	// aimed at a socket that defaults to roughly 8 KB.
+	//
+	// It sits AFTER the send phase on purpose: the Mac peer triggers its burst on
+	// seeing the guest's first datagram, so a guest that held before sending would
+	// leave the peer waiting on --max-wait instead of bursting when asked.
+	if holdSec > 0 {
+		r.f("HOLD begin seconds=%d (NOT reading)", holdSec)
+		time.Sleep(time.Duration(holdSec) * time.Second)
+		r.f("HOLD end")
+	}
 
 	// Receive until the window closes, through the same handleOne the send phase
 	// used. Deadlines rather than a goroutine: one thread, no shared state, and a
