@@ -6,7 +6,7 @@
 // Package win32 is the raw-Win32 layer the ts98 window needs, behind plain Go
 // signatures so that no caller has to touch unsafe.
 //
-// WHY RAW SYSCALLS AND NOT A BINDING LIBRARY
+// # WHY RAW SYSCALLS AND NOT A BINDING LIBRARY
 //
 // The usual Go options are a binding library or cgo. Both are out: cgo does not
 // work in this toolchain, and a binding drags in a dependency surface that has
@@ -111,10 +111,10 @@ type PAINTSTRUCT struct {
 
 // TEXTMETRIC gives real font metrics, so layout follows the system font.
 type TEXTMETRIC struct {
-	TmHeight, TmAscent, TmDescent                                         int32
-	TmInternalLeading, TmExternalLeading, TmAveCharWidth, TmMaxCharWidth  int32
-	TmWeight, TmOverhang                                                  int32
-	TmDigitizedAspectX, TmDigitizedAspectY                                int32
+	TmHeight, TmAscent, TmDescent                                        int32
+	TmInternalLeading, TmExternalLeading, TmAveCharWidth, TmMaxCharWidth int32
+	TmWeight, TmOverhang                                                 int32
+	TmDigitizedAspectX, TmDigitizedAspectY                               int32
 	// The first four are BYTE, not WORD. MS Learn, TEXTMETRICA (wingdi.h):
 	// tmFirstChar, tmLastChar, tmDefaultChar, tmBreakChar are all BYTE, as
 	// are the five flags after them. Declared as uint16 the struct was 4
@@ -141,7 +141,21 @@ const (
 	WM_CLOSE   = 0x0010
 	WM_COMMAND = 0x0111
 
-	WM_TIMER   = 0x0113
+	WM_TIMER = 0x0113
+
+	// The end-session pair. USER sends WM_QUERYENDSESSION to the top-level
+	// windows of every process when the session is ending (logoff or shutdown)
+	// and WM_ENDSESSION afterwards with wParam TRUE if it really is ending.
+	// Returning a nonzero value from WM_QUERYENDSESSION means "we are safe to
+	// end"; zero refuses the shutdown. MS Learn, "Registering a Control Handler
+	// Function", names this as the alternative for processes that cannot get a
+	// console control event: create a window and pump messages.
+	WM_QUERYENDSESSION = 0x0011
+	WM_ENDSESSION      = 0x0016
+
+	// WS_POPUP: a top-level window with no caption, no border, no taskbar entry.
+	// Typed as uint32 because 0x80000000 does not fit in a signed int32.
+	WS_POPUP = uint32(0x80000000)
 
 	WM_USER    = 0x0400
 	WM_REFRESH = WM_USER + 1
@@ -265,7 +279,7 @@ var (
 	pKillTimer        = proc(user32, "KillTimer")
 	pInvalidateRect   = proc(user32, "InvalidateRect")
 	pGetSysColorBrush = proc(user32, "GetSysColorBrush")
-	pGetSysColor     = proc(user32, "GetSysColor")
+	pGetSysColor      = proc(user32, "GetSysColor")
 	pLoadCursorA      = proc(user32, "LoadCursorA")
 	pBeginPaint       = proc(user32, "BeginPaint")
 	pEndPaint         = proc(user32, "EndPaint")
@@ -465,10 +479,10 @@ func ModuleHandle() HINSTANCE {
 
 // Class holds the pieces of a window class we care about.
 type Class struct {
-	Name     string
-	WndProc  WndProc
+	Name       string
+	WndProc    WndProc
 	Background HBRUSH
-	Cursor   HCURSOR
+	Cursor     HCURSOR
 }
 
 // pin stops the GC from collecting something the OS holds a raw pointer to.
@@ -529,12 +543,12 @@ func RegisterClass(c Class) {
 // Sizes are from the MS Learn structure pages, not from memory. If one ever
 // needs changing, change the number and the citation together.
 const (
-	sizePOINT        = 8  // two LONGs
-	sizeRECT         = 16 // four LONGs
-	sizeMSG          = 32 // ... + DWORD lPrivate
-	sizePAINTSTRUCT  = 64 // ... + BYTE rgbReserved[32]
-	sizeTEXTMETRIC   = 56 // 11 LONGs + 9 BYTEs, padded to a 4-byte boundary
-	sizeWNDCLASSEX   = 48 // twelve 4-byte members
+	sizePOINT       = 8  // two LONGs
+	sizeRECT        = 16 // four LONGs
+	sizeMSG         = 32 // ... + DWORD lPrivate
+	sizePAINTSTRUCT = 64 // ... + BYTE rgbReserved[32]
+	sizeTEXTMETRIC  = 56 // 11 LONGs + 9 BYTEs, padded to a 4-byte boundary
+	sizeWNDCLASSEX  = 48 // twelve 4-byte members
 )
 
 type (
@@ -609,6 +623,7 @@ func TranslateMessage(msg *MSG) { call1(pTranslateMessage, p(msg)) }
 
 // DispatchMessage hands a message to the window procedure.
 func DispatchMessage(msg *MSG) { call1(pDispatchMessageA, p(msg)) }
+
 // PostMessage queues a message to the window. This is how a worker goroutine
 // asks the message-loop thread to do something -- it is the ONLY safe way for
 // another goroutine to touch the UI.
