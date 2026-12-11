@@ -7,10 +7,27 @@
 // actually resolve on a real Windows 98 SE machine, and does it land on the key
 // we already know is right?
 //
-// IT READS AND WRITES NOTHING. Find(), Read() and OnStack() are all read-only,
-// and there is deliberately no flag here that calls Set or Apply. The point of
-// this run is to see the resolution before anything is allowed to change the
-// registry, so the capability is not compiled in.
+// IT READS AND WRITES NOTHING. Find(), Read(), OnStack(), Audit() and
+// EnumCapStandard() are all read-only -- open-with-KEY_READ, query, close -- and
+// there is deliberately no flag here that reaches Set or Apply. The point of this
+// run is to see all of that before anything is allowed to change the registry, so
+// the write capability is not compiled in at all.
+//
+// IT RUNS EVERY CHECK EVERY TIME, with no flags to forget. A guest cycle on this
+// harness is the scarcest thing in the project; a probe that only does what it was
+// told to do wastes it. Three questions, one boot:
+//
+//  1. does the chain still resolve to the right key?        (the control)
+//  2. does the collision audit see every adapter, and does
+//     anything collide?                                     (Audit)
+//  3. can this machine enumerate subkeys at all -- specifically
+//     Enum\PCI, which is what Audit() needs to see PCI NICs?  (EnumCap)
+//
+// Question 3 is a re-measurement, not new ground: the package header records
+// RegEnumKeyA as returning zero subkeys here, and that single fact is the only
+// reason the audit cannot cover PCI adapters. If it actually works, the audit gets
+// strictly better. If it genuinely does not, the answer is now on the record with
+// the exact return codes rather than inherited from a note.
 //
 // The control it is measured against: the build guest's adapter is known by
 // hand to be Class\Net\0005 (DeviceVxDs=TS98MIN.SYS, MAC 02-54-39-38-00-01) and
@@ -31,7 +48,7 @@ import (
 )
 
 func main() {
-	out := `C:\TS98\NC1.TXT`
+	out := `C:\TS98\NC3.TXT`
 	args := os.Args[1:]
 	for i := 0; i+1 < len(args); i++ {
 		if args[i] == "-out" {
@@ -95,6 +112,63 @@ func main() {
 		F("ONSTACK error: %v", err)
 	} else {
 		F("ONSTACK %s on interface %q mac %s (found=%v)", wantIP, iface, mac, found)
+	}
+
+	// ---- check 2: the collision audit -------------------------------------
+	F("--- COLLISION AUDIT ---")
+	au, aerr := netconf.Audit()
+	if aerr != nil {
+		F("AUDIT FAILED: %v", aerr)
+		F("VERDICT audit=FAIL")
+	} else {
+		F("%s", au.String())
+		F("audit complete (nothing unlocated)? %v", au.Complete())
+		F("audit collisions: %d", len(au.Collisions))
+		oursSeen := false
+		for _, a := range au.Resolved {
+			if a.Ours {
+				oursSeen = true
+				F("audit OURS resolved to NetTrans\\%s via %s\\%s binding %d",
+					a.NetTransInst, "Enum\\Root\\Net", a.EnumInst, a.MstcpBinding)
+			}
+		}
+		F("CONTROL audit finds OUR adapter among the resolved: %v", oursSeen)
+		switch {
+		case len(au.Collisions) > 0:
+			F("VERDICT audit=COLLISION -- Apply must refuse here")
+		case !oursSeen:
+			F("VERDICT audit=FAIL -- the audit did not resolve our own adapter")
+		case !au.Complete():
+			F("VERDICT audit=PASS-INCOMPLETE -- no collision, but %d adapter(s) were "+
+				"invisible to it; see the enum capability below for why", len(au.Unresolved))
+		default:
+			F("VERDICT audit=PASS")
+		}
+	}
+
+	// ---- check 3: can this machine enumerate at all? ----------------------
+	// Read the cSubKeys column against the RegEnumKeyA column. A key with
+	// cSubKeys>0 where RegEnumKeyA errors or returns an empty name is a BROKEN
+	// enumeration -- the thing the package has been working around. A key with
+	// cSubKeys=0 and a working RegEnumValueA is simply childless, which is
+	// normal, and must not be mistaken for the same failure.
+	F("--- ENUMERATION CAPABILITY (re-measurement) ---")
+	for _, c := range netconf.EnumCapStandard() {
+		F("ENUMCAP %s", c.String())
+	}
+
+	// NC2 measured RegEnumKeyA -> ERROR_INVALID_PARAMETER on every key, while
+	// RegQueryInfoKeyA and RegEnumValueA both worked on the same handles. That
+	// points at our call, not at the platform, so this runs the plausible fixes as
+	// separate rows and lets the answer name the cause. Enum\PCI is the prize:
+	// RegQueryInfoKeyA already says it has 7 children, so a working RegEnumKeyA
+	// turns the collision audit from partial into complete.
+	F("--- RegEnumKeyA VARIANT MATRIX ---")
+	for _, path := range []string{`Enum\Root\Net`, `Enum\PCI`} {
+		F("MATRIX on %s", path)
+		for _, row := range netconf.EnumKeyVariants(path) {
+			F("MATRIX   %s", row.String())
+		}
 	}
 
 	F("DONE")

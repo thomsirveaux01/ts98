@@ -56,11 +56,19 @@
 //     procedure is resolved on its own and its providing module recorded, because
 //     the registry API here is split across two DLLs and picking one module for
 //     the whole set is the wrong shape.
-//   - RegEnumKeyA resolves and then reports ZERO subkeys on this guest, so
-//     subkey enumeration is not trusted anywhere in this file: every walk probes
-//     the fixed names 0000..001F with RegOpenKeyExA and keeps what opens. Same
-//     for the Bindings value names, which are probed as MSTCP\0000..MSTCP\001F
-//     rather than enumerated with RegEnumValueA.
+//   - Every walk in THIS FILE probes the fixed names 0000..001F with
+//     RegOpenKeyExA rather than enumerating. That is a workaround, and the
+//     measurement behind it was wrong: the note it came from said "RegEnumKeyA
+//     reports zero subkeys", and re-measuring on the guest (docs/20 10.28) shows
+//     RegEnumKeyA actually returns #87 ERROR_INVALID_PARAMETER for every key, at
+//     every buffer size from 33 to 512, under both KEY_READ and
+//     KEY_ENUMERATE_SUB_KEYS -- and kernel32 exports it not at all. RegEnumKeyExA
+//     from advapi32 enumerates correctly, and RegQueryInfoKeyA and RegEnumValueA
+//     both work. So enumeration IS available here; see enumcap_windows.go, and the
+//     owed item in rules.md to convert these probes into real walks. The probes
+//     still work and are still correct -- they are just capped at 32 instances and
+//     blind to any key whose name is not a number, which is exactly why Audit()
+//     cannot yet see PCI adapters.
 //   - HKLM\Enum is used directly. The CurrentControlSet alias for it is not
 //     assumed to exist on 9x; the path used here is the one that actually
 //     exported on the guest.
@@ -502,6 +510,42 @@ func Apply(ip, mask string, force bool, logf func(string, ...interface{})) (*Tar
 	}
 	log("netconf: registry API from %s", RegFrom())
 	log("netconf: target %s", t)
+
+	// COLLISION AUDIT -- the check the address guard below cannot be.
+	//
+	// Every other Class\NetTrans instance in the family reads 0.0.0.0 (measured,
+	// RTNT.TXT), so a wrong-ordinal write onto a PEER adapter passes the
+	// "different non-zero address" test further down and silently takes that
+	// adapter's address away. On the one machine we have measured, that peer is
+	// SLiRP -- the only route off the box. The audit resolves every adapter the
+	// registry knows about through the same chain Find() just used, and refuses if
+	// two of them claim the key we are about to write. See audit_windows.go, whose
+	// header records what the audit provably cannot see.
+	//
+	// An audit that ERRORS is a refusal, not a pass: Find() just succeeded, so a
+	// failure here means the walk went wrong -- exactly the condition we must not
+	// write through.
+	au, aerr := Audit()
+	if aerr != nil {
+		log("netconf: collision audit FAILED (%v); refusing to write", aerr)
+		return t, fmt.Errorf("collision audit: %w", aerr)
+	}
+	log("%s", au.String())
+	if len(au.Collisions) > 0 {
+		if !force {
+			return t, fmt.Errorf("collision audit REFUSED the write: %s. Two adapters resolve to the same "+
+				"TCP/IP key, so writing this address would take it away from one of them. "+
+				"Re-run with force only after reading the audit above and deciding which is which.",
+				strings.Join(au.Collisions, "; "))
+		}
+		log("netconf: WARNING proceeding despite %d collision(s), because force was given", len(au.Collisions))
+	}
+	if !au.Complete() {
+		log("netconf: WARNING audit is INCOMPLETE -- %d adapter(s) had no enum entry under "+
+			"Enum\\Root\\Net (a PCI adapter, most likely) and could not be checked. No collision "+
+			"was detected, which is not the same as none existing. See audit_windows.go.",
+			len(au.Unresolved))
+	}
 
 	curIP, curMask, err := t.Read()
 	if err != nil {

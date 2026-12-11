@@ -2,6 +2,9 @@
 //
 // Two-process design, deliberately mirroring tailscale(1)/tailscaled:
 //
+//	ts98 setup       register this node and put its tailnet address on the
+//	                 ts98 adapter (URL-primary auth, TS_AUTHKEY fallback,
+//	                 reboot at the end -- see cmd/ts98/setup.go)
 //	ts98 up          start the node and stay in the foreground
 //	                 (-tun: route real IP traffic through the ts98 miniport
 //	                 adapter instead of the in-process fake TUN; see net/ts98tun)
@@ -419,7 +422,7 @@ func printStatus(s *tsapi.Status) {
 	fmt.Printf("  state   %s\n", s.State)
 	fmt.Printf("  ips     %s\n", strings.Join(s.IPs, ", "))
 	fmt.Printf("  uptime  %ds\n", s.UptimeSec)
-	fmt.Printf("\n%s peer(s):\n", len(s.Peers))
+	fmt.Printf("\n%d peer(s):\n", len(s.Peers))
 	for _, p := range s.Peers {
 		st := "offline"
 		if p.Online {
@@ -473,11 +476,13 @@ func cmdDown(args []string) int {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stderr, "usage: ts98 <up|down|status|version>\n")
+		fmt.Fprint(os.Stderr, "usage: ts98 <setup|up|down|status|version>\n")
 		os.Exit(2)
 	}
 	var code int
 	switch os.Args[1] {
+	case "setup":
+		code = cmdSetup(os.Args[2:])
 	case "up":
 		code = cmdUp(os.Args[2:])
 	case "down":
