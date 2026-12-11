@@ -25,6 +25,19 @@ copy /y D:\START98.BAT  C:\TS98\START98.BAT
 copy /y D:\LICENSE.TXT  C:\TS98\LICENSE.TXT
 copy /y D:\THIRDPTY.TXT C:\TS98\THIRDPTY.TXT
 
+rem TSH6 onward the client REFUSES a driver whose build tag differs, and GET_MAC
+rem does not exist before it, so the two are one artefact and must be deployed
+rem together. The adapter install puts the .sys in C:\WINDOWS\SYSTEM; on a
+rem machine that already has the adapter there is no re-install step, so refresh
+rem it here. A reboot is what makes the new one load.
+if not exist C:\WINDOWS\SYSTEM\TS98MIN.SYS goto :nosys
+echo refreshing the loaded driver:
+copy /y D:\TS98MIN.SYS  C:\WINDOWS\SYSTEM\TS98MIN.SYS
+dir C:\TS98\TS98MIN.SYS C:\WINDOWS\SYSTEM\TS98MIN.SYS | find /i "TS98MIN"
+echo   ^(both sizes above must match -- if they do not, the copy was refused
+echo    because the driver is in use: reboot and run D:\INSTALL again^)
+:nosys
+
 rem Verify by existence, not by ERRORLEVEL: COPY reports failure in ways
 rem COMMAND.COM does not surface reliably, and a half-staged C:\TS98 is
 rem the worst outcome, because every later failure then looks like a

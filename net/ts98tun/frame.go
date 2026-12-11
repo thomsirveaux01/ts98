@@ -64,6 +64,7 @@ const (
 	iocReadFrame  = fileDeviceUnknown<<16 | fileAnyAccess<<14 | 0x815<<2 | methodBuffered
 	iocInjectRaw  = fileDeviceUnknown<<16 | fileAnyAccess<<14 | 0x817<<2 | methodBuffered
 	iocRawStats   = fileDeviceUnknown<<16 | fileAnyAccess<<14 | 0x819<<2 | methodBuffered
+	iocGetMAC     = fileDeviceUnknown<<16 | fileAnyAccess<<14 | 0x81B<<2 | methodBuffered
 )
 
 // And pinned against the literals the guest logs, so a change to the formula
@@ -75,6 +76,7 @@ const (
 	_ = iocReadFrame - 0x00222054
 	_ = iocInjectRaw - 0x0022205C
 	_ = iocRawStats - 0x00222064
+	_ = iocGetMAC - 0x0022206C
 )
 
 const (
@@ -92,17 +94,39 @@ const (
 // alias \DosDevices\Ts98Miniport, so the user-mode path is this.
 const DefaultDevicePath = `\\.\Ts98Miniport`
 
-// The driver's station address and the single peer MAC its canned ARP path
-// announces (ts98min.c:690,700). There is ONE peer MAC for the whole tailnet
-// today, because mode 12 always announces PeerMAC — so every peer's ARP entry
-// points at the same MAC. Harmless (it behaves like a hub), and it is why Write
-// uses this exact MAC as the source of every injected frame: the ARP entry and
-// the frames have to agree. Per-peer MACs need the raw-ARP path explained and
-// fixed first (docs/20 §10.20).
+// The two built-in addresses, and only the built-in ones.
+//
+// StationMAC is the driver's FALLBACK station address -- what a machine reports
+// before `ts98 setup` has provisioned it with its own. It is NOT the address to
+// stamp frames with: since TSH6 the client asks the driver (TS98_IOC_GET_MAC)
+// and uses the answer, because a machine that has been provisioned and a client
+// that guessed disagree in the one direction that fails silently -- frames
+// addressed to an address the stack no longer has. Device.StationAddress
+// reports what the driver actually said and where it came from.
+//
+// PeerMAC stays one global constant for the whole tailnet on purpose: mode 12
+// always announces it, so every peer's ARP entry points at the same MAC. That is
+// hub-like but harmless, and the frames must agree with it. Per-peer MACs are
+// the raw-ARP path, which is explained and unfixed (docs/20 §10.20).
 var (
 	StationMAC = [6]byte{0x02, 0x54, 0x39, 0x38, 0x00, 0x01}
 	PeerMAC    = [6]byte{0x02, 0x54, 0x39, 0x38, 0x00, 0x02}
 )
+
+// macInfo is TS98_MAC_INFO: the station address the driver is using, plus where
+// it got it. Source is the field that matters -- 0 means the driver fell back to
+// its built-in default, which is exactly the value it would report if the read
+// had worked, so without Source the two cases are indistinguishable. RawLen and
+// Raw carry what the configuration read returned verbatim, which is how the
+// Windows 9x "is it the string or six bytes" question gets answered by a run.
+type macInfo struct {
+	Mac       [6]byte
+	Pad       [2]byte
+	Source    uint32 // 0 = built-in default, 1 = read from configuration
+	RawLen    uint32
+	Raw       [16]byte
+	MacStatus uint32 // the NDIS_STATUS NdisReadNetworkAddress returned
+}
 
 // ABI structs. The driver's layout rule is that every field is 4 bytes or a
 // byte array padded to a multiple of 4, so the driver's /Zp8 and Go's default
@@ -189,6 +213,9 @@ var (
 
 	_ = [int(unsafe.Sizeof(rawStats{})) - 24]byte{}
 	_ = [24 - int(unsafe.Sizeof(rawStats{}))]byte{}
+
+	_ = [int(unsafe.Sizeof(macInfo{})) - 36]byte{}
+	_ = [36 - int(unsafe.Sizeof(macInfo{}))]byte{}
 )
 
 // injectRawDataOffset is the whole reason the pin below exists. The frame does

@@ -35,11 +35,16 @@ const (
 	openExisting = 3
 )
 
-// DefaultBuildTag is the driver this client was written against — 'TSH5'.
+// DefaultBuildTag is the driver this client was written against — 'TSH6'.
 // Refusing to run against a different tag is deliberate: the probe that read a
 // stale tag lost a whole guest cycle to a false "INVALID" (docs/20 §10.17), and
 // the same trap is one flag away here.
-const DefaultBuildTag = 0x54534835
+//
+// TSH6 is the build where the tag became a real contract rather than a
+// formality: the client now calls GET_MAC, which does not exist before it, so an
+// old driver would fail the call rather than merely differ in behaviour. Client
+// and driver ship together.
+const DefaultBuildTag = 0x54534836
 
 // DefaultMTU is the tunnel MTU reported to tsnet.
 //
@@ -150,6 +155,16 @@ type Device struct {
 	closeOnce sync.Once
 
 	ourIP netip.Addr // this node's tailnet IPv4; needed for ARP replies
+
+	// stationMAC is the address the DRIVER reports for itself, asked at Open
+	// (TS98_IOC_GET_MAC), and macSource is where the driver got it: false means
+	// it is still the built-in default, which is every machine's address until
+	// setup provisions one. Injected frames are stamped with this rather than
+	// with the package constant because the stack discards a unicast-IP frame
+	// whose L2 destination is not its own address (docs/20 §10.12) -- so a client
+	// that guessed would black-hole exactly when the machine is configured right.
+	stationMAC [6]byte
+	macFromCfg bool
 	//
 	// known is "this address is a peer right now"; arpAt is "when we last put an
 	// entry in the guest's cache for it". They are separate on purpose: a peer
@@ -172,6 +187,8 @@ type Device struct {
 	outB   []byte
 	arpB   []byte
 	qOut   []byte // ULONG: the "queued" flag. Never nil — see ioctl.
+	macOut macInfo
+	macB   []byte // GET_MAC output
 	stB    []byte // STATS2 output
 	rsB    []byte // RAWSTATS output
 	capB   []byte // ULONG: the SET_CAPTURE argument
@@ -225,6 +242,8 @@ func Open(cfg Config) (*Device, error) {
 	d.stB = make([]byte, stats2Len)
 	d.rsB = make([]byte, unsafe.Sizeof(rawStats{}))
 	d.capB = make([]byte, 4)
+	d.macB = structBytes(&d.macOut, unsafe.Sizeof(d.macOut))
+	d.stationMAC = StationMAC // until the driver says otherwise
 
 	// 1. Prove the driver is the one this client matches.
 	st, err := d.Stats()
@@ -256,8 +275,20 @@ func Open(cfg Config) (*Device, error) {
 		return nil, errors.New("ts98tun: SET_CAPTURE returned OK but the driver still reports capture off")
 	}
 
-	cfg.Logf("ts98tun: opened %s tag=%08X capture=on txqdepth=%d mtu=%d",
-		cfg.DevicePath, st.BuildTag, st.TxqDepth, cfg.MTU)
+	// 3. Ask the driver which station address it actually has, and use it.
+	//
+	// Fatal on failure, on purpose. A guessed destination MAC is a silent black
+	// hole -- frames leave, the stack drops them, and nothing anywhere reports it
+	// -- which is the single failure shape this project has spent the most time
+	// on. Failing at Open is the cheap version of that lesson.
+	if err := d.queryStationMAC(); err != nil {
+		d.closeHandle()
+		return nil, err
+	}
+
+	cfg.Logf("ts98tun: opened %s tag=%08X capture=on txqdepth=%d mtu=%d mac=%s (%s)",
+		cfg.DevicePath, st.BuildTag, st.TxqDepth, cfg.MTU,
+		macString(d.stationMAC), map[bool]string{true: "configured", false: "BUILT-IN DEFAULT"}[d.macFromCfg])
 
 	d.sendEvent(tun.EventUp)
 	return d, nil
@@ -397,7 +428,9 @@ func (d *Device) Read(slab []byte, packets []tun.ReadPacket) (int, error) {
 
 // Write hands each packet to the driver as a complete Ethernet frame.
 //
-// The header is not decoration. Destination MUST be our station MAC: a frame
+// The header is not decoration. Destination MUST be the station MAC the driver
+// reports (adopted at Open, so "our MAC" and "the MAC on this frame" cannot
+// drift apart): a frame
 // carrying a unicast IP destination that arrives with a broadcast L2
 // destination is discarded before IP input on this stack (docs/20 §10.12), and
 // a real peer never sends one, so the tunnel must not either. The source is the
@@ -426,7 +459,7 @@ func (d *Device) Write(bufs [][]byte, offset int) (int, error) {
 		}
 
 		d.mu.Lock()
-		n, ok := d.outBuf.setFrame(pkt, StationMAC, PeerMAC)
+		n, ok := d.outBuf.setFrame(pkt, d.stationMAC, PeerMAC)
 		if !ok {
 			d.counts.TxTooBig++
 			d.mu.Unlock()
@@ -855,3 +888,40 @@ func structBytes[T any](v *T, n uintptr) []byte {
 }
 
 func addr4(b [4]byte) netip.Addr { return netip.AddrFrom4(b) }
+
+// ---- the adapter's own address ----------------------------------------------
+
+// queryStationMAC asks the driver which station address it is using and adopts
+// it. See Device.stationMAC for why guessing is not an option.
+func (d *Device) queryStationMAC() error {
+	if len(d.macB) != int(unsafe.Sizeof(d.macOut)) {
+		return errors.New("ts98tun: GET_MAC buffer is not sizeof(macInfo)")
+	}
+	d.macOut = macInfo{}
+	if _, err := d.ioctl(iocGetMAC, nil, d.macB); err != nil {
+		return fmt.Errorf("ts98tun: GET_MAC: %w (does the loaded driver have the GET_MAC ioctl?)", err)
+	}
+	if d.macOut.Mac == [6]byte{} {
+		return fmt.Errorf("ts98tun: GET_MAC returned an all-zero address; the driver reported source=%d rawlen=%d",
+			d.macOut.Source, d.macOut.RawLen)
+	}
+	d.stationMAC = d.macOut.Mac
+	d.macFromCfg = d.macOut.Source != 0
+	if !d.macFromCfg {
+		d.cfg.Logf("ts98tun: NOTE the adapter is on its built-in default address %s;"+
+			" run `ts98 setup` to give this machine its own", macString(d.stationMAC))
+	}
+	return nil
+}
+
+// StationAddress reports the address the driver is using and whether it came
+// from the adapter's configuration (true) or the driver's built-in default
+// (false). Zero value before Open has finished.
+func (d *Device) StationAddress() (mac [6]byte, fromConfig bool) {
+	return d.stationMAC, d.macFromCfg
+}
+
+// macString renders an address the way the registry and the INF store it.
+func macString(m [6]byte) string {
+	return fmt.Sprintf("%02X-%02X-%02X-%02X-%02X-%02X", m[0], m[1], m[2], m[3], m[4], m[5])
+}

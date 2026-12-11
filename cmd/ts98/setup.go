@@ -346,6 +346,53 @@ auth:
 		say("  from here on `ts98 up -tun` needs no hostname on this machine")
 	}
 
+	// ---- 2c. give this machine its own station address ---------------------
+	//
+	// The driver ships with one built-in MAC, so until now every ts98 machine
+	// has been 02-54-39-38-00-01. Harmless while each guest is its own L2 island
+	// (the client strips and rebuilds L2 per guest, so the station address never
+	// crosses the tunnel), and wrong the moment two of them share a real LAN --
+	// which is the product. So setup assigns one here: generate, write it to the
+	// adapter's registry key, and let the reboot at the end of this command be
+	// what makes the driver read it.
+	//
+	// Anything already in the key is left alone, including an address a person
+	// typed into the adapter's Advanced page: that value is theirs. Only the
+	// built-in default, or no value at all, counts as unprovisioned.
+	//
+	// Not fatal when it cannot write. A shared default address is a correctness
+	// gap on a multi-machine LAN, not a reason to fail a setup that authenticated
+	// and configured its adapter -- but it is said out loud, every time.
+	macInst, _, macNow, macErr := netconf.AdapterMac()
+	switch {
+	case macErr != nil:
+		say("mac: " + macErr.Error())
+		say("     leaving the adapter address alone")
+	case macNow == "" || netconf.IsDefaultMac(macNow):
+		m, merr := netconf.NewLocalMac()
+		if merr != nil {
+			say("mac: " + merr.Error() + " -- leaving the adapter address alone")
+			break
+		}
+		want := netconf.FormatMac(m)
+		inst, old, werr := netconf.SetAdapterMac(want)
+		if werr != nil {
+			say("mac: " + werr.Error())
+			say("     the adapter keeps " + macNow + ": this node works, it just shares")
+			say("     an address with every other unprovisioned ts98 machine")
+			break
+		}
+		if old == "" {
+			old = "(none)"
+		}
+		say("mac: Class\\Net\\" + inst + " " + old + " -> " + want)
+		say("     the driver reads it the next time the adapter initialises, which is")
+		say("     the reboot below. `ts98 up` prints the address the driver reports,")
+		say("     with where it came from -- that line is the proof this took effect.")
+	default:
+		say("mac: Class\\Net\\" + macInst + " already carries " + macNow + " -- left alone")
+	}
+
 	// ---- 3. finish ---------------------------------------------------------
 	if *noReboot {
 		// Close the backend so a -no-reboot setup does not leave a node holding
