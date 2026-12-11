@@ -22,6 +22,11 @@
 //	          ANSI environment block, redirected handles, and the exit status.
 //	find      syscall.FindFirstFile / FindNextFile directly, because the stdlib
 //	          only reaches them on one branch of os.Stat.
+//	x-sys     golang.org/x/sys/windows/registry -- the THIRD advapi32 table, the
+//	          one tailscale reads through (hostinfo, winutil, tshttpproxy,
+//	          osdiag, syspolicy). It has its own bindings for create / delete /
+//	          set / enum-value / MUI / connect-registry / expand-strings, so it
+//	          needs its own group: see xsysTable.
 //
 // NEGATIVE CONTROLS ARE NOT OPTIONAL. Each "it worked" is paired with something
 // that must NOT work: a value name that does not exist, a program that does not
@@ -53,6 +58,10 @@ import (
 	"ts98/internal/uplog"
 
 	"mime"
+
+	// go98-patch probe: the THIRD advapi32 table is only reachable
+	// through this import -- nothing else in this probe touches x/sys.
+	xregistry "golang.org/x/sys/windows/registry"
 )
 
 // mimeLookup is a thin wrapper so the timing line and the assertion can both use
@@ -69,7 +78,7 @@ func mimeLookup(ext string) (out string) {
 }
 
 const (
-	logPath          = `C:\T44V5.TXT`
+	logPath          = `C:\T44V6.TXT`
 	testKey          = `Software\TS98P31`
 	errorNoMoreItems = 259
 )
@@ -110,7 +119,7 @@ func main() {
 	if err := uplog.SetDest(logPath); err != nil {
 		fmt.Println("cannot write log:", err)
 	}
-	say("T44 fork#31 W->A shim probe -- %s", time.Now().Format("2006-01-02 15:04:05"))
+	say("T44 fork#31 W->A shim probe v6 (+x/sys table) -- %s", time.Now().Format("2006-01-02 15:04:05"))
 	say("IsWin9x=%v  exe=%q", syscall.IsWin9x(), os.Args[0])
 
 	section("registry read", regRead)
@@ -120,6 +129,7 @@ func main() {
 	section("pipes / CancelIo", pipePath)
 	section("os/exec", execPath)
 	section("FindFirstFile", findPath)
+	section("x/sys registry table", xsysTable)
 
 	say("---- verdict: %d checks, %d failed ----", runs, fails)
 	// Always exit 0, even on failures -- but NOT for the reason first written
@@ -1283,7 +1293,7 @@ func runExit(name string, args ...string) (int, error) {
 // ---- FindFirstFile / FindNextFile -----------------------------------------
 
 func findPath() {
-	say("---- 6. FindFirstFile / FindNextFile ----")
+	say("---- 7. FindFirstFile / FindNextFile ----")
 	dir := `C:\WINDOWS\COMMAND.COM`
 	if _, err := os.Stat(dir); err != nil {
 		dir = `C:\WINDOWS\NOTEPAD.EXE`
@@ -1350,4 +1360,240 @@ func statMode(st os.FileInfo) os.FileMode {
 		return 0
 	}
 	return st.Mode()
+}
+
+// ---- 8. the third advapi32 table: golang.org/x/sys/windows/registry --------
+
+// xsysTable exercises the registry bindings in golang.org/x/sys/windows/registry:
+// a THIRD set of advapi32 bindings, independent of the two the other groups
+// cover. Group 1 goes through package syscall's own table, group 3 through
+// internal/syscall/windows/registry (mime's table), and this one is the table
+// tailscale actually reaches -- hostinfo, winutil, net/tshttpproxy, util/osdiag
+// and util/syspolicy/source all read the registry through it.
+//
+// WHY IT NEEDS ITS OWN GROUP. Shimming two of the three tables is what left those
+// reads returning #120, and #120 arrives dressed as a plausible answer ("no
+// proxy", "no policy"), so nothing failed loudly anywhere. Every check below can
+// only be satisfied by code in THIS package: the other two tables are reached
+// through `syscall`, never through x/sys, so a green group 8 cannot be borrowed
+// from group 1 or 3.
+//
+// The eight bindings this package owns are all branched on IsWin9x:
+// regCreateKeyEx, regDeleteKey, regDeleteValue, regEnumValue, regSetValueEx,
+// regLoadMUIString, regConnectRegistry, expandEnvironmentStrings. Each gets a
+// check. The two with no Windows 9x equivalent are checked as NEGATIVES (must
+// report #120, must not panic) rather than skipped -- a skipped check is a check
+// that can never fail, which is the failure mode this probe exists to avoid.
+func xsysTable() {
+	say("---- 8. x/sys registry table (the third advapi32 table) ----")
+
+	const xkey = `Software\TS98P31X`
+	// Deliberately NOT xregistry.ALL_ACCESS: that mask is 0xf003f and carries WOW64
+	// and key-virtualization bits that mean nothing on 9x. Labelled inference, not
+	// measurement -- asking for only the four documented basic rights keeps a
+	// failure here pointing at the shim rather than at an access bit.
+	const access = xregistry.QUERY_VALUE | xregistry.SET_VALUE |
+		xregistry.CREATE_SUB_KEY | xregistry.ENUMERATE_SUB_KEYS
+
+	k, existed, err := xregistry.CreateKey(xregistry.CURRENT_USER, xkey, access)
+	check("x-sys CreateKey", err == nil && k != 0,
+		fmt.Sprintf("err=%v openedExisting=%v", err, existed))
+	if err != nil {
+		return
+	}
+	defer k.Close()
+	// Registered before any assertion so an early return still cleans up. `gone`
+	// is set when the group's own DeleteKey check runs, so the safety net does not
+	// report a cleanup failure for a key the test already deleted on purpose.
+	gone := false
+	defer func() {
+		if gone {
+			return
+		}
+		if e := xregistry.DeleteKey(xregistry.CURRENT_USER, xkey); e != nil {
+			say("CLEANUP FAILED  x-sys DeleteKey %v -- delete HKCU\\%s by hand", e, xkey)
+		}
+	}()
+
+	// regSetValueEx (this table) read back with RegQueryValueEx (syscall's). The
+	// assertion is the STRING: a shim that handed the ANSI bytes through unchanged
+	// comes out as mojibake here instead of as a pass.
+	setErr := k.SetStringValue("Greeting", "hello from x-sys")
+	got, vt, getErr := k.GetStringValue("Greeting")
+	check("x-sys REG_SZ round trip", setErr == nil && getErr == nil && vt == xregistry.SZ &&
+		got == "hello from x-sys",
+		fmt.Sprintf("set=%v type=%d got=%q get=%v", setErr, vt, got, getErr))
+
+	// REG_DWORD: opaque bytes that must survive untouched by the text conversion.
+	if e := k.SetDWordValue("DwordVal", 0xDEADBEEF); e != nil {
+		check("x-sys REG_DWORD round trip", false, e.Error())
+	} else {
+		val, vt2, e := k.GetIntegerValue("DwordVal")
+		check("x-sys REG_DWORD round trip", e == nil && vt2 == xregistry.DWORD && val == 0xDEADBEEF,
+			fmt.Sprintf("type=%d got=%#x err=%v", vt2, val, e))
+	}
+
+	// REG_MULTI_SZ written and read by this table. The element COUNT is the
+	// assertion: an extra terminator per element makes the A APIs report a
+	// one-element list, and the first element still looks right.
+	if e := k.SetStringsValue("MultiVal", []string{"one", "two", "three"}); e != nil {
+		check("x-sys REG_MULTI_SZ round trip", false, e.Error())
+	} else {
+		list, vt3, e := k.GetStringsValue("MultiVal")
+		check("x-sys REG_MULTI_SZ round trip", e == nil && vt3 == xregistry.MULTI_SZ &&
+			len(list) == 3 && strings.Join(list, "|") == "one|two|three",
+			fmt.Sprintf("type=%d n=%d got=%q err=%v", vt3, len(list), list, e))
+	}
+
+	// regEnumValue: this table's own enumerator, reached through ReadValueNames.
+	names, enumErr := k.ReadValueNames(-1)
+	has := func(want string) bool {
+		for _, n := range names {
+			if strings.EqualFold(n, want) {
+				return true
+			}
+		}
+		return false
+	}
+	check("x-sys ReadValueNames lists the writes",
+		enumErr == nil && len(names) >= 3 && has("Greeting") && has("DwordVal") && has("MultiVal"),
+		fmt.Sprintf("n=%d names=%q err=%v", len(names), names, enumErr))
+
+	// ---- expandEnvironmentStrings: the fork#34 seam --------------------------
+	//
+	// registry.ExpandString is the only caller of this binding, and its grow loop
+	// is what makes the contract observable:
+	//
+	//	n, err := expand(p, &r[0], len(r))   // r starts at 100 CHARACTERS
+	//	if err != nil { return "", err }
+	//	if n <= len(r) { return UTF16ToString(r[:n]) }
+	//	r = make([]uint16, n)                // grow, retry
+	//
+	// The period-accurate contract is the ReactOS winetest for this API
+	// (modules/rostests/winetests/kernel32/environ.c), which enumerates the A form
+	// per Windows version with expectations written against real installs and
+	// names win98 explicitly. Two rules, and the first cut of the shim broke BOTH:
+	// on success the count includes the terminating NUL, and a buffer that is too
+	// small is not an error -- the return is the required size, which the winetest
+	// asserts as strlen(value)+1 for an undersized buffer. Returning
+	// 0 + ERROR_MORE_DATA there turns the grow into a hard failure, so the
+	// 300-character check below is the discriminator, and it is the reason this
+	// group tests expansion at all rather than trusting the short case.
+	//
+	// The current Microsoft page states the same two rules, but its own support
+	// table reads "Minimum supported client: Windows 2000": it documents the
+	// NT-family contract and is not evidence about Windows 98, so it is not cited
+	// as authority here. The checks below are the authority for 98 SE.
+	if e := os.Setenv("TS98XPROBE", `C:\TS98`); e != nil {
+		say("      Setenv failed, the expand checks are degraded: %v", e)
+	}
+
+	// MEASURE THE PREMISE. Everything below assumes the W form is a #120 stub on
+	// this machine -- that assumption is the ONLY reason the fork routes to the A
+	// twin -- and it comes from a rule (the closed KB Q210341 list of wide
+	// functions implemented on 95/98, via the win9x-win32-apps skill), not from
+	// this guest. docs/18 had no entry for this export. So call it raw and write
+	// down what it does HERE. If it answers anything other than #120, the twin is
+	// unnecessary and the branch itself is the defect.
+	wRes, wRet, wErr, wOut := callExpandW(`%TS98XPROBE%\x`)
+	check("measure: ExpandEnvironmentStringsW is #120",
+		wRes == "" && wErr == syscall.Errno(120),
+		fmt.Sprintf("find=%q r=%d errno=%v out=%q", wRes, wRet, wErr, wOut))
+	short, e := xregistry.ExpandString(`%TS98XPROBE%\x`)
+	check("x-sys ExpandString expands a set var", e == nil && short == `C:\TS98\x`,
+		fmt.Sprintf("got=%q err=%v", short, e))
+
+	// An unset variable is left in place, not blanked: a name that is not found
+	// stays unexpanded. This check is what measures that on 98 SE. A shim that
+	// returned "" here would still read as a successful expansion, which is why
+	// the exact text, not just a non-error, is the assertion.
+	none, e := xregistry.ExpandString(`%TS98NOSUCHVAR98%`)
+	check("x-sys ExpandString leaves an unset var", e == nil && none == `%TS98NOSUCHVAR98%`,
+		fmt.Sprintf("got=%q err=%v", none, e))
+
+	// The grow path: 300 characters through a 100-character first buffer.
+	long := strings.Repeat("x", 300)
+	if e := os.Setenv("TS98XPROBE300", long); e != nil {
+		check("x-sys ExpandString grows past 100 chars", false, e.Error())
+	} else {
+		gotLong, e := xregistry.ExpandString(`%TS98XPROBE300%`)
+		check("x-sys ExpandString grows past 100 chars", e == nil && gotLong == long,
+			fmt.Sprintf("len=%d want=300 err=%v", len(gotLong), e))
+	}
+
+	// regDeleteValue, verified by the read-back failing, not by the return code.
+	delErr := k.DeleteValue("Greeting")
+	_, vtAfter, backErr := k.GetStringValue("Greeting")
+	check("x-sys DeleteValue really deletes",
+		delErr == nil && errors.Is(backErr, syscall.ERROR_FILE_NOT_FOUND),
+		fmt.Sprintf("del=%v readback-type=%d readback-err=%v", delErr, vtAfter, backErr))
+
+	// NEGATIVE: a value that was never written.
+	_, _, missErr := k.GetStringValue("TS98NeverWritten")
+	check("x-sys negative: missing value is #2",
+		errors.Is(missErr, syscall.ERROR_FILE_NOT_FOUND), fmt.Sprintf("err=%v", missErr))
+
+	// NEGATIVE: there is no remote registry on 9x and no A form either, so the shim
+	// answers #120 itself. What is being tested is that it RETURNS: the binding
+	// points at an export this advapi32 does not have, and LazyProc.Addr() on a
+	// missing export PANICS, which is why the branch returns before reaching it.
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				check("x-sys OpenRemoteKey: #120, no panic", false, fmt.Sprintf("PANIC %v", r))
+			}
+		}()
+		rk, e := xregistry.OpenRemoteKey("no-such-host", xregistry.CURRENT_USER)
+		check("x-sys OpenRemoteKey: #120, no panic",
+			errors.Is(e, syscall.Errno(120)) && rk == 0, fmt.Sprintf("err=%v key=%v", e, rk))
+	}()
+
+	// NEGATIVE: RegLoadMUIStringW does not exist on 9x at all. The documented
+	// contract is that GetMUIStringValue panics unless LoadRegLoadMUIString has
+	// confirmed the export, so the honest pair is: Find() fails, AND the shim still
+	// returns an error rather than a panic for a caller that ignores that.
+	loadErr := xregistry.LoadRegLoadMUIString()
+	muiErr := func() (out error) {
+		defer func() {
+			if r := recover(); r != nil {
+				out = fmt.Errorf("PANIC %v", r)
+			}
+		}()
+		_, e := k.GetMUIStringValue("Greeting")
+		return e
+	}()
+	check("x-sys MUI: Find fails, call is #120 not panic",
+		loadErr != nil && muiErr != nil && !strings.Contains(muiErr.Error(), "PANIC"),
+		fmt.Sprintf("find=%v call=%v", loadErr, muiErr))
+
+	// regDeleteKey, verified by the reopen failing.
+	closeErr := k.Close()
+	delKeyErr := xregistry.DeleteKey(xregistry.CURRENT_USER, xkey)
+	_, reopenErr := xregistry.OpenKey(xregistry.CURRENT_USER, xkey, access)
+	gone = true
+	check("x-sys DeleteKey removes the key",
+		closeErr == nil && delKeyErr == nil &&
+			errors.Is(reopenErr, syscall.ERROR_FILE_NOT_FOUND),
+		fmt.Sprintf("close=%v del=%v reopen=%v", closeErr, delKeyErr, reopenErr))
+}
+
+// callExpandW calls kernel32!ExpandEnvironmentStringsW directly and reports
+// (findError, returnValue, errno, decoded buffer). It deliberately bypasses the
+// fork's shim: the point is the raw stub behaviour on this guest, which is the
+// premise every Win9xReg* twin stands on. SyscallN's third return IS
+// GetLastError, so a #120 is captured here rather than being consumed by a later
+// GetLastError call.
+func callExpandW(src string) (string, uint32, syscall.Errno, string) {
+	p := syscall.NewLazyDLL("kernel32.dll").NewProc("ExpandEnvironmentStringsW")
+	if e := p.Find(); e != nil {
+		return e.Error(), 0, 0, ""
+	}
+	ps, err := syscall.UTF16PtrFromString(src)
+	if err != nil {
+		return "UTF16PtrFromString: " + err.Error(), 0, 0, ""
+	}
+	buf := make([]uint16, 64)
+	r, _, e1 := syscall.SyscallN(p.Addr(), uintptr(unsafe.Pointer(ps)),
+		uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	return "", uint32(r), syscall.Errno(e1), syscall.UTF16ToString(buf)
 }
