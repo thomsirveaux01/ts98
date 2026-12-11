@@ -1,0 +1,567 @@
+// Copyright (c) 2026 Andrew Cunningham. MIT licensed -- see LICENSE.
+// SPDX-License-Identifier: MIT
+
+//go:build windows
+
+// Package netconf gives this node an IP address on the ts98 miniport adapter
+// without a human editing the registry. It is the step that turns "the node
+// authenticated" into "this machine is on the tailnet".
+//
+// # WHY THIS IS NOT JUST WRITING A KNOWN REGISTRY VALUE
+//
+// The address lives in
+//
+//	HKLM\System\CurrentControlSet\Services\Class\NetTrans\<NNNN>
+//	   "IPAddress"=REG_SZ   "IPMask"=REG_SZ
+//
+// and the instance number is not stable and not guessable. On the build guest
+// the working key is 0005, and 0005 is also the number a hand-written .reg file
+// used for a week, which is exactly how a coincidence gets mistaken for a rule.
+// The same box holds four TCP/IP instances -- 0001, 0002, 0003 and 0005 -- and
+// every one of them has "DriverDesc"="TCP/IP" and an identical DeviceVxDs list.
+// Nothing inside a NetTrans instance says which network adapter it belongs to.
+// That is why probe/ts98ip's DriverDesc match cannot work: it matches four keys
+// and picks one.
+//
+// THE CHAIN THAT DOES IDENTIFY IT (measured on the build guest 2026-12-10 by
+// exporting all three keys to a floppy and reading them here)
+//
+//	(1) Class\Net\<n>            "DeviceVxDs"="TS98MIN.SYS"      <- names OUR driver
+//	                             "NetworkAddress"="02-54-39-38-00-01"
+//	                             "DriverDesc"="ts98 Virtual Network Adapter"
+//	(2) Enum\Root\Net\<i>        "Driver"="Net\<n>"              <- same object, enumerated
+//	                             "DeviceDesc"="ts98 Virtual Network Adapter"
+//	(3) Enum\Root\Net\<i>\Bindings  a value NAMED "MSTCP\<NNNN>" <- the transport bound to it
+//	(4) the MSTCP-family NetTrans instances, ascending, taken ordinally:
+//	    the Nth one whose Class\NetTrans\<m>\Ndi "DeviceID"="MSTCP" is the key
+//
+// Step 4 is the only step that is inferred rather than read, and it is inferred
+// from a complete data set rather than guessed: the guest has exactly four
+// MSTCP-family NetTrans instances, 0001 0002 0003 0005, so the ordinal map is
+// {0:0001, 1:0002, 2:0003, 3:0005}, and our adapter's binding names MSTCP\0003,
+// which selects 0005. That is independently corroborated: the address we wrote
+// into 0005 by hand is the address ipconfig reported ON THE ADAPTER WITH OUR MAC,
+// so 0005 demonstrably is our adapter's TCP/IP instance. Had the mapping been
+// wrong, that write would have configured some other adapter and our own would
+// have stayed at 0.0.0.0.
+//
+// WHAT IS STILL NOT PROVEN, and what the guard in Apply is for: the ordinal rule
+// is corroborated on one machine. If it ever resolves to a key that already holds
+// a different, non-zero address, that is evidence the mapping is wrong, and Apply
+// refuses to write rather than silently renumbering somebody else's adapter.
+//
+// ENFORCEMENT OF THE 9x RULES THIS PACKAGE RUNS UNDER
+//
+//   - RegOpenKeyExA is NOT exported by 98's kernel32 (measured: #127). Each
+//     procedure is resolved on its own and its providing module recorded, because
+//     the registry API here is split across two DLLs and picking one module for
+//     the whole set is the wrong shape.
+//   - RegEnumKeyA resolves and then reports ZERO subkeys on this guest, so
+//     subkey enumeration is not trusted anywhere in this file: every walk probes
+//     the fixed names 0000..001F with RegOpenKeyExA and keeps what opens. Same
+//     for the Bindings value names, which are probed as MSTCP\0000..MSTCP\001F
+//     rather than enumerated with RegEnumValueA.
+//   - HKLM\Enum is used directly. The CurrentControlSet alias for it is not
+//     assumed to exist on 9x; the path used here is the one that actually
+//     exported on the guest.
+//   - No O_APPEND, no ntdll, no W-form APIs. Logging goes through the caller's
+//     logf, not through a file this package opens.
+package netconf
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"runtime"
+	"strings"
+	"syscall"
+	"unsafe"
+)
+
+// Identity of our adapter, as it appears in the registry. Both come from the
+// INF we install, so they are ours to rely on: DeviceVxDs is the driver file
+// name and AdapterDesc is the DriverDesc the INF writes.
+const (
+	DriverFile  = "TS98MIN.SYS"
+	AdapterDesc = "ts98 Virtual Network Adapter"
+)
+
+const (
+	pathClassNet    = `SYSTEM\CurrentControlSet\Services\Class\Net`
+	pathClassNetTr  = `SYSTEM\CurrentControlSet\Services\Class\NetTrans`
+	pathEnumRootNet = `Enum\Root\Net` // directly under HKLM, not under CurrentControlSet
+
+	hklm         = uintptr(0x80000002)
+	keyRead      = 0x00020019 // STANDARD_RIGHTS_READ|QUERY_VALUE|ENUMERATE_SUB_KEYS|NOTIFY
+	keyWrite     = 0x00020006 // STANDARD_RIGHTS_WRITE|SET_VALUE|CREATE_SUB_KEY
+	regSZ        = 1
+	errorSuccess = 0
+
+	// maxInstances bounds every probe loop. 32 is generous: a 9x box with more
+	// than 32 net instances is a different problem, and an unbounded loop that
+	// relies on enumeration is the thing we are avoiding.
+	maxInstances = 32
+	// maxBindings bounds the MSTCP\NNNN probe over the Bindings value names.
+	maxBindings = 32
+)
+
+// ---- registry access --------------------------------------------------------
+
+type regAPI struct {
+	open, query, set, closeKey *syscall.LazyProc
+	from                       string
+}
+
+var reg regAPI
+
+// openReg resolves the registry entry points once, each from whichever module
+// actually exports it, and records which. Resolving up front rather than lazily
+// means a missing export produces one clear line instead of a Go panic halfway
+// through a walk.
+func openReg() error {
+	if reg.open != nil {
+		return nil
+	}
+	want := []struct {
+		name string
+		slot **syscall.LazyProc
+	}{
+		{"RegOpenKeyExA", &reg.open},
+		{"RegQueryValueExA", &reg.query},
+		{"RegSetValueExA", &reg.set},
+		{"RegCloseKey", &reg.closeKey},
+	}
+	var missing []string
+	for _, w := range want {
+		var found *syscall.LazyProc
+		var mod string
+		for _, m := range []string{"kernel32.dll", "advapi32.dll"} {
+			p := syscall.NewLazyDLL(m).NewProc(w.name)
+			// Find() returns nil ONLY when the export exists. Inverting this test
+			// is what once accepted a kernel32 with no RegOpenKeyExA and then
+			// panicked on Addr().
+			if err := p.Find(); err == nil {
+				found, mod = p, m
+				break
+			}
+		}
+		if found == nil {
+			missing = append(missing, w.name)
+			continue
+		}
+		*w.slot = found
+		if !strings.Contains(reg.from, mod) {
+			if reg.from == "" {
+				reg.from = mod
+			} else {
+				reg.from += "+" + mod
+			}
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("registry API missing on this platform: %s (looked in kernel32.dll and advapi32.dll)",
+			strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// Each wrapper below is counted against the Win32 prototype in its comment, not
+// against the others: an argument-count slip compiles, links, and reports
+// somebody else's failure (docs/20 10.21 cost a VM cycle to find one).
+
+// regOpen: RegOpenKeyExA(hKey, lpSubKey, ulOptions, samDesired, phkResult)
+func regOpen(parent uintptr, sub string, access uint32) (uintptr, error) {
+	b, err := syscall.BytePtrFromString(sub)
+	if err != nil {
+		return 0, err
+	}
+	var h uintptr
+	r, _, e := syscall.SyscallN(reg.open.Addr(), parent,
+		uintptr(unsafe.Pointer(b)), 0, uintptr(access), uintptr(unsafe.Pointer(&h)))
+	runtime.KeepAlive(b)
+	if r != errorSuccess {
+		return 0, fmt.Errorf("RegOpenKeyExA(%s): %w", sub, syscall.Errno(r))
+	}
+	_ = e
+	return h, nil
+}
+
+// regClose: RegCloseKey(hKey)
+func regClose(h uintptr) {
+	if h == 0 {
+		return
+	}
+	_, _, _ = syscall.SyscallN(reg.closeKey.Addr(), h)
+}
+
+// regString: RegQueryValueExA(hKey, lpValueName, NULL, lpType, lpData, lpcbData)
+// The two-call shape: NULL data to get the size, then the real read.
+func regString(h uintptr, name string) (string, error) {
+	nb, err := syscall.BytePtrFromString(name)
+	if err != nil {
+		return "", err
+	}
+	defer runtime.KeepAlive(nb)
+
+	var typ, size uint32
+	r, _, _ := syscall.SyscallN(reg.query.Addr(), h, uintptr(unsafe.Pointer(nb)),
+		0, uintptr(unsafe.Pointer(&typ)), 0, uintptr(unsafe.Pointer(&size)))
+	if r != errorSuccess {
+		return "", fmt.Errorf("RegQueryValueExA(%s) size: %w", name, syscall.Errno(r))
+	}
+	if typ != regSZ {
+		return "", fmt.Errorf("RegQueryValueExA(%s): expected REG_SZ, type is %d", name, typ)
+	}
+	if size == 0 || size > 4096 {
+		return "", fmt.Errorf("RegQueryValueExA(%s): implausible size %d", name, size)
+	}
+	buf := make([]byte, size)
+	r, _, _ = syscall.SyscallN(reg.query.Addr(), h, uintptr(unsafe.Pointer(nb)),
+		0, uintptr(unsafe.Pointer(&typ)), uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(unsafe.Pointer(&size)))
+	if r != errorSuccess {
+		return "", fmt.Errorf("RegQueryValueExA(%s) data: %w", name, syscall.Errno(r))
+	}
+	return strings.TrimRight(string(buf[:size]), "\x00"), nil
+}
+
+// regHas: does a value name exist? RegQueryValueExA with every out pointer NULL
+// still reports whether the value is there, which is what lets us probe the
+// Bindings value names instead of enumerating them.
+func regHas(h uintptr, name string) bool {
+	nb, err := syscall.BytePtrFromString(name)
+	if err != nil {
+		return false
+	}
+	defer runtime.KeepAlive(nb)
+	r, _, _ := syscall.SyscallN(reg.query.Addr(), h, uintptr(unsafe.Pointer(nb)), 0, 0, 0, 0)
+	return r == errorSuccess
+}
+
+// regSetString: RegSetValueExA(hKey, lpValueName, Reserved, dwType, lpData, cbData).
+// REG_SZ on the wire is the text plus one terminating NUL, and the length
+// includes it -- writing the bare text is how you get a value that reads back
+// with a byte of garbage on the end.
+func regSetString(h uintptr, name, value string) error {
+	nb, err := syscall.BytePtrFromString(name)
+	if err != nil {
+		return err
+	}
+	defer runtime.KeepAlive(nb)
+	data := append([]byte(value), 0)
+	r, _, _ := syscall.SyscallN(reg.set.Addr(), h, uintptr(unsafe.Pointer(nb)), 0,
+		uintptr(regSZ), uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)))
+	runtime.KeepAlive(data)
+	if r != errorSuccess {
+		return fmt.Errorf("RegSetValueExA(%s=%q): %w", name, value, syscall.Errno(r))
+	}
+	return nil
+}
+
+// ---- what we found ----------------------------------------------------------
+
+// Target is the resolved answer: which registry key holds this adapter's TCP/IP
+// address, plus everything that went into the decision, so a wrong answer can be
+// argued with instead of merely trusted.
+type Target struct {
+	NetTransInst string // "0005" -- the key to write
+	ClassNetInst string // "0005" -- Class\Net instance that names our driver
+	EnumInst     string // "0004" -- Enum\Root\Net instance for the same adapter
+	MstcpInst    int    // 3      -- the MSTCP ordinal in that adapter's Bindings
+	Ordinal      int    // 3      -- index into the ascending MSTCP-family list
+
+	AdapterDesc string // DriverDesc of the adapter
+	AdapterMAC  string // NetworkAddress from Class\Net, may be empty
+
+	// MstcpFamily is the ascending list step 4 built, so the ordinal that was
+	// used can be re-read without re-walking the registry.
+	MstcpFamily []string
+
+	// KeyPath is the full HKLM path, for messages and for a human verifying.
+	KeyPath string
+}
+
+// RegFrom names the DLL(s) the registry API came from, which on 98 is not one.
+func RegFrom() string { return reg.from }
+
+func (t *Target) String() string {
+	return fmt.Sprintf("Class\\NetTrans\\%s (adapter %q mac %s, Class\\Net\\%s, Enum\\Root\\Net\\%s, binding MSTCP\\%04d, ordinal %d of %v)",
+		t.NetTransInst, t.AdapterDesc, t.AdapterMAC, t.ClassNetInst, t.EnumInst,
+		t.MstcpInst, t.Ordinal, t.MstcpFamily)
+}
+
+// ---- the walk ---------------------------------------------------------------
+
+// findClassNet returns the Class\Net instance whose DeviceVxDs names our driver.
+// DeviceVxDs is the discriminator, not DriverDesc: the description is a string
+// the INF happens to write and the user can rename it in the Network applet,
+// while DeviceVxDs is what the loader actually loads.
+func findClassNet() (inst, desc, mac string, err error) {
+	for i := 0; i < maxInstances; i++ {
+		name := fmt.Sprintf("%04d", i)
+		h, e := regOpen(hklm, pathClassNet+`\`+name, keyRead)
+		if e != nil {
+			continue // does not exist; probing, not enumerating
+		}
+		dv, _ := regString(h, "DeviceVxDs")
+		if strings.Contains(strings.ToUpper(dv), strings.ToUpper(DriverFile)) {
+			desc, _ = regString(h, "DriverDesc")
+			mac, _ = regString(h, "NetworkAddress")
+			regClose(h)
+			return name, desc, mac, nil
+		}
+		regClose(h)
+	}
+	return "", "", "", fmt.Errorf("no %s instance has DeviceVxDs containing %s: the adapter is not installed. "+
+		"Install it from the Network applet before running setup", pathClassNet, DriverFile)
+}
+
+// findEnumInst returns the Enum\Root\Net instance whose Driver value points at
+// Class\Net\<classNetInst>. That pointer is the join, and it is the only one:
+// the adapter class key carries no binding of its own.
+func findEnumInst(classNetInst string) (string, string, error) {
+	want := `Net\` + classNetInst
+	for i := 0; i < maxInstances; i++ {
+		name := fmt.Sprintf("%04d", i)
+		h, e := regOpen(hklm, pathEnumRootNet+`\`+name, keyRead)
+		if e != nil {
+			continue
+		}
+		drv, _ := regString(h, "Driver")
+		if strings.EqualFold(strings.TrimSpace(drv), want) {
+			desc, _ := regString(h, "DeviceDesc")
+			regClose(h)
+			return name, desc, nil
+		}
+		regClose(h)
+	}
+	return "", "", fmt.Errorf("no %s instance has Driver=%q: the adapter is installed but was never enumerated",
+		pathEnumRootNet, want)
+}
+
+// findMstcpBinding returns the MSTCP ordinal named by this adapter's Bindings
+// key. Probed, not enumerated: RegEnumValueA is not trusted on this guest.
+func findMstcpBinding(enumInst string) (int, error) {
+	h, err := regOpen(hklm, pathEnumRootNet+`\`+enumInst+`\Bindings`, keyRead)
+	if err != nil {
+		return 0, fmt.Errorf("open Bindings for %s\\%s: %w", pathEnumRootNet, enumInst, err)
+	}
+	defer regClose(h)
+	for n := 0; n < maxBindings; n++ {
+		if regHas(h, fmt.Sprintf("MSTCP\\%04d", n)) {
+			return n, nil
+		}
+	}
+	return 0, fmt.Errorf("%s\\%s\\Bindings names no MSTCP instance: TCP/IP is not bound to the adapter. "+
+		"Bind TCP/IP to it in the Network applet", pathEnumRootNet, enumInst)
+}
+
+// mstcpFamily lists, ascending, the Class\NetTrans instances that are TCP/IP --
+// identified by Ndi\DeviceID, which is what the transport calls itself, rather
+// than by DriverDesc, which is the same string for all of them.
+func mstcpFamily() ([]string, error) {
+	var out []string
+	for i := 0; i < maxInstances; i++ {
+		name := fmt.Sprintf("%04d", i)
+		h, e := regOpen(hklm, pathClassNetTr+`\`+name+`\Ndi`, keyRead)
+		if e != nil {
+			continue
+		}
+		id, _ := regString(h, "DeviceID")
+		regClose(h)
+		if strings.EqualFold(strings.TrimSpace(id), "MSTCP") {
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
+
+// Find resolves the chain. It reads nothing and changes nothing.
+func Find() (*Target, error) {
+	if err := openReg(); err != nil {
+		return nil, err
+	}
+
+	classNetInst, desc, mac, err := findClassNet()
+	if err != nil {
+		return nil, err
+	}
+	enumInst, enumDesc, err := findEnumInst(classNetInst)
+	if err != nil {
+		return nil, err
+	}
+	if enumDesc != "" && desc != "" && !strings.EqualFold(enumDesc, desc) {
+		// Not fatal -- the enum description is the PnP one and can differ -- but
+		// it is worth knowing, because a surprise here is a surprise in the join.
+		enumDesc = enumDesc + " (!= class DriverDesc " + desc + ")"
+	}
+	mstcpInst, err := findMstcpBinding(enumInst)
+	if err != nil {
+		return nil, err
+	}
+	fam, err := mstcpFamily()
+	if err != nil {
+		return nil, err
+	}
+	if len(fam) == 0 {
+		return nil, errors.New(`no Class\NetTrans instance has Ndi DeviceID "MSTCP": TCP/IP is not installed`)
+	}
+	if mstcpInst >= len(fam) {
+		return nil, fmt.Errorf("adapter is bound to MSTCP\\%04d but there are only %d MSTCP-family NetTrans instances (%v); "+
+			"the binding and the transports disagree -- rebind TCP/IP to the adapter in the Network applet",
+			mstcpInst, len(fam), fam)
+	}
+
+	return &Target{
+		NetTransInst: fam[mstcpInst],
+		ClassNetInst: classNetInst,
+		EnumInst:     enumInst,
+		MstcpInst:    mstcpInst,
+		Ordinal:      mstcpInst,
+		AdapterDesc:  desc,
+		AdapterMAC:   mac,
+		MstcpFamily:  fam,
+		KeyPath:      `HKLM\` + pathClassNetTr + `\` + fam[mstcpInst],
+	}, nil
+}
+
+// ---- read and write ---------------------------------------------------------
+
+// Read returns the current IPAddress and IPMask on the target key.
+func (t *Target) Read() (ip, mask string, err error) {
+	if err := openReg(); err != nil {
+		return "", "", err
+	}
+	h, err := regOpen(hklm, pathClassNetTr+`\`+t.NetTransInst, keyRead)
+	if err != nil {
+		return "", "", err
+	}
+	defer regClose(h)
+	if ip, err = regString(h, "IPAddress"); err != nil {
+		return "", "", err
+	}
+	if mask, err = regString(h, "IPMask"); err != nil {
+		return ip, "", err
+	}
+	return ip, mask, nil
+}
+
+// Set writes IPAddress and IPMask, both REG_SZ. It does NOT rebind or reboot:
+// 9x reads these at bind time, so the caller decides whether to reboot (setup
+// does, deliberately). Read back with Read to confirm the write landed.
+func (t *Target) Set(ip, mask string) error {
+	if strings.TrimSpace(ip) == "" || strings.TrimSpace(mask) == "" {
+		return fmt.Errorf("refusing to write an empty address (%q/%q)", ip, mask)
+	}
+	if err := openReg(); err != nil {
+		return err
+	}
+	h, err := regOpen(hklm, pathClassNetTr+`\`+t.NetTransInst, keyWrite)
+	if err != nil {
+		return fmt.Errorf("open %s for write: %w", t.KeyPath, err)
+	}
+	defer regClose(h)
+	if err := regSetString(h, "IPAddress", ip); err != nil {
+		return err
+	}
+	if err := regSetString(h, "IPMask", mask); err != nil {
+		return err
+	}
+	// Read it back through a fresh handle. A write that reports success and is
+	// not there is the failure mode this project has been bitten by before, and
+	// it is cheap to rule out here rather than one reboot later.
+	back, _, err := t.Read()
+	if err != nil {
+		return fmt.Errorf("wrote %s but cannot read it back: %w", ip, err)
+	}
+	if back != ip {
+		return fmt.Errorf("wrote IPAddress=%s but it reads back %q on %s", ip, back, t.KeyPath)
+	}
+	return nil
+}
+
+// Apply resolves the target, guards, and writes.
+//
+// The guard is the whole reason Apply exists as distinct from Set. The ordinal
+// rule in step 4 is corroborated on one machine and nowhere else, so before
+// writing, Apply looks at what is already in the key. An empty or 0.0.0.0 key is
+// what a fresh or unconfigured instance looks like and is safe to write. A key
+// that already holds some OTHER address is evidence the mapping picked the wrong
+// instance, and clobbering a working adapter's static address is a much worse
+// outcome than not configuring ours. Force overrides the guard; nothing else
+// does.
+func Apply(ip, mask string, force bool, logf func(string, ...interface{})) (*Target, error) {
+	log := func(f string, a ...interface{}) {
+		if logf != nil {
+			logf(f, a...)
+		}
+	}
+	t, err := Find()
+	if err != nil {
+		return nil, err
+	}
+	log("netconf: registry API from %s", RegFrom())
+	log("netconf: target %s", t)
+
+	curIP, curMask, err := t.Read()
+	if err != nil {
+		// A key with no IPAddress value yet is normal on a fresh instance; treat
+		// "absent" as empty rather than as a failure, but say so.
+		log("netconf: could not read current values (%v); treating as unconfigured", err)
+		curIP, curMask = "", ""
+	}
+	log("netconf: current IPAddress=%q IPMask=%q", curIP, curMask)
+
+	if curIP != "" && curIP != "0.0.0.0" && curIP != ip && !force {
+		return t, fmt.Errorf("%s already holds address %s, which is not the %s we are about to write. "+
+			"Either the MSTCP-ordinal mapping picked the wrong instance, or this adapter was configured by hand. "+
+			"Not writing over it; re-run with force to override.",
+			t.KeyPath, curIP, ip)
+	}
+
+	if err := t.Set(ip, mask); err != nil {
+		return t, err
+	}
+	log("netconf: wrote IPAddress=%s IPMask=%s to %s", ip, mask, t.KeyPath)
+	return t, nil
+}
+
+// ---- verification against the live stack ------------------------------------
+
+// OnStack reports whether the address is actually in use on an interface, and
+// which one. This is the check that matters: the registry is a claim, the IP
+// stack is the fact. After a reboot the client calls this and reports the answer
+// rather than assuming the write took effect.
+//
+// The MAC filter is deliberately loose -- it reports the interface it found
+// whatever it is -- because the point is to catch the case where the address
+// landed on the WRONG adapter, and filtering by MAC would hide exactly that.
+func OnStack(ip string) (found bool, iface string, mac string, err error) {
+	wantIP := net.ParseIP(ip)
+	if wantIP == nil {
+		return false, "", "", fmt.Errorf("OnStack: %q is not an IP address", ip)
+	}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return false, "", "", fmt.Errorf("net.Interfaces: %w", err)
+	}
+	for _, ifi := range ifaces {
+		addrs, aerr := ifi.Addrs()
+		if aerr != nil {
+			continue
+		}
+		for _, a := range addrs {
+			var host string
+			switch n := a.(type) {
+			case *net.IPNet:
+				host = n.IP.String()
+			case *net.IPAddr:
+				host = n.IP.String()
+			}
+			if host == wantIP.String() {
+				return true, ifi.Name, ifi.HardwareAddr.String(), nil
+			}
+		}
+	}
+	return false, "", "", nil
+}
