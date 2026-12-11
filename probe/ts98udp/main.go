@@ -122,8 +122,17 @@ func check(b []byte) (seq uint32, ok bool, why string) {
 
 type tally struct {
 	sent, recv, bad int
-	lost            int
 	badWhy          string
+}
+
+// lost is computed, never stored. It is only meaningful against a send count in
+// the SAME table, and the entire point of the split below is that some sends must
+// not be subtracted from some receives.
+func (t *tally) lost() int {
+	if n := t.sent - t.recv; n > 0 {
+		return n
+	}
+	return 0
 }
 
 // ---- main -------------------------------------------------------------------
@@ -201,11 +210,55 @@ func main() {
 		}
 	}
 
-	recvPer := map[int]*tally{}
+	// THREE tables, because one table lied three times.
+	//
+	// The broadcast probe fires `count` datagrams at a broadcast address, at size
+	// 128, which is deliberately NOT one of the unicast sizes. The peer cannot
+	// receive that address, so those datagrams can never come back — but they were
+	// being added to the SAME per-size `sent` counter as the unicast sizes, and
+	// `lost = sent - recv` then printed
+	//
+	//	SIZE 128 sent=3 recv=0 lost=3 bad=0
+	//
+	// as though the tailnet had dropped three inbound datagrams. It dropped
+	// nothing; nothing was ever inbound. That fabricated row appeared in every
+	// result in docs/20 §10.22 and §10.24 and cost attention every time the table
+	// was read. A summary that can manufacture a loss is worse than no summary:
+	// it sends you looking in a direction with nothing in it.
+	//
+	// INBOUND ATTRIBUTION HAS A HARD PLATFORM LIMIT, so the third table exists.
+	// Win98 cannot tell us which LOCAL address a datagram arrived on:
+	// `RecvMsg`/`ReadMsg*` always return `oobn=0`, with no `IP_PKTINFO` equivalent
+	// (rules.md). We therefore cannot mark an inbound datagram "arrived as
+	// broadcast" from the API, and we do not pretend to. What the socket DOES
+	// report is the SOURCE, so attribution is by source: the peer address is
+	// known, so anything from it is unicast, and anything from anywhere else —
+	// including our own broadcast looping back into a socket bound to
+	// INADDR_ANY — goes to `other`, which names its source instead of being
+	// folded into the unicast loss count.
+	uniPer := map[int]*tally{}   // sent to the peer + everything received from it
+	bcPer := map[int]*tally{}    // broadcast sends only; inbound cannot be attributed
+	other := map[string]*tally{} // inbound from a source that is not the peer, by host
 	var seq uint32
-	var sentTotal int
+	var uniSent, bcSent, recvTotal, recvBad, recvOther int
 
-	sendTo := func(dst string, size int, label string) {
+	// The peer's host, without its port — the inbound attribution key.
+	peerHost := ""
+	if to != "" {
+		if h, _, e := net.SplitHostPort(to); e == nil {
+			peerHost = h
+		}
+	}
+
+	// tallyOf returns the row for size, creating it. Mode selects the table.
+	tallyOf := func(m map[int]*tally, size int) *tally {
+		if m[size] == nil {
+			m[size] = &tally{}
+		}
+		return m[size]
+	}
+
+	sendTo := func(dst string, size int, label string, m map[int]*tally, total *int) {
 		addr, e := net.ResolveUDPAddr("udp", dst)
 		if e != nil {
 			r.f("RESOLVE %s %v", dst, e)
@@ -216,15 +269,13 @@ func main() {
 			p := build(size, seq)
 			pc.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			w, e := pc.WriteTo(p, addr)
-			sentTotal++
-			if recvPer[size] == nil {
-				recvPer[size] = &tally{}
-			}
-			recvPer[size].sent++
+			*total++
+			t := tallyOf(m, size)
+			t.sent++
 			if e != nil {
-				recvPer[size].bad++
-				if recvPer[size].badWhy == "" {
-					recvPer[size].badWhy = "send:" + e.Error()
+				t.bad++
+				if t.badWhy == "" {
+					t.badWhy = "send:" + e.Error()
 				}
 				r.f("SEND %s size=%d n=%d ERR %v", label, size, n+1, e)
 				continue
@@ -238,24 +289,24 @@ func main() {
 
 	if to != "" {
 		for _, s := range sizes {
-			sendTo(to, s, "uni")
+			sendTo(to, s, "uni", uniPer, &uniSent)
 		}
 	}
 	// Broadcast is the discovery mechanism every period game uses (DirectPlay
 	// session announce, LAN server browse). Recorded here as an observation, not
 	// a verdict: whether the stack even emits it, and whether SendTo refuses it,
-	// both matter, and neither can be seen from a unicast test.
+	// both matter, and neither can be seen from a unicast test. It is counted in
+	// its OWN table so it can never appear as an inbound loss.
 	if bcast != "" {
-		sendTo(bcast, 128, "bcast")
+		sendTo(bcast, 128, "bcast", bcPer, &bcSent)
 	}
-	r.f("SENDPHASE %s done sent=%d", tick(), sentTotal)
+	r.f("SENDPHASE %s done uni_sent=%d bcast_sent=%d", tick(), uniSent, bcSent)
 
 	// Receive until the window closes. Deadlines rather than a goroutine: one
 	// thread, no shared state, and a stuck read shows up as the window expiring
 	// rather than as a hang.
 	deadline := start.Add(time.Duration(secs) * time.Second)
 	buf := make([]byte, 65536)
-	var recvTotal, recvBad int
 	for {
 		left := time.Until(deadline)
 		if left <= 0 {
@@ -274,46 +325,111 @@ func main() {
 			continue
 		}
 		seqn, ok, why := check(buf[:n])
-		if recvPer[n] == nil {
-			recvPer[n] = &tally{}
-		}
-		recvTotal++
-		if !ok {
-			recvBad++
-			recvPer[n].bad++
-			if recvPer[n].badWhy == "" {
-				recvPer[n].badWhy = why
-			}
-		}
-		recvPer[n].recv++
 		status := "ok"
 		if !ok {
 			status = "BAD:" + why
 		}
-		r.f("RECV %s size=%d seq=%d from=%s %s", tick(), n, seqn, from.String(), status)
+
+		// Attribute by source, because 98 cannot attribute by local address.
+		fromHost := "?"
+		if from != nil {
+			if h, _, e := net.SplitHostPort(from.String()); e == nil {
+				fromHost = h
+			} else {
+				fromHost = from.String()
+			}
+		}
+		if peerHost != "" && fromHost == peerHost {
+			t := tallyOf(uniPer, n)
+			recvTotal++
+			if !ok {
+				recvBad++
+				t.bad++
+				if t.badWhy == "" {
+					t.badWhy = why
+				}
+			}
+			t.recv++
+		} else {
+			if other[fromHost] == nil {
+				other[fromHost] = &tally{}
+			}
+			recvOther++
+			other[fromHost].recv++
+			if !ok {
+				other[fromHost].bad++
+				if other[fromHost].badWhy == "" {
+					other[fromHost].badWhy = why
+				}
+			}
+		}
+		r.f("RECV %s size=%d seq=%d from=%s src=%s %s",
+			tick(), n, seqn, from.String(), fromHost, status)
 	}
 
-	// Summary: single column, one line per size, because two-column output is
-	// unreadable through this guest's OCR (docs/04 §16) and this is the part
-	// that gets read off a screenshot.
-	sz := make([]int, 0, len(recvPer))
-	for k := range recvPer {
+	// SUMMARY first: it is the one line that survives a bad OCR pass, so it must
+	// be true on its own without the table underneath it. Broadcast sends are
+	// reported but never subtracted from a receive count.
+	uniLost := uniSent - recvTotal
+	if uniLost < 0 {
+		// More from the peer than we sent to it: the peer is sending on its own
+		// schedule, so this is normal, and clamping beats printing a negative.
+		uniLost = 0
+	}
+	r.f("SUMMARY UNI sent=%d recv=%d lost=%d bad=%d | BCAST sent=%d recv=unattributable | OTHER recv=%d | elapsed=%ds",
+		uniSent, recvTotal, uniLost, recvBad, bcSent, recvOther,
+		int(time.Since(start).Seconds()))
+
+	// Unicast table — the result. One line per size, because two-column output is
+	// unreadable through this guest's OCR (docs/04 §16) and this is the part that
+	// gets read off a screenshot.
+	sz := make([]int, 0, len(uniPer))
+	for k := range uniPer {
 		sz = append(sz, k)
 	}
 	sort.Ints(sz)
-	r.f("SUMMARY sent=%d recv=%d bad=%d elapsed=%ds",
-		sentTotal, recvTotal, recvBad, int(time.Since(start).Seconds()))
 	for _, k := range sz {
-		t := recvPer[k]
-		lost := t.sent - t.recv
-		if lost < 0 {
-			lost = 0
-		}
+		t := uniPer[k]
 		extra := ""
 		if t.badWhy != "" {
 			extra = " why=" + t.badWhy
 		}
-		r.f("SIZE %d sent=%d recv=%d lost=%d bad=%d%s", k, t.sent, t.recv, lost, t.bad, extra)
+		r.f("UNI %d sent=%d recv=%d lost=%d bad=%d%s", k, t.sent, t.recv, t.lost(), t.bad, extra)
+	}
+
+	// Broadcast table — an observation about emission, not a loss figure. `recv`
+	// is printed as `n/a` rather than 0 on purpose: 0 would read as "none arrived"
+	// when in fact we cannot tell which arrivals were broadcasts (oobn is always 0
+	// on 98). Anything that did come back from a broadcast shows up under OTHER.
+	bsz := make([]int, 0, len(bcPer))
+	for k := range bcPer {
+		bsz = append(bsz, k)
+	}
+	sort.Ints(bsz)
+	for _, k := range bsz {
+		t := bcPer[k]
+		extra := ""
+		if t.badWhy != "" {
+			extra = " why=" + t.badWhy
+		}
+		r.f("BCAST %d sent=%d recv=n/a bad=%d%s", k, t.sent, t.bad, extra)
+	}
+
+	// Anything received from a host other than the peer, named. Our own broadcast
+	// looping back to a socket bound to INADDR_ANY lands here, and calling that
+	// "inbound from the peer" would be a lie that flatters the loss count.
+	hosts := make([]string, 0, len(other))
+	for k := range other {
+		hosts = append(hosts, k)
+	}
+	sort.Strings(hosts)
+	for _, h := range hosts {
+		t := other[h]
+		extra := ""
+		if t.badWhy != "" {
+			extra = " why=" + t.badWhy
+		}
+		r.f("OTHER %s recv=%d bad=%d%s", h, t.recv, t.bad, extra)
 	}
 	r.f("DONE %s", tick())
 	// Last line, on the console only: whether the file was real. If this says
