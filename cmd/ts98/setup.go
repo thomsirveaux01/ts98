@@ -179,14 +179,20 @@ func setupRun(args []string) int {
 	// through every say() call in the file.
 	urlMu := &sync.Mutex{}
 	currentURL := ""
-	stopNag := make(chan struct{})
-	defer close(stopNag)
+	// stopNag is idempotent and is CALLED, not left to the defer. Closing it only
+	// at function return meant the "still waiting to be authenticated" repeat kept
+	// printing after auth succeeded and through the reboot countdown, which makes a
+	// successful setup read as a failing one (observed on guest 2, 2026-12-10).
+	nagDone := make(chan struct{})
+	var closeNag sync.Once
+	stopNag := func() { closeNag.Do(func() { close(nagDone) }) }
+	defer stopNag()
 	go func() {
 		t := time.NewTicker(nagEvery)
 		defer t.Stop()
 		for {
 			select {
-			case <-stopNag:
+			case <-nagDone:
 				return
 			case <-t.C:
 				urlMu.Lock()
@@ -232,6 +238,10 @@ auth:
 			}
 		}
 	}
+	// Authenticated. The repeat has nothing left to say from here; the rest of
+	// setup (address write, read-back, reboot countdown) must not be interleaved
+	// with a stale "still waiting" line.
+	stopNag()
 
 	// Our own address. srv.TailscaleIPs() and nothing else: ipnstate.Self.Addrs is
 	// endpoint AddrPorts, and reading it as the tailnet IP produced a wrong answer
