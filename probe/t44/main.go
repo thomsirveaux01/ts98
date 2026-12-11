@@ -36,12 +36,15 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -97,6 +100,12 @@ func check(name string, ok bool, detail string) {
 }
 
 func main() {
+	// Child mode runs before anything else, including the log: this same binary is
+	// the os/exec group's test child (childMode), and a child must leave no trace
+	// in the parent's log.
+	if run, code := childMode(os.Args[1:]); run {
+		os.Exit(code)
+	}
 	fmt.Println("T44 fork#31 W->A probe") // before the log exists
 	if err := uplog.SetDest(logPath); err != nil {
 		fmt.Println("cannot write log:", err)
@@ -747,11 +756,32 @@ func execPath() {
 	}
 	say("      COMSPEC = %s", comspec)
 
-	// 6a. Child output into a FILE.
+	// The child for the file-redirect, exit-code and cwd checks is this program.
+	// Not finding ourselves is reported, never silently skipped: an exec group that
+	// quietly ran nothing would look like a pass.
+	self := selfPath()
+	if self == "" {
+		check("test child resolvable", false,
+			"os.Executable, os.Args[0] and C:\\T44\\T44.EXE are all unusable -- self-child checks skipped")
+		return
+	}
+
+	// ---- the test child --------------------------------------------------
+	//
+	// 6a..6d use THIS binary as the child. command.com is a bad instrument for
+	// the questions in this group: it re-parses the command line with its own
+	// rules, it can print an error and still exit 0, and on 2026-12-11 it is what
+	// sat behind a CombinedOutput that never returned. A child we wrote gives a
+	// controlled exit code, controlled stdout, no quoting, and no third-party
+	// interpreter holding a pipe handle. Child mode is handled as the FIRST
+	// statement of main, before the log opens, so a child writes no log.
+
+	// 6a. Child output into a FILE: CreateProcessA + STARTF_USESTDHANDLES + an
+	// inherited file handle + Wait, with no pipe anywhere in the path.
 	var body string
 	var ferr error
 	hung := bounded("exec child output to file", 120*time.Second, func() {
-		body, ferr = execTo(comspec, "echo T44FILEMARKER", `C:\T44\EXEC1.TXT`, "")
+		body, ferr = execToFile(self, []string{"/say=T44FILEMARKER"}, `C:\T44\EXEC1.TXT`, "")
 	})
 	if hung {
 		check("exec child output to file", false, "hung -- see the stacks above")
@@ -760,31 +790,37 @@ func execPath() {
 			fmt.Sprintf("err=%v body=%q", ferr, head(body, 70)))
 	}
 
-	// 6b. Exit status, with no pipes at all (Stdout is nil, so the child gets
-	// NUL). A shim that always reported success passes 6a and fails here.
+	// 6b. Exit status, no pipes (Stdout nil -> the child gets NUL). This is the
+	// check fork#33 exists for: while GetProcessTimes was fatal, wait() returned
+	// an error for every child, ProcessState was never built, and the code came
+	// back -1. The zero case is the negative control -- a wait() that always
+	// reported 0 would pass the first half and fail the second.
 	if execHung {
 		say("SKIP  %-34s exec group already hung", "child exit status is real")
 	} else {
-		code, err := runExit(comspec, "/c", "exit", "3")
-		check("child exit status is real", code == 3, fmt.Sprintf("code=%d err=%v", code, err))
+		code7, err7 := runExit(self, "/exit=7")
+		code0, err0 := runExit(self, "/exit=0")
+		check("child exit status is real", code7 == 7 && code0 == 0 && err0 == nil,
+			fmt.Sprintf("code7=%d err7=%v code0=%d err0=%v", code7, err7, code0, err0))
 	}
 
 	// 6c. Negative control: a program that does not exist must produce an error.
 	if execHung {
 		say("SKIP  %-34s exec group already hung", "negative: missing program errors")
 	} else {
-		_, err := runExit(`C:\TS98NOSUCHPROG.EXE`, "/c", "echo hi")
+		_, err := runExit(`C:\TS98NOSUCHPROG.EXE`, "/exit=1")
 		check("negative: missing program errors", err != nil, fmt.Sprintf("err=%v", err))
 	}
 
-	// 6d. lpCurrentDirectory is a separate conversion from the command line.
+	// 6d. lpCurrentDirectory is a separate conversion from the command line, and
+	// the child reports its own working directory through os.Getwd -- not `cd`.
 	if execHung {
 		say("SKIP  %-34s exec group already hung", "lpCurrentDirectory applied")
 	} else {
 		var out2 string
 		var derr error
 		hung := bounded("exec with -dir", 120*time.Second, func() {
-			out2, derr = execTo(comspec, "cd", `C:\T44\EXEC2.TXT`, `C:\WINDOWS\SYSTEM`)
+			out2, derr = execToFile(self, []string{"/cwd"}, `C:\T44\EXEC2.TXT`, `C:\WINDOWS\SYSTEM`)
 		})
 		if hung {
 			check("lpCurrentDirectory applied", false, "hung")
@@ -822,44 +858,272 @@ func execPath() {
 			fmt.Sprintf("n=%d err=%v", eofN, eofErr))
 	}
 
-	// 6f. The original question: CombinedOutput, which is a pipe plus a copy
-	// goroutine plus Wait. Skipped once the group has hung -- see execHung.
-	if execHung {
-		say("SKIP  %-34s exec group already hung", "exec echo -> captured stdout")
-		say("SKIP  %-34s exec group already hung", "child environment is readable ANSI")
-		return
+	// 6f. THE HANG, with the child asked to describe its own handles first.
+	//
+	// The 2026-12-11 run stopped here and the log stopped with it, because this
+	// was the one exec check NOT wrapped in bounded(): no HANG line, no stacks,
+	// no verdict. That was an instrument defect and v4 fixes it. It also adds the
+	// two bounds that name the failing half, which is the whole point:
+	//
+	//	context.DeadlineExceeded -> the CHILD never exited; Go killed it
+	//	exec.ErrWaitDelay        -> the child EXITED and the read end never saw EOF
+	//
+	// The second shape is the interesting one: it means a write handle to the
+	// pipe is still open somewhere after the child is gone -- a handle-inheritance
+	// or a close bug on our side, not child behaviour.
+	//
+	// /info writes C:\T44\CHILDINFO.TXT itself (an explicit path, not an inherited
+	// handle) before it does anything else, so the answer survives even if the
+	// parent never comes back: GetFileType of the child's three std handles says
+	// whether the pipe was actually delivered (3 = pipe) or whether the child got
+	// the console instead (2 = char), which are two completely different bugs.
+	var pout string
+	var perr error
+	hung = bounded("CombinedOutput, self child", 150*time.Second, func() {
+		pout, perr = runBounded(self, "/info")
+	})
+	if hung {
+		check("CombinedOutput, self child", false, "hung past bounded() -- neither ctx nor WaitDelay fired")
+	} else {
+		check("CombinedOutput, self child", perr == nil,
+			fmt.Sprintf("%s out=%q", whyExecErr(perr), head(pout, 60)))
 	}
-	out, err := run(comspec, "/c", "echo T44MARKER")
-	check("exec echo -> captured stdout", err == nil && strings.Contains(out, "T44MARKER"),
-		fmt.Sprintf("out=%q err=%v", head(out, 80), err))
+	if info, ierr := os.ReadFile(`C:\T44\CHILDINFO.TXT`); ierr == nil {
+		for _, line := range strings.Split(strings.ReplaceAll(string(info), "\r\n", "\n"), "\n") {
+			if line != "" {
+				say("      child: %s", line)
+			}
+		}
+	} else {
+		say("      child: CHILDINFO.TXT unreadable: %v", ierr)
+	}
+
+	// 6g. Captured stdout from our own child: os.Pipe + the copy goroutine + Wait,
+	// read back by the parent. 6f said whether the machinery returns; this says
+	// whether the BYTES arrive.
+	if execHung {
+		say("SKIP  %-34s exec group already hung", "CombinedOutput captures bytes")
+	} else {
+		var sout string
+		var serr error
+		hung = bounded("CombinedOutput captures bytes", 150*time.Second, func() {
+			sout, serr = runBounded(self, "/say=T44PIPE")
+		})
+		if hung {
+			check("CombinedOutput captures bytes", false, "hung past bounded()")
+		} else {
+			check("CombinedOutput captures bytes", serr == nil && strings.Contains(sout, "T44PIPE"),
+				fmt.Sprintf("%s out=%q", whyExecErr(serr), head(sout, 60)))
+		}
+	}
+
+	// 6h. The same pipe path with a REAL 9x child: command.com, one-word command,
+	// no argument that could need quoting. 6f/6g passing and this failing means the
+	// problem is in what command.com does with its handles, not in os/exec.
+	if execHung {
+		say("SKIP  %-34s exec group already hung", "CombinedOutput via command.com")
+	} else {
+		var cout string
+		var cerr error
+		hung = bounded("CombinedOutput via command.com", 150*time.Second, func() {
+			cout, cerr = runBounded(comspec, "/c", "cd")
+		})
+		if hung {
+			check("CombinedOutput via command.com", false, "hung past bounded()")
+		} else {
+			check("CombinedOutput via command.com", cerr == nil && strings.TrimSpace(cout) != "",
+				fmt.Sprintf("%s out=%q", whyExecErr(cerr), head(cout, 60)))
+		}
+	}
+
+	// INFO, not a check: what 9x command.com does with an argument that contains a
+	// space. Go quotes such an argument, so the child sees
+	//     C:\WINDOWS\COMMAND.COM /c "echo T44MARKER"
+	// and the 2026-12-11 run recorded `Bad command or file name` from that shape.
+	// Whether the quotes are the cause is what this line measures -- it is recorded
+	// rather than asserted, because a permanently-failing check would hide real
+	// regressions in the verdict. The caller-side rule either way: on 9x, put the
+	// command in a .BAT and pass a path with no spaces in it.
+	if !execHung {
+		qout, qerr := runBounded(comspec, "/c", "echo T44MARKER")
+		say("INFO  command.com spaced arg      %s out=%q", whyExecErr(qerr), head(qout, 70))
+	}
 
 	// The environment block: if the wide block were passed unchanged, or the ANSI
 	// block were passed with CREATE_UNICODE_ENVIRONMENT still set, the child's
 	// environment is garbage and `set` shows it -- no COMSPEC= line, or a name
-	// full of interleaved NULs.
-	envOut, err := run(comspec, "/c", "set")
+	// full of interleaved NULs. `set` is one word, so quoting is not in the way.
+	envOut, envErr := runBounded(comspec, "/c", "set")
 	hasComspec := false
 	for _, line := range strings.Split(envOut, "\n") {
 		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(line)), "COMSPEC=") {
 			hasComspec = true
 		}
 	}
-	check("child environment is readable ANSI", err == nil && hasComspec,
-		fmt.Sprintf("err=%v lines=%d hasCOMSPEC=%v head=%q", err,
+	check("child environment is readable ANSI", envErr == nil && hasComspec,
+		fmt.Sprintf("%s lines=%d hasCOMSPEC=%v head=%q", whyExecErr(envErr),
 			strings.Count(envOut, "\n"), hasComspec, head(envOut, 70)))
 }
 
-func run(name string, args ...string) (string, error) {
+// Two clocks, and the pair is the instrument. execTimeout bounds the child's
+// whole life: if it fires, the CHILD is the thing that never finished. execWait
+// (Cmd.WaitDelay) starts when the child has exited and the pipes are still open:
+// if it fires, the child is gone and the pipe is the thing that never finished.
+// Without both, a stuck CombinedOutput is just silence -- which is what happened
+// on 2026-12-11, where the probe sat in one call and the log had nothing to say.
+const (
+	execTimeout = 60 * time.Second
+	execWait    = 15 * time.Second
+)
+
+// selfPath finds an absolute path to this running program, so the probe can
+// re-execute itself as the test child. os.Executable is the honest answer, but it
+// goes through GetModuleFileNameW and the W forms are where 9x keeps its #120
+// stubs (docs/18), so the fallbacks are load-bearing, not decoration: os.Args[0]
+// is whatever launched us, and C:\T44\T44.EXE is where this binary is always
+// staged. Every candidate is Stat'd -- a stale path that happens to exist is
+// worse than no path, so it has to be a file.
+func selfPath() string {
+	var cands []string
+	if p, err := os.Executable(); err == nil {
+		cands = append(cands, p)
+	} else {
+		say("      os.Executable failed (%v); using fallbacks", err)
+	}
+	if len(os.Args) > 0 {
+		cands = append(cands, os.Args[0])
+	}
+	cands = append(cands, `C:\T44\T44.EXE`)
+	for _, p := range cands {
+		if p == "" {
+			continue
+		}
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			say("      test child = %s", p)
+			return p
+		}
+	}
+	return ""
+}
+
+// childMode is the test child. It runs before the log opens and writes nothing to
+// it: one line on stdout, or an exit code, or a description of its own handles.
+// It returns (true, code) when os.Args named a child mode.
+func childMode(args []string) (bool, int) {
+	for _, a := range args {
+		switch {
+		case strings.HasPrefix(a, "/exit="):
+			n, err := strconv.Atoi(strings.TrimPrefix(a, "/exit="))
+			if err != nil {
+				return true, 9
+			}
+			return true, n
+		case strings.HasPrefix(a, "/say="):
+			fmt.Println(strings.TrimPrefix(a, "/say="))
+			return true, 0
+		case a == "/cwd":
+			wd, err := os.Getwd()
+			if err != nil {
+				wd = "ERR " + err.Error()
+			}
+			fmt.Println(wd)
+			return true, 0
+		case a == "/info":
+			childInfo()
+			return true, 0
+		}
+	}
+	return false, 0
+}
+
+// childInfo writes what the child can see about the handles it was born with.
+// GetFileType is the number that matters: 1 DISK (a redirected file), 2 CHAR (the
+// console -- meaning inheritance did NOT deliver our handle), 3 PIPE (the pipe
+// arrived), 0 UNKNOWN or an error (no handle at all). Written with a plain
+// CreateFile-style os.WriteFile to an absolute path, so it does not depend on any
+// inherited handle and survives the parent giving up.
+func childInfo() {
+	names := []struct {
+		which int
+		label string
+	}{
+		{syscall.STD_INPUT_HANDLE, "stdin"},
+		{syscall.STD_OUTPUT_HANDLE, "stdout"},
+		{syscall.STD_ERROR_HANDLE, "stderr"},
+	}
+	var b strings.Builder
+	if wd, err := os.Getwd(); err == nil {
+		fmt.Fprintf(&b, "cwd=%s\n", wd)
+	} else {
+		fmt.Fprintf(&b, "cwd-err=%v\n", err)
+	}
+	fmt.Fprintf(&b, "args=%q comspec=%q\n", os.Args, os.Getenv("COMSPEC"))
+	for _, n := range names {
+		h, herr := syscall.GetStdHandle(n.which)
+		t, terr := syscall.GetFileType(h)
+		tname := map[uint32]string{0: "UNKNOWN", 1: "DISK", 2: "CHAR", 3: "PIPE"}[t]
+		fmt.Fprintf(&b, "%s handle=%#x geterr=%v filetype=%d(%s) typeerr=%v\n",
+			n.label, uint(h), herr, t, tname, terr)
+	}
+	// Proof the child can write to a named file at all -- if this line is missing
+	// from the log, the child died before it got here.
+	fmt.Fprintf(&b, "wrote=%d\n", len(b.String())+16)
+	if err := os.WriteFile(`C:\T44\CHILDINFO.TXT`, []byte(b.String()), 0666); err != nil {
+		fmt.Printf("CHILDINFO write failed: %v\n", err)
+	}
+}
+
+// execToFile runs a child with stdout AND stderr into a file we created, and
+// returns what the file holds. No pipes anywhere in this path, which is the point:
+// it measures CreateProcessA + STARTF_USESTDHANDLES + Wait + the exit code without
+// the pipe machinery, so a failure here and a failure in CombinedOutput are
+// different diagnoses.
+func execToFile(name string, args []string, path, dir string) (string, error) {
+	os.Remove(path)
+	f, err := os.Create(path)
+	if err != nil {
+		return "", err
+	}
 	c := exec.Command(name, args...)
+	if dir != "" {
+		c.Dir = dir
+	}
+	c.Stdout = f
+	c.Stderr = f
+	runErr := c.Run()
+	f.Close()
+	body, rerr := os.ReadFile(path)
+	if runErr != nil {
+		return string(body), runErr
+	}
+	return string(body), rerr
+}
+
+// runBounded is CombinedOutput with both clocks running. execTimeout bounds the
+// child's whole life; WaitDelay starts when the child is gone and the pipes are
+// still open. Which one fires names the broken half -- see 6f.
+func runBounded(name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), execTimeout)
+	defer cancel()
+	c := exec.CommandContext(ctx, name, args...)
+	c.WaitDelay = execWait
 	b, err := c.CombinedOutput()
 	return string(b), err
 }
 
-func runIn(name string, args []string, dir string) (string, error) {
-	c := exec.Command(name, args...)
-	c.Dir = dir
-	b, err := c.CombinedOutput()
-	return string(b), err
+// whyExecErr translates an exec error into which half of the pipeline failed.
+// "ok" means it worked; anything else is a sentence, never a bare errno.
+func whyExecErr(err error) string {
+	switch {
+	case err == nil:
+		return "ok"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "CHILD-NEVER-EXITED (context fired, Go killed it)"
+	case errors.Is(err, exec.ErrWaitDelay):
+		return "CHILD-EXITED-PIPE-NEVER-EOF (WaitDelay fired)"
+	default:
+		return err.Error()
+	}
 }
 
 func runExit(name string, args ...string) (int, error) {
