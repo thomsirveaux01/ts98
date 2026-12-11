@@ -19,12 +19,13 @@ copy /y D:\TS98.EXE     C:\TS98\TS98.EXE
 copy /y D:\ROOTS.PEM    C:\TS98\ROOTS.PEM
 copy /y D:\TS98MIN.SYS  C:\TS98\TS98MIN.SYS
 copy /y D:\TS98MIN.INF  C:\TS98\TS98MIN.INF
+copy /y D:\START98.BAT  C:\TS98\START98.BAT
 
 rem Verify by existence, not by ERRORLEVEL: COPY reports failure in ways
 rem COMMAND.COM does not surface reliably, and a half-staged C:\TS98 is
 rem the worst outcome, because every later failure then looks like a
 rem driver or network fault.
-for %%F in (TS98.EXE ROOTS.PEM TS98MIN.SYS TS98MIN.INF) do call :check %%F
+for %%F in (TS98.EXE ROOTS.PEM TS98MIN.SYS TS98MIN.INF START98.BAT) do call :check %%F
 if "%BAD%" == "" goto :ok
 
 echo.
@@ -48,7 +49,10 @@ echo      No -state flag is needed - both setup and up default to
 echo      C:\TS98\STATE, and they must stay the same folder or the second
 echo      command registers a second node.
 echo   3. Reboot.
-echo   4. C:\TS98\TS98.EXE up -tun
+echo   4. C:\TS98\START98
+echo      That is the whole command from then on, on every boot. The
+echo      hostname and state folder come from C:\TS98\TS98.CFG, which step
+echo      2 wrote, so no flags are needed and none should be added.
 goto :end
 
 :check

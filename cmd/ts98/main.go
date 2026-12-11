@@ -55,6 +55,7 @@ import (
 	"time"
 
 	"ts98/internal/tsapi"
+	"ts98/internal/tsconf"
 	"ts98/net/ts98tun"
 
 	"tailscale.com/client/local"
@@ -211,6 +212,7 @@ func cmdUp(args []string) int {
 	tunMTU := fs.Int("tun-mtu", ts98tun.DefaultMTU, "tunnel MTU (why not 1500: see ts98tun.DefaultMTU)")
 	tunARP := fs.Int("tun-arp-secs", 60, "re-inject each peer's ARP reply at least this often")
 	tunDiag := fs.Int("tun-diag-secs", 30, "log tunnel counters every N seconds (0 to disable)")
+	cfgPath := fs.String("cfg", tsconf.DefaultPath, "per-machine settings file (hostname lives here; see internal/tsconf)")
 	fs.Parse(args)
 
 	if *con {
@@ -242,9 +244,27 @@ func cmdUp(args []string) int {
 		logf = f
 	}
 
+	// Resolve identity and paths BEFORE anything uses them: explicit flag, then
+	// TS98.CFG, then the built-in default (cfgfile.go explains why a default that
+	// silently mislabels a node is the bug worth designing against).
+	//
+	// The resolved values are written BACK into the flag variables on purpose.
+	// *dir and *host each have several downstream uses -- tsnet.Server.Dir, its
+	// Hostname, the log path default -- and reassigning here means a later use
+	// site cannot quietly read the unresolved default.
+	ncfg := tsconf.Load(*cfgPath)
+	hostVal, hostSrc := tsconf.Resolve(fs, "hostname", *host, tsconf.Hostname, ncfg)
+	dirVal, dirSrc := tsconf.Resolve(fs, "state", *dir, tsconf.State, ncfg)
+	*host, *dir = hostVal, dirVal
+
 	say(version + " up")
 	say(rootsNote)
-	say("state=" + *dir + " hostname=" + *host)
+	say("state=" + *dir + "  (" + dirSrc + ")")
+	say("hostname=" + *host + "  (" + hostSrc + ")")
+	if !ncfg.Found {
+		say("note: no " + ncfg.Path + " on this machine, so the defaults above are")
+		say("      in use. `ts98 setup` records this machine's own name and paths.")
+	}
 
 	hostName = *host
 

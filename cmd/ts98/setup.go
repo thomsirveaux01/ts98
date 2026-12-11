@@ -59,6 +59,7 @@ import (
 	"unsafe"
 
 	"ts98/internal/netconf"
+	"ts98/internal/tsconf"
 
 	"tailscale.com/ipn"
 	"tailscale.com/tsnet"
@@ -106,6 +107,7 @@ func setupRun(args []string) int {
 	rebootDelay := fs.Int("reboot-delay", 20, "seconds to wait before rebooting, so output can be read")
 	authWait := fs.Int("auth-wait", int(defaultAuthWait/time.Second), "seconds to wait for interactive login")
 	popup := fs.Bool("popup", false, "also show the auth URL in a dialog box (see showAuthPopup)")
+	cfgPath := fs.String("cfg", tsconf.DefaultPath, "per-machine settings file to write (see internal/tsconf)")
 	fs.Parse(args)
 
 	if f, err := openAppendLog(*logPath); err != nil {
@@ -114,9 +116,20 @@ func setupRun(args []string) int {
 		logf = f
 	}
 
+	// Same precedence as `up`: an explicit -hostname outranks the CFG file, which
+	// outranks the default. So re-running setup on a machine that already has one
+	// keeps that name unless told otherwise, and re-running it WITH a name
+	// overwrites the file (below) -- which is how a node gets renamed.
+	ncfg := tsconf.Load(*cfgPath)
+	hostVal, hostSrc := tsconf.Resolve(fs, "hostname", *host, tsconf.Hostname, ncfg)
+	dirVal, dirSrc := tsconf.Resolve(fs, "state", *dir, tsconf.State, ncfg)
+	*host, *dir = hostVal, dirVal
+
 	say("=== ts98 setup ===")
 	say(rootsNote)
-	say("state=" + *dir + " hostname=" + *host + " mask=" + *mask)
+	say("state=" + *dir + "  (" + dirSrc + ")")
+	say("hostname=" + *host + "  (" + hostSrc + ")")
+	say("mask=" + *mask)
 	hostName = *host
 
 	// ---- 1. authenticate ---------------------------------------------------
@@ -303,6 +316,34 @@ auth:
 	} else {
 		say("verify: " + ip4.String() + " is in the registry but not yet live on any")
 		say("        interface -- expected until the adapter is re-read, i.e. after reboot")
+	}
+
+	// ---- 2b. record this machine's identity -------------------------------
+	//
+	// Written only after the things it describes have actually succeeded -- an
+	// auth that completed and an adapter address that read back. A CFG written
+	// earlier would claim an identity for a machine that has neither.
+	cfgVals := map[string]string{tsconf.Hostname: *host, tsconf.State: *dir, tsconf.Mask: *mask}
+	if err := tsconf.Write(*cfgPath, cfgVals); err != nil {
+		// Loud, and deliberately NOT fatal. This node is authenticated and its
+		// adapter is configured; discarding both because a text file failed would
+		// turn a working machine into a broken one. `up` still runs here, it just
+		// falls back to the default hostname -- and says so on its first line.
+		say("WARNING: could not write " + *cfgPath + ": " + err.Error())
+		say("         `up` will fall back to the default hostname on this machine.")
+		say("         To fix it once the file system is sane again, re-run:")
+		say("             ts98 setup -hostname " + *host + " -no-reboot")
+	} else if back := tsconf.Load(*cfgPath); back.Get(tsconf.Hostname) != *host {
+		// Read it back through a fresh parse, the same way every other write in
+		// this command is verified. FAT records a size on close, and a CFG that
+		// silently wrote 0 bytes would otherwise be discovered on next boot.
+		say(fmt.Sprintf("WARNING: %s was written but reads back as hostname=%q, not %s",
+			*cfgPath, back.Get(tsconf.Hostname), *host))
+		say("         Check the file by hand before rebooting.")
+	} else {
+		say("recorded in " + *cfgPath + ": hostname=" + *host +
+			" state=" + *dir + " mask=" + *mask)
+		say("  from here on `ts98 up -tun` needs no hostname on this machine")
 	}
 
 	// ---- 3. finish ---------------------------------------------------------
