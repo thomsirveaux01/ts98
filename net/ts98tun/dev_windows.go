@@ -35,7 +35,7 @@ const (
 	openExisting = 3
 )
 
-// DefaultBuildTag is the driver this client was written against — 'TSH6'.
+// DefaultBuildTag is the driver this client was written against — 'TSH7'.
 // Refusing to run against a different tag is deliberate: the probe that read a
 // stale tag lost a whole guest cycle to a false "INVALID" (docs/20 §10.17), and
 // the same trap is one flag away here.
@@ -44,7 +44,15 @@ const (
 // formality: the client now calls GET_MAC, which does not exist before it, so an
 // old driver would fail the call rather than merely differ in behaviour. Client
 // and driver ship together.
-const DefaultBuildTag = 0x54534836
+//
+// TSH7 is TSH6 with one call removed: the driver no longer frees the buffer
+// NdisReadNetworkAddress handed it, because NdisCloseConfiguration already
+// frees it (docs/20 §11.7). That is a bug fix, not an interface change — same
+// ioctls, same structs, same tag-sized contract. The tag still moves, and only
+// so a guest can PROVE which .sys it is running: TSH6 was the first build to
+// crash the machine at boot, and "is the fixed driver actually loaded?" must be
+// answerable from the log rather than inferred from a file timestamp.
+const DefaultBuildTag = 0x54534837
 
 // DefaultMTU is the tunnel MTU reported to tsnet.
 //
