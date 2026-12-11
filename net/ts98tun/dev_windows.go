@@ -898,8 +898,14 @@ func (d *Device) queryStationMAC() error {
 		return errors.New("ts98tun: GET_MAC buffer is not sizeof(macInfo)")
 	}
 	d.macOut = macInfo{}
-	if _, err := d.ioctl(iocGetMAC, nil, d.macB); err != nil {
+	n, err := d.ioctl(iocGetMAC, nil, d.macB)
+	if err != nil {
 		return fmt.Errorf("ts98tun: GET_MAC: %w (does the loaded driver have the GET_MAC ioctl?)", err)
+	}
+	if n != int(unsafe.Sizeof(d.macOut)) {
+		// A short answer means the tail of macOut is bytes we never received, and
+		// Source/RawLen are exactly the fields out there. Read nothing, say so.
+		return fmt.Errorf("ts98tun: GET_MAC returned %d bytes, want %d", n, int(unsafe.Sizeof(d.macOut)))
 	}
 	if d.macOut.Mac == [6]byte{} {
 		return fmt.Errorf("ts98tun: GET_MAC returned an all-zero address; the driver reported source=%d rawlen=%d",
