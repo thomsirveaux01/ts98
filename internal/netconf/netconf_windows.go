@@ -538,6 +538,19 @@ func (t *Target) Read() (ip, mask string, err error) {
 // week, so the flag was already 0 there -- a machine-specific accident that let a
 // broken setup look correct for weeks.
 //
+// NECESSARY, NOT SUFFICIENT -- and the insufficiency is the expensive part.
+// Clearing the flag on the WRONG key does nothing, and reading the value back
+// successfully does not tell you the key was wrong. On that second guest the flag
+// WAS cleared and verified and the adapter STILL came up APIPA after a clean
+// reboot, because the key netconf chose (Class\NetTrans\0004) is not the binding
+// MSTCP uses for that adapter: it is an orphan instance, the only one of five on
+// that box with no DeviceVxDs, and its mere presence in the MSTCP-family list
+// shifts every ordinal after it. Choosing the binding correctly is a separate,
+// still-open problem -- the fix is to identify it by adapter identity rather than
+// by position in a list, and to refuse outright any candidate key that has no
+// DeviceVxDs. Until that lands, a clean setup log on a fresh box does NOT prove
+// the adapter holds the address; ipconfig on the adapter's MAC does.
+//
 // The Dhcp* values are deliberately left alone. With EnableDHCP=0 the stack does
 // not consult them, and deleting values we do not have to delete is just extra
 // ways to be wrong.
