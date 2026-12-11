@@ -57,6 +57,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"ts98/internal/report"
 )
@@ -146,6 +147,7 @@ func main() {
 	sizes := defaultSizes
 	out := `C:\TS98\UDP1.TXT`
 	bcast := ""
+	rcvbuf := 0
 
 	args := os.Args[1:]
 	for i := 0; i < len(args); i++ {
@@ -173,6 +175,8 @@ func main() {
 			out = val
 		case "bcast":
 			bcast = val
+		case "rcvbuf":
+			rcvbuf, _ = strconv.Atoi(val)
 		case "sizes":
 			sizes = nil
 			for _, p := range strings.Split(val, ",") {
@@ -198,6 +202,50 @@ func main() {
 	}
 	defer pc.Close()
 	r.f("BOUND %s", pc.LocalAddr().String())
+
+	// THE RECEIVE BUFFER, READ DIRECTLY INSTEAD OF INFERRED FROM SURVIVOR COUNTS.
+	//
+	// The "inbound size hole" turned out to be this tool: it slept through its own
+	// send phase, inbound datagrams queued on the socket until something about 8 KB
+	// large overflowed, and the loss looked like a size cliff (docs/20 §11.5). The
+	// survivor arithmetic was exact — 8,256 bytes at two send rates twelve-fold
+	// apart — but it is still arithmetic on WHO DID NOT ARRIVE. This reads the
+	// number itself.
+	//
+	// WHY IT MATTERS BEYOND CLOSING THAT CHAPTER: the limit is a property of the
+	// guest's stack, not of our driver, and every real game on this thing will hit
+	// it. Whether SO_RCVBUF can actually be raised on Win98 decides whether our
+	// client can do anything about a bursty peer or whether the only fix is "read
+	// faster". Both answers are useful; neither is currently known.
+	//
+	// `-rcvbuf 0` (the default) asks for nothing and just reports what is there.
+	// A run that reports so-rcvbuf ~= the requested value means the knob works; a
+	// run where it stays at the default no matter what was asked means 98 ignored
+	// it, which the SO_SNDBUF line helps disambiguate from the call not landing.
+	// WHY THE SETSOCKOPT IS HAND-ROLLED: net.UDPConn.SetReadBufferSize does not
+	// exist on Windows — it is built only for unix/wasm (net/set-buffer.go). So
+	// this goes straight at winsock through RawConn.Control, which is also the only
+	// way to read the value back.
+	applyAndReport := func(tag string, want int) {
+		rc, e := pc.SyscallConn()
+		if e != nil {
+			r.f("SOCKOPT %s sysconn-err=%v", tag, e)
+			return
+		}
+		var rb, sb int
+		var eSet, eRb, eSb, eC error
+		eC = rc.Control(func(fd uintptr) {
+			h := syscall.Handle(fd)
+			if want > 0 {
+				eSet = syscall.SetsockoptInt(h, syscall.SOL_SOCKET, syscall.SO_RCVBUF, want)
+			}
+			rb, eRb = syscall.GetsockoptInt(h, syscall.SOL_SOCKET, syscall.SO_RCVBUF)
+			sb, eSb = syscall.GetsockoptInt(h, syscall.SOL_SOCKET, syscall.SO_SNDBUF)
+		})
+		r.f("SOCKOPT %s requested=%d set-err=%v so-rcvbuf=%d rcv-err=%v so-sndbuf=%d snd-err=%v control=%v",
+			tag, want, eSet, rb, eRb, sb, eSb, eC)
+	}
+	applyAndReport("bind", rcvbuf)
 
 	// What address will Winsock use for this peer? This is the interface choice
 	// made visible: it must be the tailnet address on the ts98 adapter, not the
