@@ -26,17 +26,28 @@
 //     means the audit is incomplete and the caller must be told so rather than
 //     shown a clean bill of health.
 //
-// WHAT IT CANNOT DO, AND WHY (this is not a TODO, it is a measured limit).
+// WHAT IT CANNOT DO, AND WHY (this is a limitation of this file, not of 98).
 // Adapters enumerated under HKLM\Enum\Root\Net are reachable, because those
 // instance keys are named 0000, 0001, ... and can be PROBED. Adapters under
 // HKLM\Enum\PCI live under keys named after their hardware ID
 // (VEN_1022&DEV_2000&SUBSYS_20001022&REV_40\BUS_00&DEV_0A&FUNC_00) — names that
-// cannot be guessed, so they can only be found by ENUMERATION, and RegEnumKeyA
-// reports zero subkeys on this guest (netconf_windows.go header; the whole package
-// avoids it for that reason). PCI adapters therefore land in Unresolved, not in
-// Resolved, and never in a collision. That is the honest state of things, and the
-// capability probe in probe/ts98nc exists to re-test it rather than to assume it
-// stays true. See docs/20 §10.27 for the layout that would be walked if it worked.
+// cannot be guessed, so they can only be found by ENUMERATION, and this file does
+// not enumerate: it inherited the probe-only style of the rest of the package.
+//
+// That style rests on a measurement that has since been shown WRONG. Re-measured on
+// the guest 2026-12-10 (docs/20 §10.28): RegEnumKeyA is indeed useless here, but it
+// returns #87 ERROR_INVALID_PARAMETER for every key at every buffer size from 33 to
+// 512 — it is a stub, not an enumerator returning nothing — and **RegEnumKeyExA
+// enumerates correctly** (Enum\PCI → "IRQHOLDER"). RegQueryInfoKeyA also works and
+// reports Enum\PCI as having 7 children. So enumeration IS available.
+//
+// Consequence, stated plainly: PCI adapters currently land in Unresolved rather than
+// Resolved, and so are never counted in a collision, because THIS FILE has not been
+// converted yet — not because Windows 98 cannot do it. Converting the walk to
+// RegEnumKeyExA makes Audit().Complete() achievable; the owed item is in rules.md.
+// Measured behaviour today (NC2.TXT): SLiRP's PCnet reports ENUM-NOT-FOUND, and its
+// binding is recovered offline from the Enum\PCI export instead. docs/20 §10.29 shows
+// how the audit and that export together still prove there is no collision.
 package netconf
 
 import (
