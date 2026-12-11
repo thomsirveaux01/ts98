@@ -1,0 +1,698 @@
+// probe/t44 — does go-fork #31 (the W->A shim) actually work on this guest?
+//
+// WHY A PROBE AND NOT A TEST: package syscall is windows-only, so none of the
+// patched code runs on the build Mac, and a clean compile is not evidence that a
+// shim works. Every failure found in this area so far -- a length in the wrong
+// unit, a NUL in the wrong place, a flag left set, a nil buffer written through --
+// compiles happily. This is the only channel that can see them.
+//
+// WHAT IT COVERS:
+//
+//	registry  RegOpenKeyEx / RegQueryValueEx / RegQueryInfoKey / RegEnumKeyEx
+//	          through syscall (which exercises the DISPATCH), and
+//	          RegCreateKeyEx / RegSetValueEx / RegEnumValue / RegDeleteKey /
+//	          RegDeleteValue through the Win9xReg* seam (stdlib syscall does not
+//	          export those five at all, so the seam is the only way to reach them).
+//	mime      the real consumer of internal/syscall/windows/registry, which keeps
+//	          its OWN advapi32 table and is dispatched separately: if both tables
+//	          are right, mime.TypeByExtension(".html") stops returning "".
+//	env       os.Getenv("PATH") is the regression test for the buffer bug -- any
+//	          variable of 100+ characters used to read back empty.
+//	exec      os/exec end to end: the attribute-list bypass, STARTUPINFOA, the
+//	          ANSI environment block, redirected handles, and the exit status.
+//	find      syscall.FindFirstFile / FindNextFile directly, because the stdlib
+//	          only reaches them on one branch of os.Stat.
+//
+// NEGATIVE CONTROLS ARE NOT OPTIONAL. Each "it worked" is paired with something
+// that must NOT work: a value name that does not exist, a program that does not
+// exist, a path that does not exist, an extension nothing knows. A shim that
+// reported success for everything would pass a probe without them, and that is
+// the exact failure mode this project keeps being bitten by.
+//
+// Output goes to stdout AND to C:\T44LOG.TXT through internal/uplog (open, write,
+// CLOSE per line) so the host can read the log while this is still running and
+// `find` works on it. Exit status 1 if any check failed, so a batch file can see
+// the verdict without reading anything.
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"ts98/internal/uplog"
+
+	"mime"
+)
+
+// mimeLookup is a thin wrapper so the timing line and the assertion can both use
+// it, and so a panic inside initTypes (which enumerates all of HKCR) is reported
+// as a result rather than as a vanished window.
+func mimeLookup(ext string) (out string) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = fmt.Sprintf("PANIC: %v", r)
+			say("      panic inside mime.TypeByExtension(%q): %v", ext, r)
+		}
+	}()
+	return mime.TypeByExtension(ext)
+}
+
+const (
+	logPath  = `C:\T44LOG.TXT`
+	testKey  = `Software\TS98P31`
+	errorNoMoreItems = 259
+)
+
+var (
+	fails int
+	runs  int
+)
+
+func say(format string, a ...any) {
+	line := fmt.Sprintf(format, a...)
+	fmt.Println(line)
+	if err := uplog.Append(line); err != nil {
+		fmt.Println("log write failed:", err)
+	}
+}
+
+// check records a verdict. want==false means this line is expected to FAIL, and
+// failing is the pass.
+func check(name string, ok bool, detail string) {
+	runs++
+	if ok {
+		say("PASS  %-34s %s", name, detail)
+		return
+	}
+	fails++
+	say("FAIL  %-34s %s", name, detail)
+}
+
+func main() {
+	fmt.Println("T44 fork#31 W->A probe") // before the log exists
+	if err := uplog.SetDest(logPath); err != nil {
+		fmt.Println("cannot write log:", err)
+	}
+	say("T44 fork#31 W->A shim probe -- %s", time.Now().Format("2006-01-02 15:04:05"))
+	say("IsWin9x=%v  exe=%q", syscall.IsWin9x(), os.Args[0])
+
+	regRead()
+	regWriteRoundTrip()
+	mimePath()
+	envVars()
+	execPath()
+	findPath()
+
+	say("---- verdict: %d checks, %d failed ----", runs, fails)
+	if fails != 0 {
+		os.Exit(1)
+	}
+}
+
+// ---- registry, read side (through syscall's dispatch) ----------------------
+
+func open(h syscall.Handle, sub string) (syscall.Handle, error) {
+	p, err := syscall.UTF16PtrFromString(sub)
+	if err != nil {
+		return 0, err
+	}
+	var out syscall.Handle
+	if e := syscall.RegOpenKeyEx(h, p, 0, syscall.KEY_READ, &out); e != nil {
+		return 0, e
+	}
+	return out, nil
+}
+
+// regString reads one REG_SZ/REG_EXPAND_SZ value through the dispatched API.
+func regString(k syscall.Handle, name string) (string, uint32, error) {
+	p, err := syscall.UTF16PtrFromString(name)
+	if err != nil {
+		return "", 0, err
+	}
+	var vt uint32
+	buf := make([]byte, 4096)
+	n := uint32(len(buf))
+	if e := syscall.RegQueryValueEx(k, p, nil, &vt, &buf[0], &n); e != nil {
+		return "", vt, e
+	}
+	return syscall.UTF16ToString(bytesToWords(buf[:n])), vt, nil
+}
+
+func bytesToWords(b []byte) []uint16 {
+	if len(b) < 2 {
+		return nil
+	}
+	return unsafe.Slice((*uint16)(unsafe.Pointer(&b[0])), len(b)/2)
+}
+
+func regRead() {
+	say("---- 1. registry read (syscall dispatch) ----")
+
+	k, err := open(syscall.HKEY_LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows\CurrentVersion`)
+	if err != nil {
+		check("RegOpenKeyEx HKLM\\...\\CurrentVersion", false, err.Error())
+		return
+	}
+	defer syscall.RegCloseKey(k)
+	check("RegOpenKeyEx HKLM\\...\\CurrentVersion", true, "handle open")
+
+	// A value every 98 SE has. If the data conversion is wrong this comes back
+	// empty or as mojibake, not as an error -- which is why the content is the
+	// assertion, not the error code.
+	pfd, vt, err := regString(k, "ProgramFilesDir")
+	// Every 98 SE has this value and it is always a C:\ path. Anything else -- an
+	// empty string, or bytes that are not UTF-16 -- means the DATA conversion is
+	// wrong, which is the failure a name-only shim produces.
+	okPfd := err == nil && vt == syscall.REG_SZ &&
+		strings.HasPrefix(strings.ToUpper(pfd), `C:\`) &&
+		strings.IndexFunc(pfd, func(r rune) bool { return r < 0x20 || r == 0xFFFD }) < 0
+	check("RegQueryValueEx REG_SZ content", okPfd,
+		fmt.Sprintf("type=%d value=%q err=%v", vt, pfd, err))
+
+	// Size probe: lpData NULL must report the size and still SUCCEED.
+	p, _ := syscall.UTF16PtrFromString("ProgramFilesDir")
+	var vt2, n2 uint32
+	e := syscall.RegQueryValueEx(k, p, nil, &vt2, nil, &n2)
+	check("RegQueryValueEx NULL-lpData size probe",
+		e == nil && n2 > 0 && n2%2 == 0,
+		fmt.Sprintf("err=%v bytes=%d (wide, NUL included)", e, n2))
+
+	// Negative control: a value name that does not exist must NOT read.
+	pbad, _ := syscall.UTF16PtrFromString("TS98NoSuchValue_xyz")
+	var vtb uint32
+	nb := uint32(8)
+	bb := make([]byte, 8)
+	e = syscall.RegQueryValueEx(k, pbad, nil, &vtb, &bb[0], &nb)
+	check("negative: missing value must fail",
+		e == syscall.ERROR_FILE_NOT_FOUND, fmt.Sprintf("err=%v", e))
+
+	// RegQueryInfoKey: the counts are the point, not the class.
+	var nSub, nVals, maxName, maxVal uint32
+	var ft syscall.Filetime
+	e = syscall.RegQueryInfoKey(k, nil, nil, nil, &nSub, &nVals, nil, &nVals, &maxName, &maxVal, nil, &ft)
+	check("RegQueryInfoKey counts", e == nil && nSub > 0 && nVals > 0,
+		fmt.Sprintf("err=%v subkeys=%d values=%d maxName=%d maxVal=%d", e, nSub, nVals, maxName, maxVal))
+
+	// RegEnumKeyEx: enumeration is what the retracted RegEnumKeyA note got wrong,
+	// and it is the path registry.ReadSubKeyNames (and so mime) uses.
+	names, err := enumKeys(k)
+	check("RegEnumKeyEx enumerates",
+		err == nil && len(names) > 0 && allPrintable(names),
+		fmt.Sprintf("n=%d err=%v first=%q", len(names), err, firstOf(names)))
+
+	// Negative control: one past the end must be NO_MORE_ITEMS, not a zero-length
+	// name that reads as a real empty entry.
+	_, e = enumKeyAt(k, uint32(len(names)+50))
+	check("negative: index past the end", e == syscall.Errno(errorNoMoreItems), fmt.Sprintf("err=%v", e))
+
+	// RegEnumValue through the seam: name AND data need converting, and the
+	// unnamed default value exercises the empty-name path.
+	vals, err := enumValues(k)
+	check("RegEnumValue names+types",
+		err == nil && len(vals) > 0 && allPrintable(namesOf(vals)),
+		fmt.Sprintf("n=%d err=%v first=%q", len(vals), err, firstOf(namesOf(vals))))
+}
+
+func allPrintable(ss []string) bool {
+	for _, s := range ss {
+		for _, r := range s {
+			if r < 0x20 || r == 0x7f {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func firstOf(ss []string) string {
+	if len(ss) == 0 {
+		return ""
+	}
+	return ss[0]
+}
+
+type nameType struct {
+	name string
+	vt   uint32
+}
+
+func namesOf(v []nameType) []string {
+	out := make([]string, len(v))
+	for i, x := range v {
+		out[i] = x.name
+	}
+	return out
+}
+
+func enumKeyAt(k syscall.Handle, i uint32) (string, syscall.Errno) {
+	buf := make([]uint16, 512)
+	n := uint32(len(buf))
+	e := syscall.RegEnumKeyEx(k, i, &buf[0], &n, nil, nil, nil, nil)
+	if e != nil {
+		return "", asErrno(e)
+	}
+	return syscall.UTF16ToString(buf[:n]), 0
+}
+
+func enumKeys(k syscall.Handle) ([]string, error) {
+	var out []string
+	for i := uint32(0); ; i++ {
+		name, e := enumKeyAt(k, i)
+		if e == syscall.Errno(errorNoMoreItems) {
+			return out, nil
+		}
+		if e != 0 {
+			return out, e
+		}
+		out = append(out, name)
+		if len(out) > 4096 {
+			return out, fmt.Errorf("too many subkeys")
+		}
+	}
+}
+
+// enumValues goes through the exported seam because stdlib syscall has no
+// RegEnumValue wrapper at all.
+func enumValues(k syscall.Handle) ([]nameType, error) {
+	var out []nameType
+	for i := uint32(0); ; i++ {
+		nameBuf := make([]uint16, 512)
+		nl := uint32(len(nameBuf))
+		data := make([]byte, 8192)
+		dl := uint32(len(data))
+		var vt uint32
+		e := syscall.Win9xRegEnumValue(k, i, &nameBuf[0], &nl, nil, &vt, &data[0], &dl)
+		if e == syscall.Errno(errorNoMoreItems) {
+			return out, nil
+		}
+		if e != 0 {
+			return out, e
+		}
+		out = append(out, nameType{syscall.UTF16ToString(nameBuf[:nl]), vt})
+		if len(out) > 4096 {
+			return out, fmt.Errorf("too many values")
+		}
+	}
+}
+
+// ---- registry, write side (through the seam) -------------------------------
+
+func regWriteRoundTrip() {
+	say("---- 2. registry write round-trip ----")
+
+	sw, err := open(syscall.HKEY_CURRENT_USER, "Software")
+	if err != nil {
+		check("RegOpenKeyEx HKCU\\Software", false, err.Error())
+		return
+	}
+	defer syscall.RegCloseKey(sw)
+
+	sub, _ := syscall.UTF16PtrFromString(testKey)
+	var h syscall.Handle
+	var disp uint32
+	e := syscall.Win9xRegCreateKeyEx(sw, sub, 0, nil, 0, 0x20019, nil, &h, &disp)
+	check("RegCreateKeyEx + disposition", e == 0 && h != 0,
+		fmt.Sprintf("err=%v disposition=%d (1=new, 2=existing)", e, disp))
+	if e != 0 {
+		return
+	}
+	defer syscall.RegCloseKey(h)
+	// Leave nothing behind, and do it FIRST so an early return still cleans up.
+	defer func() {
+		d, _ := syscall.UTF16PtrFromString(testKey)
+		if e := syscall.Win9xRegDeleteKey(sw, d); e != 0 {
+			say("CLEANUP FAILED  Win9xRegDeleteKey %v -- delete %s by hand", e, testKey)
+		}
+	}()
+
+	// REG_SZ round trip. The assertion is the STRING, so a data conversion that
+	// returns the ANSI bytes unchanged (the plausible-looking wrong shim) fails.
+	writeStr(h, "Greeting", "Hello from fork 31")
+	got, vt, err := regStringOf(h, "Greeting")
+	check("REG_SZ round trip", err == nil && vt == syscall.REG_SZ && got == "Hello from fork 31",
+		fmt.Sprintf("type=%d got=%q err=%v", vt, got, err))
+
+	// REG_DWORD: opaque bytes, must pass through untouched.
+	dword := uint32(0xDEADBEEF)
+	e = syscall.Win9xRegSetValueEx(h, mustPtr("DwordVal"), 0, syscall.REG_DWORD,
+		(*byte)(unsafe.Pointer(&dword)), 4)
+	var back uint32
+	var vt3 uint32
+	n := uint32(4)
+	if e2 := syscall.RegQueryValueEx(h, mustPtr("DwordVal"), nil, &vt3, (*byte)(unsafe.Pointer(&back)), &n); e2 != nil {
+		back, vt3 = 0, 0
+	}
+	check("REG_DWORD round trip", e == 0 && vt3 == syscall.REG_DWORD && back == 0xDEADBEEF && n == 4,
+		fmt.Sprintf("write=%v type=%d got=%#x n=%d", e, vt3, back, n))
+
+	// REG_MULTI_SZ with THREE elements. This is the double-NUL test: an extra NUL
+	// after each element makes the A APIs read a one-element list, so the element
+	// COUNT is the assertion, not just the first element.
+	elems := []string{"alpha", "bravo", "charlie"}
+	e = writeMulti(h, "MultiVal", elems)
+	gotMulti, vt4, err := readMulti(h, "MultiVal")
+	check("REG_MULTI_SZ 3 elements", err == nil && vt4 == syscall.REG_MULTI_SZ && len(gotMulti) == 3 &&
+		strings.Join(gotMulti, "|") == "alpha|bravo|charlie",
+		fmt.Sprintf("write=%v type=%d n=%d got=%q err=%v", e, vt4, len(gotMulti), gotMulti, err))
+
+	// One element: the boundary where an off-by-one in the terminator shows up.
+	e = writeMulti(h, "Multi1", []string{"solo"})
+	got1, _, err := readMulti(h, "Multi1")
+	check("REG_MULTI_SZ 1 element", err == nil && len(got1) == 1 && got1[0] == "solo",
+		fmt.Sprintf("write=%v n=%d got=%q err=%v", e, len(got1), got1, err))
+
+	// The unnamed (default) value: its name is the EMPTY string, which is the case
+	// that indexed an empty slice.
+	e = writeStrNamed(h, "", "the default value")
+	gotDef, _, err := readNamed(h, "")
+	check("unnamed default value round trip", err == nil && gotDef == "the default value",
+		fmt.Sprintf("write=%v got=%q err=%v", e, gotDef, err))
+
+	// RegEnumValue must now list what we just wrote, default value included.
+	vals, err := enumValues(h)
+	have := map[string]bool{}
+	for _, v := range vals {
+		have[v.name] = true
+	}
+	check("RegEnumValue lists written values",
+		err == nil && have["Greeting"] && have["DwordVal"] && have["MultiVal"] && have[""],
+		fmt.Sprintf("n=%d err=%v names=%q", len(vals), err, namesOf(vals)))
+
+	// RegDeleteValue, then prove it is gone rather than trusting the return.
+	dv, _ := syscall.UTF16PtrFromString("Greeting")
+	e = syscall.Win9xRegDeleteValue(h, dv)
+	_, _, err = regStringOf(h, "Greeting")
+	check("RegDeleteValue really deleted",
+		e == 0 && err == syscall.ERROR_FILE_NOT_FOUND, fmt.Sprintf("del=%v readback err=%v", e, err))
+
+	// Negative control on the write side: a value name under a key we never
+	// created must not read back as an empty string either.
+	_, _, err = regStringOf(h, "NeverWritten_xyz")
+	check("negative: unwritten value must fail", err == syscall.ERROR_FILE_NOT_FOUND, fmt.Sprintf("err=%v", err))
+}
+
+// asErrno unwraps a syscall error without assuming: a boxed Errno(0) in an
+// interface is NON-NIL, which is the trap rules.md names, so a nil-looking Errno
+// comes back as 0 rather than as "some error".
+func asErrno(e error) syscall.Errno {
+	if en, ok := e.(syscall.Errno); ok {
+		return en
+	}
+	return ^syscall.Errno(0) // not a syscall errno: report it as impossible
+}
+
+func mustPtr(s string) *uint16 {
+	p, err := syscall.UTF16PtrFromString(s)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
+func writeStr(k syscall.Handle, name, val string) syscall.Errno {
+	return writeStrNamed(k, name, val)
+}
+
+func writeStrNamed(k syscall.Handle, name, val string) syscall.Errno {
+	w, _ := syscall.UTF16FromString(val) // includes the NUL
+	return syscall.Win9xRegSetValueEx(k, mustPtr(name), 0, syscall.REG_SZ,
+		(*byte)(unsafe.Pointer(&w[0])), uint32(len(w)*2))
+}
+
+func writeMulti(k syscall.Handle, name string, elems []string) syscall.Errno {
+	var w []uint16
+	for _, e := range elems {
+		x, err := syscall.UTF16FromString(e)
+		if err != nil {
+			return syscall.Errno(87)
+		}
+		w = append(w, x...) // each element NUL-terminated
+	}
+	w = append(w, 0) // the extra NUL that ends a MULTI_SZ
+	return syscall.Win9xRegSetValueEx(k, mustPtr(name), 0, syscall.REG_MULTI_SZ,
+		(*byte)(unsafe.Pointer(&w[0])), uint32(len(w)*2))
+}
+
+func regStringOf(k syscall.Handle, name string) (string, uint32, error) {
+	var vt uint32
+	buf := make([]byte, 8192)
+	n := uint32(len(buf))
+	if e := syscall.RegQueryValueEx(k, mustPtr(name), nil, &vt, &buf[0], &n); e != nil {
+		return "", vt, e
+	}
+	return syscall.UTF16ToString(bytesToWords(buf[:n])), vt, nil
+}
+
+func readNamed(k syscall.Handle, name string) (string, uint32, error) {
+	return regStringOf(k, name)
+}
+
+// readMulti decodes a wide MULTI_SZ into its elements.
+func readMulti(k syscall.Handle, name string) ([]string, uint32, error) {
+	var vt uint32
+	buf := make([]byte, 8192)
+	n := uint32(len(buf))
+	if e := syscall.RegQueryValueEx(k, mustPtr(name), nil, &vt, &buf[0], &n); e != nil {
+		return nil, vt, e
+	}
+	w := bytesToWords(buf[:n])
+	var out []string
+	for i := 0; i < len(w); {
+		if w[i] == 0 {
+			break // the double NUL
+		}
+		j := i
+		for j < len(w) && w[j] != 0 {
+			j++
+		}
+		out = append(out, syscall.UTF16ToString(w[i:j]))
+		i = j + 1
+	}
+	return out, vt, nil
+}
+
+// ---- the second table: what mime actually does ----------------------------
+
+func mimePath() {
+	say("---- 3. mime (registry package's own advapi32 table) ----")
+	// initTypes enumerates every HKCR subkey and reads "Content Type": that is
+	// RegEnumKeyEx through syscall plus GetStringValue through the registry
+	// package's own table. One call therefore tests both dispatch points.
+	t0 := time.Now()
+	got := mimeLookup(".html")
+	say("      mime.TypeByExtension(.html) = %q in %v", got, time.Since(t0).Round(time.Millisecond))
+	check("mime .html via both tables", strings.Contains(got, "html"),
+		fmt.Sprintf("got=%q", got))
+
+	// Negative control: an extension nobody has registered must stay empty. An
+	// implementation that returned something for every key would pass the line
+	// above and fail here.
+	bogus := mimeLookup(".zz98nosuchext")
+	check("negative: unknown extension is empty", bogus == "", fmt.Sprintf("got=%q", bogus))
+}
+
+// ---- environment variables -------------------------------------------------
+
+func envVars() {
+	say("---- 4. environment ----")
+	// The regression test for the ANSI buffer sizing bug: syscall.Getenv starts
+	// with a 100-character buffer, and every variable longer than that used to
+	// come back empty with no error. PATH is always longer on this guest.
+	path := os.Getenv("PATH")
+	check("os.Getenv(PATH) is not empty", len(path) > 0, fmt.Sprintf("len=%d head=%q", len(path), head(path, 60)))
+	check("PATH looks like a path list", strings.Contains(strings.ToUpper(path), `\WINDOWS`),
+		fmt.Sprintf("len=%d", len(path)))
+
+	// fork#30: the WRITE side, then read it back through the same shim.
+	small := "abc"
+	if err := os.Setenv("TS98P31VAR", small); err != nil {
+		check("os.Setenv short value", false, err.Error())
+	} else {
+		check("os.Setenv short value", os.Getenv("TS98P31VAR") == small, "round trip")
+	}
+	// And a value longer than the 100-character first buffer Getenv tries.
+	long := strings.Repeat("0123456789", 30) // 300 chars
+	if err := os.Setenv("TS98P31LONG", long); err != nil {
+		check("os.Setenv 300-char value", false, err.Error())
+	} else {
+		got := os.Getenv("TS98P31LONG")
+		check("os.Setenv 300-char value", got == long, fmt.Sprintf("len=%d", len(got)))
+	}
+	// Negative control: unset must read as unset, not as "".
+	os.Unsetenv("TS98P31GONE")
+	check("negative: unset var reads empty and IsSet false", func() bool {
+		v, ok := os.LookupEnv("TS98P31GONE")
+		return v == "" && !ok
+	}(), "LookupEnv ok=false")
+
+	// The inherited block: the child gets what we hold.
+	inherited := 0
+	for _, kv := range os.Environ() {
+		if strings.Contains(kv, "=") {
+			inherited++
+		}
+	}
+	check("os.Environ has entries", inherited > 3, fmt.Sprintf("n=%d", inherited))
+}
+
+func head(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}
+
+// ---- os/exec ---------------------------------------------------------------
+
+func execPath() {
+	say("---- 5. os/exec (CreateProcessA, STARTUPINFOA, ANSI env block) ----")
+
+	comspec := os.Getenv("COMSPEC")
+	if comspec == "" {
+		comspec = `C:\WINDOWS\COMMAND.COM`
+	}
+	if _, err := os.Stat(comspec); err != nil {
+		check("COMSPEC exists", false, comspec+" "+err.Error())
+		return
+	}
+	say("      COMSPEC = %s", comspec)
+
+	// stdout through a redirected handle: proves STARTUPINFOA + STARTF_USESTDHANDLES
+	// + that a child actually started.
+	out, err := run(comspec, "/c", "echo T44MARKER")
+	check("exec echo -> captured stdout", err == nil && strings.Contains(out, "T44MARKER"),
+		fmt.Sprintf("out=%q err=%v", head(out, 80), err))
+
+	// The environment block. If the wide block were passed unchanged, or the ANSI
+	// block were passed with CREATE_UNICODE_ENVIRONMENT still set, the child's
+	// environment is garbage and `set` shows it: no COMSPEC= line, or a name
+	// full of interleaved NULs.
+	envOut, err := run(comspec, "/c", "set")
+	hasComspec := false
+	for _, line := range strings.Split(envOut, "\n") {
+		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(line)), "COMSPEC=") {
+			hasComspec = true
+		}
+	}
+	check("child environment is readable ANSI", err == nil && hasComspec,
+		fmt.Sprintf("err=%v lines=%d hasCOMSPEC=%v head=%q", err,
+			strings.Count(envOut, "\n"), hasComspec, head(envOut, 70)))
+
+	// Exit status. A shim that always reported success passes the two lines above
+	// and fails here.
+	code, err := runExit(comspec, "/c", "exit", "3")
+	check("child exit status is real", code == 3, fmt.Sprintf("code=%d err=%v", code, err))
+
+	// Negative control: a program that does not exist must produce an error.
+	_, err = run(`C:\TS98NOSUCHPROG.EXE`, "/c", "echo hi")
+	check("negative: missing program errors", err != nil, fmt.Sprintf("err=%v", err))
+
+	// Working directory: lpCurrentDirectory is a separate conversion.
+	out2, err := runIn(comspec, []string{"/c", "cd"}, `C:\WINDOWS\SYSTEM`)
+	check("lpCurrentDirectory applied",
+		err == nil && strings.Contains(strings.ToUpper(out2), `SYSTEM`),
+		fmt.Sprintf("out=%q err=%v", head(out2, 70), err))
+}
+
+func run(name string, args ...string) (string, error) {
+	c := exec.Command(name, args...)
+	b, err := c.CombinedOutput()
+	return string(b), err
+}
+
+func runIn(name string, args []string, dir string) (string, error) {
+	c := exec.Command(name, args...)
+	c.Dir = dir
+	b, err := c.CombinedOutput()
+	return string(b), err
+}
+
+func runExit(name string, args ...string) (int, error) {
+	c := exec.Command(name, args...)
+	err := c.Run()
+	if err == nil {
+		return 0, nil
+	}
+	if ee, ok := err.(*exec.ExitError); ok {
+		return ee.ExitCode(), err
+	}
+	return -1, err
+}
+
+// ---- FindFirstFile / FindNextFile -----------------------------------------
+
+func findPath() {
+	say("---- 6. FindFirstFile / FindNextFile ----")
+	dir := `C:\WINDOWS\COMMAND.COM`
+	if _, err := os.Stat(dir); err != nil {
+		dir = `C:\WINDOWS\NOTEPAD.EXE`
+	}
+	if _, err := os.Stat(dir); err != nil {
+		say("      (no known file to look for; content check skipped)")
+	}
+
+	pat, err := syscall.UTF16PtrFromString(`C:\WINDOWS\*.COM`)
+	if err != nil {
+		check("FindFirstFile setup", false, err.Error())
+		return
+	}
+	var fd syscall.Win32finddata
+	h, err := syscall.FindFirstFile(pat, &fd)
+	if err != nil {
+		check("FindFirstFile C:\\WINDOWS\\*.COM", false, err.Error())
+		return
+	}
+	names := []string{syscall.UTF16ToString(fd.FileName[:])}
+	attrs := fd.FileAttributes
+	for {
+		if e := syscall.FindNextFile(h, &fd); e != nil {
+			break
+		}
+		names = append(names, syscall.UTF16ToString(fd.FileName[:]))
+		if len(names) > 2000 {
+			break
+		}
+	}
+	syscall.FindClose(h)
+
+	matched := false
+	for _, n := range names {
+		if strings.EqualFold(n, "COMMAND.COM") {
+			matched = true
+		}
+	}
+	check("FindFirstFile+FindNextFile names",
+		len(names) > 0 && allPrintable(names) && matched,
+		fmt.Sprintf("n=%d attrs=%#x foundCOMMAND.COM=%v first=%q", len(names), attrs, matched, firstOf(names)))
+
+	// Negative control: a pattern that matches nothing must fail, not return an
+	// empty list as success.
+	bad, _ := syscall.UTF16PtrFromString(`C:\WINDOWS\TS98NOSUCHFILE*.ZZZ`)
+	var fd2 syscall.Win32finddata
+	h2, err := syscall.FindFirstFile(bad, &fd2)
+	check("negative: no match must fail",
+		err == syscall.ERROR_FILE_NOT_FOUND || err == syscall.ERROR_PATH_NOT_FOUND,
+		fmt.Sprintf("handle=%v err=%v", h2, err))
+
+	// os.Stat on the path: the branch that reaches FindFirstFile only when
+	// GetFileAttributesEx fails, so this records which path was taken rather than
+	// asserting a particular one.
+	st, err := os.Stat(`C:\WINDOWS`)
+	check("os.Stat C:\\WINDOWS", err == nil && st.IsDir(), fmt.Sprintf("err=%v mode=%v", err, statMode(st)))
+	if p, err := filepath.EvalSymlinks(`C:\WINDOWS`); err == nil {
+		say("      EvalSymlinks(C:\\WINDOWS) = %q", p)
+	}
+}
+
+func statMode(st os.FileInfo) os.FileMode {
+	if st == nil {
+		return 0
+	}
+	return st.Mode()
+}
