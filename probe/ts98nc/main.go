@@ -7,6 +7,14 @@
 // actually resolve on a real Windows 98 SE machine, and does it land on the key
 // we already know is right?
 //
+// NC4 CHANGES ONE THING: the collision audit now ENUMERATES instead of probing
+// fixed key names (netconf.enum_windows.go), so it can finally see the PCI
+// adapter -- the SLiRP PCnet at Enum\PCI\VEN_1022&DEV_2000&...\BUS_00&DEV_0A&FUNC_00
+// -- which NC2 and NC3 both reported as ENUM-NOT-FOUND. The expected NC4 result is
+// NC2's answer PLUS that adapter resolving, with Complete() true. EnumHits is
+// printed in full so a wrong walk is arguable rather than merely distrusted.
+// Everything else is byte-for-byte the same checks, on the same controls.
+//
 // IT READS AND WRITES NOTHING. Find(), Read(), OnStack(), Audit() and
 // EnumCapStandard() are all read-only -- open-with-KEY_READ, query, close -- and
 // there is deliberately no flag here that reaches Set or Apply. The point of this
@@ -48,7 +56,7 @@ import (
 )
 
 func main() {
-	out := `C:\TS98\NC3.TXT`
+	out := `C:\TS98\NC4.TXT`
 	args := os.Args[1:]
 	for i := 0; i+1 < len(args); i++ {
 		if args[i] == "-out" {
@@ -128,9 +136,18 @@ func main() {
 		for _, a := range au.Resolved {
 			if a.Ours {
 				oursSeen = true
-				F("audit OURS resolved to NetTrans\\%s via %s\\%s binding %d",
-					a.NetTransInst, "Enum\\Root\\Net", a.EnumInst, a.MstcpBinding)
+				F("audit OURS resolved to NetTrans\\%s via %s binding %d (enum key %s)",
+					a.NetTransInst, a.Bus, a.MstcpBinding, a.EnumPath)
 			}
+		}
+		// The whole enum walk, printed. au.String() gives the method and the COUNT
+		// of hits; the rows are what make a wrong walk visible -- e.g. a depth-3
+		// key found but its depth-2 parent also reported, or PCI names coming back
+		// with no Driver value at all.
+		F("audit enum walk: %d Enum hit(s), method: %s", len(au.EnumHits), au.EnumMethod)
+		for _, h := range au.EnumHits {
+			F("ENUMHIT bus=%s driver=%s bind=%d desc=%q path=%s",
+				h.Bus, h.Driver, h.Binding, h.Desc, h.Path)
 		}
 		F("CONTROL audit finds OUR adapter among the resolved: %v", oursSeen)
 		switch {
@@ -140,7 +157,8 @@ func main() {
 			F("VERDICT audit=FAIL -- the audit did not resolve our own adapter")
 		case !au.Complete():
 			F("VERDICT audit=PASS-INCOMPLETE -- no collision, but %d adapter(s) were "+
-				"invisible to it; see the enum capability below for why", len(au.Unresolved))
+				"invisible to it; NC4 expected COMPLETE, so an UNRESOLVED row here means "+
+				"the tree walk is wrong, not the platform", len(au.Unresolved))
 		default:
 			F("VERDICT audit=PASS")
 		}

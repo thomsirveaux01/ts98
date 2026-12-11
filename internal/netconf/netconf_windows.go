@@ -56,7 +56,7 @@
 //     procedure is resolved on its own and its providing module recorded, because
 //     the registry API here is split across two DLLs and picking one module for
 //     the whole set is the wrong shape.
-//   - Every walk in THIS FILE probes the fixed names 0000..001F with
+//   - The walks in THIS FILE still probe the fixed names 0000..001F with
 //     RegOpenKeyExA rather than enumerating. That is a workaround, and the
 //     measurement behind it was wrong: the note it came from said "RegEnumKeyA
 //     reports zero subkeys", and re-measuring on the guest (docs/20 10.28) shows
@@ -64,11 +64,11 @@
 //     every buffer size from 33 to 512, under both KEY_READ and
 //     KEY_ENUMERATE_SUB_KEYS -- and kernel32 exports it not at all. RegEnumKeyExA
 //     from advapi32 enumerates correctly, and RegQueryInfoKeyA and RegEnumValueA
-//     both work. So enumeration IS available here; see enumcap_windows.go, and the
-//     owed item in rules.md to convert these probes into real walks. The probes
-//     still work and are still correct -- they are just capped at 32 instances and
-//     blind to any key whose name is not a number, which is exactly why Audit()
-//     cannot yet see PCI adapters.
+//     both work. So enumeration IS available here: Audit() uses it
+//     (audit_windows.go via enum_windows.go) and therefore sees PCI adapters.
+//     Find() and mstcpFamily() still probe, which is correct but capped at 32
+//     instances -- converting them is an open item in rules.md, not a correctness
+//     problem, because the keys they look for are always the numeric form.
 //   - HKLM\Enum is used directly. The CurrentControlSet alias for it is not
 //     assumed to exist on 9x; the path used here is the one that actually
 //     exported on the guest.
@@ -347,12 +347,29 @@ func findEnumInst(classNetInst string) (string, string, error) {
 		pathEnumRootNet, want)
 }
 
-// findMstcpBinding returns the MSTCP ordinal named by this adapter's Bindings
-// key. Probed, not enumerated: RegEnumValueA is not trusted on this guest.
+// findMstcpBinding returns the MSTCP ordinal bound to a root-enumerated adapter,
+// named by its instance under Enum\Root\Net. Thin wrapper over findMstcpBindingAt.
 func findMstcpBinding(enumInst string) (int, error) {
-	h, err := regOpen(hklm, pathEnumRootNet+`\`+enumInst+`\Bindings`, keyRead)
+	return findMstcpBindingAt(pathEnumRootNet + `\` + enumInst)
+}
+
+// findMstcpBindingAt returns the MSTCP ordinal named by the Bindings subkey of ANY
+// enumerated adapter instance, given that instance's full HKLM-relative path. It
+// takes a path rather than an instance number because the instance number only
+// identifies the key on the ROOT bus: a PCI adapter's instance key is
+// Enum\PCI\<HardwareID>\<instance>, and Audit() has to resolve adapters on both.
+//
+// The value NAMES under Bindings are the answer ("MSTCP\0003"), and the suffix is
+// the ordinal into the MSTCP-family NetTrans list (docs/20 10.27, proven on two
+// buses). They are probed with RegQueryValueExA rather than enumerated with
+// RegEnumValueA: the probe is what has actually run on the guest (NC2.TXT resolved
+// three adapters through it), and RegEnumValueA, while measured working in
+// isolation (docs/20 10.28), has never resolved a binding here. Proven beats
+// plausible.
+func findMstcpBindingAt(enumPath string) (int, error) {
+	h, err := regOpen(hklm, enumPath+`\Bindings`, keyRead)
 	if err != nil {
-		return 0, fmt.Errorf("open Bindings for %s\\%s: %w", pathEnumRootNet, enumInst, err)
+		return 0, fmt.Errorf("open Bindings for %s: %w", enumPath, err)
 	}
 	defer regClose(h)
 	for n := 0; n < maxBindings; n++ {
@@ -360,8 +377,8 @@ func findMstcpBinding(enumInst string) (int, error) {
 			return n, nil
 		}
 	}
-	return 0, fmt.Errorf("%s\\%s\\Bindings names no MSTCP instance: TCP/IP is not bound to the adapter. "+
-		"Bind TCP/IP to it in the Network applet", pathEnumRootNet, enumInst)
+	return 0, fmt.Errorf("%s\\Bindings names no MSTCP instance: TCP/IP is not bound to the adapter. "+
+		"Bind TCP/IP to it in the Network applet", enumPath)
 }
 
 // mstcpFamily lists, ascending, the Class\NetTrans instances that are TCP/IP --

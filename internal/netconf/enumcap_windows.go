@@ -177,11 +177,11 @@ func EnumCapOf(path string) EnumCap {
 // second cycle.
 func EnumCapStandard() []EnumCap {
 	return []EnumCap{
-		EnumCapOf(pathClassNet),           // known to have children
-		EnumCapOf(pathClassNetTr),         // known to have children
-		EnumCapOf(pathEnumRootNet),        // known to have children
-		EnumCapOf(pathEnumPCI),            // THE question
-		EnumCapOf(pathClassNet + `\0000`), // a leaf: has values, no subkeys
+		EnumCapOf(pathClassNet),             // known to have children
+		EnumCapOf(pathClassNetTr),           // known to have children
+		EnumCapOf(pathEnumRootNet),          // known to have children
+		EnumCapOf(pathEnumPCI),              // THE question
+		EnumCapOf(pathClassNet + `\0000`),   // a leaf: has values, no subkeys
 	}
 }
 
@@ -252,10 +252,10 @@ func (t EnumTry) String() string {
 }
 
 const (
-	accessKeyRead    = keyRead // 0x20019
-	accessEnumerate  = 0x0008  // KEY_ENUMERATE_SUB_KEYS, nothing else
-	enumNoMoreItems  = 259
-	enumInvalidParam = 87
+	accessKeyRead      = keyRead // 0x20019
+	accessEnumerate    = 0x0008  // KEY_ENUMERATE_SUB_KEYS, nothing else
+	enumNoMoreItems    = 259
+	enumInvalidParam   = 87
 )
 
 // procFrom resolves one entry point from ONE named module, so a variant can say
@@ -283,14 +283,14 @@ func EnumKeyVariants(path string) []EnumTry {
 		buflen uint32
 	}
 	variants := []variant{
-		{"advapi32.dll", "RegEnumKeyA", accessKeyRead, 512},   // a: what NC2 already did
-		{"advapi32.dll", "RegEnumKeyA", accessKeyRead, 260},   // a: MAX_PATH
-		{"advapi32.dll", "RegEnumKeyA", accessKeyRead, 132},   // a: smaller still
-		{"advapi32.dll", "RegEnumKeyA", accessKeyRead, 33},    // a: 32 chars + NUL
-		{"kernel32.dll", "RegEnumKeyA", accessKeyRead, 260},   // b: the real impl
-		{"kernel32.dll", "RegEnumKeyA", accessEnumerate, 260}, // b+c
-		{"advapi32.dll", "RegEnumKeyA", accessEnumerate, 260}, // c: access mask alone
-		{"advapi32.dll", "RegEnumKeyExA", accessKeyRead, 260}, // d: the newer form
+		{"advapi32.dll", "RegEnumKeyA", accessKeyRead, 512},  // a: what NC2 already did
+		{"advapi32.dll", "RegEnumKeyA", accessKeyRead, 260},  // a: MAX_PATH
+		{"advapi32.dll", "RegEnumKeyA", accessKeyRead, 132},  // a: smaller still
+		{"advapi32.dll", "RegEnumKeyA", accessKeyRead, 33},   // a: 32 chars + NUL
+		{"kernel32.dll", "RegEnumKeyA", accessKeyRead, 260},  // b: the real impl
+		{"kernel32.dll", "RegEnumKeyA", accessEnumerate, 260},// b+c
+		{"advapi32.dll", "RegEnumKeyA", accessEnumerate, 260},// c: access mask alone
+		{"advapi32.dll", "RegEnumKeyExA", accessKeyRead, 260},// d: the newer form
 		{"kernel32.dll", "RegEnumKeyExA", accessKeyRead, 260},
 	}
 	for _, v := range variants {
