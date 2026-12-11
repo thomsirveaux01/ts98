@@ -130,9 +130,17 @@ type WndProc func(hwnd HWND, msg uint32, wParam, lParam uintptr) uintptr
 // ---- message ids and constants ---------------------------------------------
 
 const (
-	WS_OVERLAPPED = 0x00CF0000 // overlapped + caption + sysmenu + thickframe + min/max
+	// WS_OVERLAPPED is ZERO: an "overlapped" window is just a top-level window
+	// that is not WS_POPUP. The composite style people usually want -- border,
+	// caption, sysmenu, sizing frame, min and max buttons -- is
+	// WS_OVERLAPPEDWINDOW. The value 0x00CF0000 that used to sit under the name
+	// WS_OVERLAPPED was WS_OVERLAPPEDWINDOW, and 0 is the real WS_OVERLAPPED.
+	// Values from the CreateWindowExW style table on MS Learn.
+	WS_OVERLAPPED       = uint32(0x00000000)
+	WS_OVERLAPPEDWINDOW = uint32(0x00CF0000)
 
 	SW_SHOWNORMAL    = 1
+	SW_SHOW          = 5
 	SW_SHOWMINIMIZED = 2
 
 	WM_CREATE  = 0x0001
@@ -156,6 +164,13 @@ const (
 	// WS_POPUP: a top-level window with no caption, no border, no taskbar entry.
 	// Typed as uint32 because 0x80000000 does not fit in a signed int32.
 	WS_POPUP = uint32(0x80000000)
+
+	// The pieces of an ordinary window, for a window that should look like a
+	// window without asking for all of WS_OVERLAPPEDWINDOW.
+	WS_CAPTION     = uint32(0x00C00000) // WS_BORDER | WS_DLGFRAME
+	WS_SYSMENU     = uint32(0x00080000)
+	WS_MINIMIZEBOX = uint32(0x00020000)
+	WS_VISIBLE     = uint32(0x10000000)
 
 	WM_USER    = 0x0400
 	WM_REFRESH = WM_USER + 1

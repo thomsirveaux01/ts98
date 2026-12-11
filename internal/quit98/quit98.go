@@ -54,6 +54,13 @@ type Options struct {
 	Name string
 	// Note receives human-readable lines. Nil means throw them away.
 	Note func(string)
+	// Trace sees EVERY message the window procedure receives, before we look at
+	// it. It exists because "USER never sent WM_QUERYENDSESSION to this window"
+	// and "our procedure never ran" look identical from the outside, and on
+	// Windows 98 SE they are different problems with different fixes. A caller
+	// that has to survive being killed mid-shutdown should flush its log from
+	// here. Nil means no tracing.
+	Trace func(m win32.MSG)
 	// Watchdog exits unconditionally after this long. 0 disables it. Use it on
 	// anything that could block: a probe, a wait, a dial that never returns.
 	Watchdog time.Duration
@@ -73,6 +80,7 @@ type request struct {
 type Agent struct {
 	o      Options
 	note   func(string)
+	trace  func(win32.MSG)
 	fired  chan request
 	once   sync.Once
 	done   chan struct{}
@@ -92,6 +100,7 @@ func Start(o Options) *Agent {
 	} else {
 		a.note = o.Note
 	}
+	a.trace = o.Trace
 	if o.Grace <= 0 {
 		o.Grace = 3 * time.Second
 	}
@@ -220,6 +229,12 @@ func (a *Agent) windowLoop() {
 		return
 	}
 	a.note(fmt.Sprintf("quit98: listening for end-session on window %#x", uint(hwnd)))
+	// Control message: something WE posted, with a payload nobody else would
+	// use. If it shows up in the trace, this thread's pump dispatches and the
+	// procedure runs, so a later silence means the OS really did not send the
+	// end-session query here. WM_USER+0x98 so it cannot collide with WM_REFRESH.
+	posted := win32.PostMessage(hwnd, win32.WM_USER+0x98, 0x5A5A, 0)
+	a.note(fmt.Sprintf("quit98: self-test PostMessage(w=0x5A5A) -> %d", posted))
 	var m win32.MSG
 	for {
 		// GetMessage returns 0 on WM_QUIT and -1 on error; both end the loop.
@@ -237,6 +252,19 @@ func (a *Agent) windowLoop() {
 // proc is the whole point: answer the end-session query truthfully (we are
 // always safe to end) and go.
 func (a *Agent) proc(hwnd win32.HWND, msg uint32, wParam, lParam uintptr) uintptr {
+	if a.trace != nil {
+		m := win32.MSG{HWND: hwnd, Message: msg, WParam: wParam, LParam: lParam}
+		// This runs on the window thread, inside the OS's own call. A panic here
+		// is a lost message queue, so the tracer cannot be allowed to raise.
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					a.note(fmt.Sprintf("quit98: trace panicked: %v", r))
+				}
+			}()
+			a.trace(m)
+		}()
+	}
 	switch msg {
 	case win32.WM_QUERYENDSESSION:
 		a.fire("WM_QUERYENDSESSION (logoff or shutdown)", 0)
