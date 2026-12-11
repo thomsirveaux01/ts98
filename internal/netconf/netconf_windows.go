@@ -99,11 +99,13 @@ const (
 	pathClassNetTr  = `SYSTEM\CurrentControlSet\Services\Class\NetTrans`
 	pathEnumRootNet = `Enum\Root\Net` // directly under HKLM, not under CurrentControlSet
 
-	hklm         = uintptr(0x80000002)
-	keyRead      = 0x00020019 // STANDARD_RIGHTS_READ|QUERY_VALUE|ENUMERATE_SUB_KEYS|NOTIFY
-	keyWrite     = 0x00020006 // STANDARD_RIGHTS_WRITE|SET_VALUE|CREATE_SUB_KEY
-	regSZ        = 1
-	errorSuccess = 0
+	hklm            = uintptr(0x80000002)
+	keyRead         = 0x00020019 // STANDARD_RIGHTS_READ|QUERY_VALUE|ENUMERATE_SUB_KEYS|NOTIFY
+	keyWrite        = 0x00020006 // STANDARD_RIGHTS_WRITE|SET_VALUE|CREATE_SUB_KEY
+	regSZ           = 1
+	regDword        = 4
+	errorSuccess    = 0
+	errFileNotFound = 2 // RegQueryValueExA on a value name that is not there
 
 	// maxInstances bounds every probe loop. 32 is generous: a 9x box with more
 	// than 32 net instances is a different problem, and an unbounded loop that
@@ -264,6 +266,56 @@ func regSetString(h uintptr, name, value string) error {
 		return fmt.Errorf("RegSetValueExA(%s=%q): %w", name, value, syscall.Errno(r))
 	}
 	return nil
+}
+
+// regSetDword: RegSetValueExA with dwType=REG_DWORD. lpData points at the four
+// bytes themselves, so pass &v -- handing SyscallN the value as a uintptr writes
+// the wrong shape and it reads back as garbage on the next word.
+func regSetDword(h uintptr, name string, value uint32) error {
+	nb, err := syscall.BytePtrFromString(name)
+	if err != nil {
+		return err
+	}
+	defer runtime.KeepAlive(nb)
+	v := value
+	r, _, _ := syscall.SyscallN(reg.set.Addr(), h, uintptr(unsafe.Pointer(nb)), 0,
+		uintptr(regDword), uintptr(unsafe.Pointer(&v)), 4)
+	runtime.KeepAlive(v)
+	if r != errorSuccess {
+		return fmt.Errorf("RegSetValueExA(%s=%d): %w", name, value, syscall.Errno(r))
+	}
+	return nil
+}
+
+// regDwordVal: RegQueryValueExA for a REG_DWORD, two-call shape like regString.
+// A value name that is not there is a REAL answer, not a failure -- 98 treats an
+// absent EnableDHCP as 0 -- so it comes back as exists=false with a nil error.
+func regDwordVal(h uintptr, name string) (val uint32, exists bool, err error) {
+	nb, err := syscall.BytePtrFromString(name)
+	if err != nil {
+		return 0, false, err
+	}
+	defer runtime.KeepAlive(nb)
+	var typ, size uint32
+	r, _, _ := syscall.SyscallN(reg.query.Addr(), h, uintptr(unsafe.Pointer(nb)),
+		0, uintptr(unsafe.Pointer(&typ)), 0, uintptr(unsafe.Pointer(&size)))
+	if r == errFileNotFound {
+		return 0, false, nil
+	}
+	if r != errorSuccess {
+		return 0, false, fmt.Errorf("RegQueryValueExA(%s) size: %w", name, syscall.Errno(r))
+	}
+	if typ != regDword || size != 4 {
+		return 0, true, fmt.Errorf("RegQueryValueExA(%s): expected REG_DWORD, got type %d size %d", name, typ, size)
+	}
+	var v uint32
+	r, _, _ = syscall.SyscallN(reg.query.Addr(), h, uintptr(unsafe.Pointer(nb)),
+		0, uintptr(unsafe.Pointer(&typ)), uintptr(unsafe.Pointer(&v)),
+		uintptr(unsafe.Pointer(&size)))
+	if r != errorSuccess {
+		return 0, true, fmt.Errorf("RegQueryValueExA(%s) data: %w", name, syscall.Errno(r))
+	}
+	return v, true, nil
 }
 
 // ---- what we found ----------------------------------------------------------
@@ -471,9 +523,27 @@ func (t *Target) Read() (ip, mask string, err error) {
 	return ip, mask, nil
 }
 
-// Set writes IPAddress and IPMask, both REG_SZ. It does NOT rebind or reboot:
-// 9x reads these at bind time, so the caller decides whether to reboot (setup
-// does, deliberately). Read back with Read to confirm the write landed.
+// Set writes the static address AND TURNS DHCP OFF. The second half is not a
+// nicety: without it the first half does nothing at all.
+//
+// WHY EnableDHCP BELONGS HERE. On a fresh install 98 creates the adapter's
+// TCP/IP key with EnableDHCP=1, and while that flag is set MSTCP ignores
+// IPAddress/IPMask entirely -- it broadcasts a DHCPREQUEST, gets no answer on a
+// tunnel interface with no server behind it, and self-assigns an APIPA address
+// out of 169.254/16 with a /16 mask. Measured on the second guest 2026-12-11:
+// setup wrote 100.101.188.88/255.192.0.0, the read-back matched, the reboot
+// happened, and ipconfig STILL reported "DHCP Enabled: Yes" with
+// 169.254.253.186/255.255.0.0 and a fresh lease timestamp. The first guest never
+// showed this because its key had been made static by hand during the TSA.REG
+// week, so the flag was already 0 there -- a machine-specific accident that let a
+// broken setup look correct for weeks.
+//
+// The Dhcp* values are deliberately left alone. With EnableDHCP=0 the stack does
+// not consult them, and deleting values we do not have to delete is just extra
+// ways to be wrong.
+//
+// Set does NOT rebind or reboot: 9x reads these at bind time, so the caller
+// decides whether to reboot (setup does, deliberately).
 func (t *Target) Set(ip, mask string) error {
 	if strings.TrimSpace(ip) == "" || strings.TrimSpace(mask) == "" {
 		return fmt.Errorf("refusing to write an empty address (%q/%q)", ip, mask)
@@ -492,6 +562,9 @@ func (t *Target) Set(ip, mask string) error {
 	if err := regSetString(h, "IPMask", mask); err != nil {
 		return err
 	}
+	if err := regSetDword(h, "EnableDHCP", 0); err != nil {
+		return err
+	}
 	// Read it back through a fresh handle. A write that reports success and is
 	// not there is the failure mode this project has been bitten by before, and
 	// it is cheap to rule out here rather than one reboot later.
@@ -502,7 +575,37 @@ func (t *Target) Set(ip, mask string) error {
 	if back != ip {
 		return fmt.Errorf("wrote IPAddress=%s but it reads back %q on %s", ip, back, t.KeyPath)
 	}
+	// The DHCP flag gets its own read-back for the same reason, and because it is
+	// the one that silently un-does the other two: if it is still set, the
+	// address above is decoration and the box will boot into APIPA.
+	en, _, derr := t.DHCPEnabled()
+	if derr != nil {
+		return fmt.Errorf("wrote %s but cannot confirm DHCP is off on %s: %w", ip, t.KeyPath, derr)
+	}
+	if en {
+		return fmt.Errorf("wrote EnableDHCP=0 but DHCP still reads enabled on %s: while DHCP is on, 98 "+
+			"ignores IPAddress/IPMask and the adapter takes an APIPA address instead of %s", t.KeyPath, ip)
+	}
 	return nil
+}
+
+// DHCPEnabled reports the EnableDHCP flag on the target key. exists=false means
+// the value is absent, which 98 reads as off, so callers that only care about
+// "will the static address be honoured" can test `enabled` and ignore `exists`.
+func (t *Target) DHCPEnabled() (enabled, exists bool, err error) {
+	if err := openReg(); err != nil {
+		return false, false, err
+	}
+	h, err := regOpen(hklm, pathClassNetTr+`\`+t.NetTransInst, keyRead)
+	if err != nil {
+		return false, false, err
+	}
+	defer regClose(h)
+	v, exists, err := regDwordVal(h, "EnableDHCP")
+	if err != nil || !exists {
+		return false, exists, err
+	}
+	return v != 0, true, nil
 }
 
 // Apply resolves the target, guards, and writes.
@@ -583,7 +686,15 @@ func Apply(ip, mask string, force bool, logf func(string, ...interface{})) (*Tar
 	if err := t.Set(ip, mask); err != nil {
 		return t, err
 	}
-	log("netconf: wrote IPAddress=%s IPMask=%s to %s", ip, mask, t.KeyPath)
+	if en, exists, derr := t.DHCPEnabled(); derr != nil {
+		log("netconf: WARNING could not re-read EnableDHCP on %s: %v", t.KeyPath, derr)
+	} else if en {
+		log("netconf: WARNING DHCP is STILL ENABLED on %s -- 98 will ignore the address and self-assign an APIPA one", t.KeyPath)
+	} else if exists {
+		log("netconf: wrote IPAddress=%s IPMask=%s to %s, EnableDHCP=0", ip, mask, t.KeyPath)
+	} else {
+		log("netconf: wrote IPAddress=%s IPMask=%s to %s, EnableDHCP absent (98 reads absent as off)", ip, mask, t.KeyPath)
+	}
 	return t, nil
 }
 
