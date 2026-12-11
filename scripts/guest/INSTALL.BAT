@@ -1,4 +1,3 @@
-@ECHO OFF
 rem ===================================================================
 rem  INSTALL.BAT - put the ts98 client and driver on this machine.
 rem
@@ -8,6 +7,9 @@ rem  This stages files. It does NOT install the network adapter: that step
 rem  is the Add New Hardware wizard, and it is the one part of installing
 rem  ts98 that is still done by hand. INSTALL.BAT prints the remaining
 rem  steps when it finishes.
+rem
+rem  No @ECHO OFF, deliberately: this runs in an MS-DOS window you are
+rem  watching, and an echoing script shows which line it is sitting on.
 rem
 rem  8.3 names and CRLF only. COMMAND.COM cannot run or argument-match a
 rem  long base name (docs/04).
@@ -20,12 +22,14 @@ copy /y D:\ROOTS.PEM    C:\TS98\ROOTS.PEM
 copy /y D:\TS98MIN.SYS  C:\TS98\TS98MIN.SYS
 copy /y D:\TS98MIN.INF  C:\TS98\TS98MIN.INF
 copy /y D:\START98.BAT  C:\TS98\START98.BAT
+copy /y D:\LICENSE.TXT  C:\TS98\LICENSE.TXT
+copy /y D:\THIRDPTY.TXT C:\TS98\THIRDPTY.TXT
 
 rem Verify by existence, not by ERRORLEVEL: COPY reports failure in ways
 rem COMMAND.COM does not surface reliably, and a half-staged C:\TS98 is
 rem the worst outcome, because every later failure then looks like a
 rem driver or network fault.
-for %%F in (TS98.EXE ROOTS.PEM TS98MIN.SYS TS98MIN.INF START98.BAT) do call :check %%F
+for %%F in (TS98.EXE ROOTS.PEM TS98MIN.SYS TS98MIN.INF START98.BAT LICENSE.TXT THIRDPTY.TXT) do call :check %%F
 if "%BAD%" == "" goto :ok
 
 echo.
