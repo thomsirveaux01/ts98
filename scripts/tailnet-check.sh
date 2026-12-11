@@ -14,16 +14,22 @@
 #   scripts/tailnet-check.sh            check once
 #   scripts/tailnet-check.sh --watch N  check every N seconds, log transitions
 #   scripts/tailnet-check.sh --ping     also ping the node's tailnet IP
+#   scripts/tailnet-check.sh --all      every ts98 node at once (see below)
 #
 # Exit 0 = node online. Exit 1 = offline or not listed. Exit 2 = cannot tell
 # (no tailscale CLI) — deliberately NOT reported as a pass.
 set -uo pipefail
 
-# The CURRENT node is `ts98-1` (registered from the pristine VM, 2026-12-10,
-# tailnet IPv4 100.97.57.59). `ts98-1-1` is the OLD pre-pristine node: still
-# listed, permanently offline. That stale name was the default here until
-# 2026-12-10, so this gate was reporting the liveness of a machine that no
-# longer exists — a light wired to the wrong device. Override with TS98_NODE.
+# There are three nodes now — `ts98-1` (100.97.57.59), `ts98-2` (100.101.188.88)
+# and `ts98-dev` (100.92.219.8) — and only the one whose VM is booted can be
+# online, so the single-node default answers a narrower question than it used
+# to: running this with no arguments on 2026-12-11 printed `OFFLINE ts98-1`
+# (VM down, expected) while `ts98-dev` was online and answering. Use `--all` for
+# "is the project working right now?", or TS98_NODE for one machine.
+# `ts98-1-1` is the OLD pre-pristine node: still listed, permanently offline.
+# That stale name was the default here until 2026-12-10, when this gate was
+# reporting the liveness of a machine that no longer exists — a light wired to
+# the wrong device. Override the single-node name with TS98_NODE.
 NODE="${TS98_NODE:-ts98-1}"
 TS="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 [ -x "$TS" ] || TS="$(command -v tailscale || true)"
@@ -66,6 +72,23 @@ if [ "${1:-}" = "--watch" ]; then
     fi
     sleep "$N"
   done
+fi
+
+# --all: every ts98* peer, one line each. Added 2026-12-11 because the
+# single-node default had quietly become a report about one powered-off VM.
+# Exit 0 if ANY ts98 node is online, 1 if none is, 2 if we cannot tell.
+if [ "${1:-}" = "--all" ]; then
+  [ -x "$TS" ] || { echo "NO-TAILSCALE-CLI"; exit 2; }
+  st="$("$TS" status 2>/dev/null)"
+  [ -n "$st" ] || { echo "NO-TAILSCALE-STATUS"; exit 2; }
+  printf '%s\n' "$st" | awk 'tolower($2) ~ /^ts98/ {
+      printf "%-8s %-12s %s\n", (tolower($0) ~ /offline/ ? "OFFLINE" : "ONLINE"), $2, $1 }'
+  n="$(printf '%s\n' "$st" | awk 'tolower($2) ~ /^ts98/ && tolower($0) !~ /offline/' | wc -l | tr -d ' ')"
+  t="$(printf '%s\n' "$st" | awk 'tolower($2) ~ /^ts98/' | wc -l | tr -d ' ')"
+  echo "verdict: $n of $t ts98 nodes online"
+  record "ALL-$n-of-$t"
+  [ "$n" -gt 0 ] && exit 0
+  exit 1
 fi
 
 out="$(check_once)"; rc=$?
