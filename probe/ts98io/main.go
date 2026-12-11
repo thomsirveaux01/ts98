@@ -534,8 +534,14 @@ func main() {
 		if err != nil {
 			return err
 		}
-		if string(b) != "AAAABBBB" {
-			return fmt.Errorf("append gave %q (%d bytes), want AAAABBBB", string(b), len(b))
+		// Expected is "AAAABB", NOT "AAAABBBB". This expectation was wrong from
+		// the day it was written - the seed is 4 bytes and the append is 2 - and
+		// it stayed invisible because case 17 always died at the O_APPEND open
+		// before reaching the comparison. fork#28 made the open succeed, which is
+		// what finally exposed it. A case that has never run far enough to be
+		// wrong is an untested assertion, not a passing one.
+		if string(b) != "AAAABB" {
+			return fmt.Errorf("append gave %q (%d bytes), want AAAABB", string(b), len(b))
 		}
 		return nil
 	})
@@ -741,6 +747,112 @@ func main() {
 		}
 		if s != "fresh\r\n" {
 			return fmt.Errorf("got %q, want fresh", s)
+		}
+		return nil
+	})
+
+	// 26–27 exist to test go-fork#28, which makes O_APPEND work by seeking
+	// instead of asking for FILE_APPEND_DATA. Cases 03/04/11–17 already cover
+	// the open-once-write-once shape; these two cover what that patch does NOT
+	// get for free, so a future "it works now" claim has something to lean on:
+	//   26 many writes down ONE long-lived O_APPEND handle. Seek-at-open only
+	//      puts the FIRST write at the end; everything after it lands there
+	//      because the position advances. If this fails, the patch is wrong and
+	//      every appending log writer is broken, not just the reopening ones.
+	//   27 O_APPEND together with O_TRUNC. The patch deliberately skips the seek
+	//      on this branch (truncation leaves the end at zero), so a regression
+	//      here means the two flags were tangled.
+	r.run("go-append-longhandle", j("IO26.TXT"), func() error {
+		if err := os.Remove(j("IO26.TXT")); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("pre-clean: %w", err)
+		}
+		f, err := os.OpenFile(j("IO26.TXT"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			return err
+		}
+		for _, s := range []string{"AAAA", "BBBB", "CCCC"} {
+			if _, err := f.WriteString(s); err != nil {
+				f.Close()
+				return fmt.Errorf("write %q: %w", s, err)
+			}
+		}
+		if err := f.Close(); err != nil {
+			return fmt.Errorf("close: %w", err)
+		}
+		s, err := readBack(j("IO26.TXT"))
+		if err != nil {
+			return err
+		}
+		if s != "AAAABBBBCCCC" {
+			return fmt.Errorf("got %q (%d B), want AAAABBBBCCCC", s, len(s))
+		}
+		return nil
+	})
+	r.run("go-append-plus-trunc", j("IO27.TXT"), func() error {
+		if err := os.WriteFile(j("IO27.TXT"), []byte("SEEDSEED"), 0o644); err != nil {
+			return fmt.Errorf("seed: %w", err)
+		}
+		if err := writeThenClose(j("IO27.TXT"),
+			os.O_CREATE|os.O_WRONLY|os.O_APPEND|os.O_TRUNC, 0o644, "X"); err != nil {
+			return err
+		}
+		s, err := readBack(j("IO27.TXT"))
+		if err != nil {
+			return err
+		}
+		if s != "X" {
+			return fmt.Errorf("got %q (%d B), want exactly X", s, len(s))
+		}
+		return nil
+	})
+
+	// 28–29 exist because fork#28 made case 27 (O_APPEND|O_TRUNC) return
+	// "XEEDSEED" instead of "X": the file was NOT truncated. That is either a
+	// regression from the patch or a pre-existing defect, and the two are told
+	// apart by dropping O_APPEND from the same call. Go does not use
+	// CREATE_ALWAYS; it opens OPEN_ALWAYS and then ftruncates ONLY if CreateFile
+	// reported ERROR_ALREADY_EXISTS (syscall_windows.go:468). If that detection
+	// never fires on 98, no O_TRUNC call truncates an existing file here - which
+	// would matter well beyond this probe, because tsnet's state file is opened
+	// O_RDWR|O_CREATE|O_TRUNC and would be merged over rather than replaced.
+	//
+	//   28 O_WRONLY|O_CREATE|O_TRUNC, no O_APPEND, existing file -> "X"?
+	//   29 O_RDWR  |O_CREATE|O_TRUNC, no O_APPEND, existing file -> "Y"?
+	//      (29 is tsnet's exact shape for tailscaled.state.)
+	//
+	// If 28 and 29 also fail, O_TRUNC-on-an-existing-file is broken here on its
+	// own and fork#28 is exonerated for case 27.
+	r.run("go-trunc-existing", j("IO28.TXT"), func() error {
+		if err := os.WriteFile(j("IO28.TXT"), []byte("SEEDSEED"), 0o644); err != nil {
+			return fmt.Errorf("seed: %w", err)
+		}
+		if err := writeThenClose(j("IO28.TXT"),
+			os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644, "X"); err != nil {
+			return err
+		}
+		s, err := readBack(j("IO28.TXT"))
+		if err != nil {
+			return err
+		}
+		if s != "X" {
+			return fmt.Errorf("got %q (%d B), want exactly X", s, len(s))
+		}
+		return nil
+	})
+	r.run("go-trunc-rdwr-existing", j("IO29.TXT"), func() error {
+		if err := os.WriteFile(j("IO29.TXT"), []byte("SEEDSEED"), 0o644); err != nil {
+			return fmt.Errorf("seed: %w", err)
+		}
+		if err := writeThenClose(j("IO29.TXT"),
+			os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644, "Y"); err != nil {
+			return err
+		}
+		s, err := readBack(j("IO29.TXT"))
+		if err != nil {
+			return err
+		}
+		if s != "Y" {
+			return fmt.Errorf("got %q (%d B), want exactly Y", s, len(s))
 		}
 		return nil
 	})
