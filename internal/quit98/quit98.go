@@ -193,7 +193,12 @@ func (a *Agent) reaper() {
 
 func (a *Agent) watchdog(d time.Duration) {
 	time.Sleep(d)
-	a.fire(fmt.Sprintf("watchdog expired after %v (something is stuck; exiting rather than blocking a restart)", d), 1)
+	// Exit code 0, not 1. A non-zero code is how a program tells Windows 9x "do
+	// not close my window", and the result is the "This MS-DOS program has
+	// terminated" box that needs a human to click Close (KB Q145701) -- the very
+	// thing a watchdog exists to avoid. The reason is in the note; the exit code
+	// is not the place for it.
+	a.fire(fmt.Sprintf("watchdog expired after %v (something is stuck; exiting rather than blocking a restart)", d), 0)
 }
 
 // consoleSignals catches the two events 9x does deliver (KB 130717) plus

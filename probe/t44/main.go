@@ -122,9 +122,20 @@ func main() {
 	section("FindFirstFile", findPath)
 
 	say("---- verdict: %d checks, %d failed ----", runs, fails)
-	if fails != 0 {
-		os.Exit(1)
-	}
+	// Always exit 0, even on failures, and this is not sloppiness.
+	//
+	// Windows 95/98 decide whether to close an MS-DOS window by whether the
+	// program "exited cleanly", i.e. by its exit code: a non-zero code leaves the
+	// window sitting there with "This MS-DOS program has terminated. Click the
+	// Close button in the corner of the window" -- KB Q145701 and the Windows 98
+	// Resource Kit's "Close on exit". Every guest run of this probe therefore
+	// ended with a human having to click Close, which is exactly the class of
+	// stuck window this project has been asked to stop producing.
+	//
+	// The exit code was never carrying information anyone could use anyway: Go's
+	// stdout does not reach a command.com redirect, and the verdict line above is
+	// read off the disk with vhdread.py. The log is the contract.
+	os.Exit(0)
 }
 
 // section runs one group of checks with a net under it.
@@ -686,8 +697,10 @@ func bounded(name string, d time.Duration, fn func()) (hung bool) {
 	case <-done:
 		return false
 	case <-time.After(d):
-		runs++
-		fails++
+		// Do NOT count the run here: every caller turns a hang into a check(...,
+		// false, ...), which counts it once. Counting it in both places is how the
+		// 2026-12-11 run reported "45 checks, 6 failed" for 42 checks and 3 real
+		// failures.
 		execHung = true
 		say("HANG  %-34s no result after %v", name, d)
 		dumpStacks()

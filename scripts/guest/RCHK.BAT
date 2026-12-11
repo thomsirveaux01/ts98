@@ -58,3 +58,8 @@ echo.
 echo done. Reports: C:\TS98\RCHK1.TXT (leg A) C:\TS98\RCHK2.TXT (leg B)
 echo grep for "verdict:" in both. A working trust path needs PASS twice:
 echo leg A proves the bundle is trusted, leg B proves the file is what decides.
+rem exit: without this the window stays open. Windows 95/98 keep an
+rem MS-DOS window after the program ends (KB Q145701; Win98 Resource Kit
+rem "Close on exit"), and a non-zero exit code guarantees it. Exit 0 and
+rem say so explicitly, so a finished run never leaves a box to click.
+exit
