@@ -14,8 +14,8 @@
 // ones and they are documented for Windows 95, so this file binds them by name
 // and models PROCESSENTRY32 in its ANSI form (CHAR szExeFile[260]).
 //
-// Usage:  t98kill [namepart]   (default T44; matches the executable name,
-// case-insensitive, substring)  ->  C:\T98KILL.TXT
+// Usage:  t98kill [namepart]   (default T44; matches the BASE FILE NAME only,
+// case-insensitive, substring -- not the path, see the loop)  ->  C:\T98KILL.TXT
 package main
 
 import (
@@ -109,13 +109,23 @@ func main() {
 
 	killed, tried := 0, 0
 	for n := 0; n < maxEntries; n++ {
-		name := strings.ToUpper(cstr(me.ExeFile[:]))
+		full := strings.ToUpper(cstr(me.ExeFile[:]))
 		if n == 0 {
-			fmt.Fprintf(&b, "first entry: pid=%d name=%q\n", me.ProcessID, name)
+			fmt.Fprintf(&b, "first entry: pid=%d name=%q\n", me.ProcessID, full)
 		}
-		if name != "" && strings.Contains(name, pattern) && uint32(self) != me.ProcessID {
+		// MATCH THE FILE NAME, NEVER THE WHOLE STRING. On 9x szExeFile holds a
+		// FULL PATH (measured on ts98-dev 2026-12-11: the first entry is
+		// "C:\WINDOWS\SYSTEM\KERNEL32.DLL"), so a substring match against it
+		// kills anything that merely lives in a matching folder -- `t98kill t44`
+		// terminated C:\T44\QQUIT2.EXE, a process nobody had asked to kill,
+		// because its DIRECTORY contains "t44". Compare the base name only.
+		base := full
+		if i := strings.LastIndexAny(base, `\/`); i >= 0 {
+			base = base[i+1:]
+		}
+		if base != "" && strings.Contains(base, pattern) && uint32(self) != me.ProcessID {
 			tried++
-			fmt.Fprintf(&b, "match pid=%d name=%s\n", me.ProcessID, name)
+			fmt.Fprintf(&b, "match pid=%d name=%s\n", me.ProcessID, base)
 			if terminate(me.ProcessID, b2w(&b)) {
 				killed++
 			}

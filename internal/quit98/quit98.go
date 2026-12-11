@@ -193,11 +193,12 @@ func (a *Agent) reaper() {
 
 func (a *Agent) watchdog(d time.Duration) {
 	time.Sleep(d)
-	// Exit code 0, not 1. A non-zero code is how a program tells Windows 9x "do
-	// not close my window", and the result is the "This MS-DOS program has
-	// terminated" box that needs a human to click Close (KB Q145701) -- the very
-	// thing a watchdog exists to avoid. The reason is in the note; the exit code
-	// is not the place for it.
+	// Exit code 0. NOT because a non-zero code would keep the window open -- it
+	// would not: measured on ts98-dev 2026-12-11, a 9x DOS box closes according
+	// to the PIF "Close on exit" flag, not the exit code, and even a clean
+	// `command.com /c` run left "This MS-DOS program has terminated. Click the
+	// Close button..." behind. 0 is the honest code for "I stopped on purpose";
+	// the full measurement is in probe/t44/main.go at the os.Exit there.
 	a.fire(fmt.Sprintf("watchdog expired after %v (something is stuck; exiting rather than blocking a restart)", d), 0)
 }
 

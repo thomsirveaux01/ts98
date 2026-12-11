@@ -122,19 +122,32 @@ func main() {
 	section("FindFirstFile", findPath)
 
 	say("---- verdict: %d checks, %d failed ----", runs, fails)
-	// Always exit 0, even on failures, and this is not sloppiness.
+	// Always exit 0, even on failures -- but NOT for the reason first written
+	// here, which was wrong and is now corrected.
 	//
-	// Windows 95/98 decide whether to close an MS-DOS window by whether the
-	// program "exited cleanly", i.e. by its exit code: a non-zero code leaves the
-	// window sitting there with "This MS-DOS program has terminated. Click the
-	// Close button in the corner of the window" -- KB Q145701 and the Windows 98
-	// Resource Kit's "Close on exit". Every guest run of this probe therefore
-	// ended with a human having to click Close, which is exactly the class of
-	// stuck window this project has been asked to stop producing.
+	// THE WRONG VERSION: "9x decides whether to close the MS-DOS window by the
+	// exit code, so a non-zero code is what left the box open". Measured on
+	// ts98-dev 2026-12-11, that is false in both halves:
 	//
-	// The exit code was never carrying information anyone could use anyway: Go's
-	// stdout does not reach a command.com redirect, and the verdict line above is
-	// read off the disk with vhdread.py. The log is the contract.
+	//   - a batch ending with `exit`, launched from Run, still left its window
+	//     sitting there at a prompt titled "Finished - kill"; and
+	//   - `command.com /c d:\kill.bat` DID end the shell, and the window then
+	//     printed "This MS-DOS program has terminated. Click the Close button in
+	//     the corner of the window after you have viewed the output and any
+	//     possible error messages." and waited for a human -- with exit code 0.
+	//
+	// So the exit code does not decide anything. KB Q145701 (verified at the
+	// kbarchive mirror) only says the MS-DOS window "remains open by default" on
+	// 95/98/Me and offers COMMAND.COM /C as the remedy; the PIF format's
+	// close-on-exit field is a BOOLEAN flag (base section offset 0x63, bit 0x10),
+	// not a condition on the exit code. The lever is the PIF "Close on exit"
+	// setting, which is what the Windows 98 Resource Kit tells you to set on a
+	// batch's PIF for exactly this reason.
+	//
+	// Exiting 0 anyway costs nothing, keeps a parent batch's IF ERRORLEVEL from
+	// firing on a probe that merely reported failures, and loses no information:
+	// Go stdout does not reach a command.com redirect, so the log written above
+	// and read back with vhdread.py is the contract, not the exit code.
 	os.Exit(0)
 }
 
