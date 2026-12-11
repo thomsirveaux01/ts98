@@ -69,7 +69,7 @@ func mimeLookup(ext string) (out string) {
 }
 
 const (
-	logPath          = `C:\T44LOG.TXT`
+	logPath          = `C:\T44V5.TXT`
 	testKey          = `Software\TS98P31`
 	errorNoMoreItems = 259
 )
@@ -898,6 +898,105 @@ func execPath() {
 		say("      child: CHILD.TXT unreadable: %v", ierr)
 	}
 
+	// ---- 6j / 6k: the discriminator for 6f --------------------------------
+	//
+	// 6f answers "does CombinedOutput come back". It does not say WHICH half is
+	// broken, and the two halves have different fixes:
+	//
+	//   os.Pipe EOF on 9x is broken   -> caller-side rule: capture to a FILE
+	//   exec's own pipe teardown      -> a fork fix in os/exec / internal/poll
+	//
+	// CombinedOutput couples both: it makes the pipes, spawns a copy goroutine per
+	// pipe, and closes them inside Wait via closeDescriptors. So build the same
+	// pipe BY HAND and take exec's teardown out of it. cmd.Stdout = pw with pw an
+	// *os.File is the documented "caller owns the handle" path: exec passes the
+	// handle to the child and does NOT close it, so the parent's own Close below
+	// is the only thing that can drop the write end.
+	//
+	// These two are deliberately NOT gated on execHung, unlike 6g/6h: they are the
+	// evidence that explains the hang, and they exercise a different code path, so
+	// a hung 6f must not suppress them. Each carries its own bounded().
+	//
+	// 6j reads AFTER Wait. Safe only because the child writes a few bytes: a child
+	// that filled the pipe buffer would block on Write, Wait would never return,
+	// and this would measure the wrong thing.
+	if self != "" {
+		var jErr, jrErr error
+		var jN int
+		hung = bounded("manual pipe, read after Wait", 150*time.Second, func() {
+			pr, pw, e := os.Pipe()
+			if e != nil {
+				jErr = e
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), execTimeout)
+			defer cancel()
+			c := exec.CommandContext(ctx, self, "/say=T44MANUAL")
+			c.WaitDelay = execWait
+			c.Stdout = pw // *os.File: exec hands the handle over and leaves it open
+			if err := c.Start(); err != nil {
+				jErr = err
+				pw.Close()
+				pr.Close()
+				return
+			}
+			pw.Close() // our copy of the write end goes: EOF now depends on the child alone
+			jErr = c.Wait()
+			b, e := io.ReadAll(pr)
+			jN, jrErr = len(b), e
+			pr.Close()
+		})
+		if hung {
+			check("manual pipe, read after Wait", false,
+				"hung -- os.Pipe EOF itself is the broken half, not exec's teardown")
+		} else {
+			check("manual pipe, read after Wait", jErr == nil && jrErr == nil && jN == len("T44MANUAL\n"),
+				fmt.Sprintf("wait=%v read=%v n=%d", jErr, jrErr, jN))
+		}
+
+		// 6k reads WHILE waiting -- the shape every real caller uses, and the shape
+		// CombinedOutput uses internally. If 6j passes and this hangs, the problem is
+		// the concurrent reader racing the child's exit; if both pass, exec's
+		// teardown is the only remaining suspect.
+		var kErr, krErr error
+		var kN int
+		hung = bounded("manual pipe, read during Wait", 150*time.Second, func() {
+			pr, pw, e := os.Pipe()
+			if e != nil {
+				kErr = e
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), execTimeout)
+			defer cancel()
+			c := exec.CommandContext(ctx, self, "/say=T44MANUAL")
+			c.WaitDelay = execWait
+			c.Stdout = pw
+			if err := c.Start(); err != nil {
+				kErr = err
+				pw.Close()
+				pr.Close()
+				return
+			}
+			pw.Close()
+			got := make(chan int, 1)
+			go func() {
+				b, e := io.ReadAll(pr)
+				krErr = e
+				got <- len(b)
+			}()
+			kErr = c.Wait()
+			kN = <-got // if EOF never comes this blocks, and bounded() names it
+			pr.Close()
+		})
+		if hung {
+			check("manual pipe, read during Wait", false,
+				"hung -- the concurrent reader never saw EOF (this is CombinedOutput's own shape)")
+		} else {
+			check("manual pipe, read during Wait", kErr == nil && krErr == nil && kN == len("T44MANUAL\n"),
+				fmt.Sprintf("wait=%v read=%v n=%d", kErr, krErr, kN))
+		}
+	}
+
 	// 6g. Captured stdout from our own child: os.Pipe + the copy goroutine + Wait,
 	// read back by the parent. 6f said whether the machinery returns; this says
 	// whether the BYTES arrive.
@@ -953,16 +1052,33 @@ func execPath() {
 	// block were passed with CREATE_UNICODE_ENVIRONMENT still set, the child's
 	// environment is garbage and `set` shows it -- no COMSPEC= line, or a name
 	// full of interleaved NULs. `set` is one word, so quoting is not in the way.
-	envOut, envErr := runBounded(comspec, "/c", "set")
-	hasComspec := false
-	for _, line := range strings.Split(envOut, "\n") {
-		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(line)), "COMSPEC=") {
-			hasComspec = true
+	//
+	// This call is bounded as of v5. In v4 it was the one exec check outside
+	// bounded(), and after 6f hung, this is where the run stopped: no HANG line,
+	// no stacks, no verdict -- the exact failure mode the bounded() helper exists
+	// to prevent, reintroduced by writing one more check and forgetting the clock.
+	if execHung {
+		say("SKIP  %-34s exec group already hung", "child environment is readable ANSI")
+	} else {
+		var envOut string
+		var envErr error
+		hung = bounded("child environment is readable ANSI", 150*time.Second, func() {
+			envOut, envErr = runBounded(comspec, "/c", "set")
+		})
+		hasComspec := false
+		for _, line := range strings.Split(envOut, "\n") {
+			if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(line)), "COMSPEC=") {
+				hasComspec = true
+			}
+		}
+		if hung {
+			check("child environment is readable ANSI", false, "hung past bounded()")
+		} else {
+			check("child environment is readable ANSI", envErr == nil && hasComspec,
+				fmt.Sprintf("%s lines=%d hasCOMSPEC=%v head=%q", whyExecErr(envErr),
+					strings.Count(envOut, "\n"), hasComspec, head(envOut, 70)))
 		}
 	}
-	check("child environment is readable ANSI", envErr == nil && hasComspec,
-		fmt.Sprintf("%s lines=%d hasCOMSPEC=%v head=%q", whyExecErr(envErr),
-			strings.Count(envOut, "\n"), hasComspec, head(envOut, 70)))
 }
 
 // Two clocks, and the pair is the instrument. execTimeout bounds the child's

@@ -311,12 +311,26 @@ var (
 	pGetModuleHandleA = proc(kernel32, "GetModuleHandleA")
 )
 
+// The call helpers deliberately use syscall.SyscallN, whose argument count is
+// len(args), instead of the deprecated syscall.Syscall/Syscall6, whose count is
+// a number we type by hand. They behave identically -- both reach
+// syscall.syscalln -- but a hand-typed count can silently disagree with the
+// function being called, and here it did: GetMessageA takes four parameters and
+// was being called with two, so wMsgFilterMin and wMsgFilterMax were whatever
+// happened to be on the stack. PostMessage returned TRUE, creation and paint
+// messages still arrived (they are SENT straight to the window procedure), and
+// only posted messages -- including our own self-test -- silently never came
+// back. That single wrong "2" is the best explanation this project has found for
+// the long-standing "the message loop never wakes" symptom.
+//
+// With SyscallN the count cannot disagree with the call, so the bug class is
+// gone rather than this instance of it.
 func call1(l *lazyProc, a uintptr) uintptr {
 	p := l.resolve()
 	if p == nil {
 		return 0
 	}
-	r, _, _ := syscall.Syscall(p.Addr(), 1, a, 0, 0)
+	r, _, _ := syscall.SyscallN(p.Addr(), a)
 	return r
 }
 
@@ -325,7 +339,7 @@ func call2(l *lazyProc, a, b uintptr) uintptr {
 	if p == nil {
 		return 0
 	}
-	r, _, _ := syscall.Syscall(p.Addr(), 2, a, b, 0)
+	r, _, _ := syscall.SyscallN(p.Addr(), a, b)
 	return r
 }
 
@@ -334,7 +348,7 @@ func call3(l *lazyProc, a, b, c uintptr) uintptr {
 	if p == nil {
 		return 0
 	}
-	r, _, _ := syscall.Syscall(p.Addr(), 3, a, b, c)
+	r, _, _ := syscall.SyscallN(p.Addr(), a, b, c)
 	return r
 }
 
@@ -343,7 +357,7 @@ func call4(l *lazyProc, a, b, c, d uintptr) uintptr {
 	if p == nil {
 		return 0
 	}
-	r, _, _ := syscall.Syscall6(p.Addr(), 4, a, b, c, d, 0, 0)
+	r, _, _ := syscall.SyscallN(p.Addr(), a, b, c, d)
 	return r
 }
 
@@ -352,7 +366,7 @@ func call5(l *lazyProc, a, b, c, d, e uintptr) uintptr {
 	if p == nil {
 		return 0
 	}
-	r, _, _ := syscall.Syscall6(p.Addr(), 5, a, b, c, d, e, 0)
+	r, _, _ := syscall.SyscallN(p.Addr(), a, b, c, d, e)
 	return r
 }
 
@@ -609,7 +623,8 @@ func CreateWindow(class, title string, style uint32, x, y, w, h uint32) HWND {
 	if pex == nil {
 		return 0
 	}
-	r, _, _ := syscall.Syscall12(pex.Addr(), 12,
+	// Twelve parameters; SyscallN counts them from the list.
+	r, _, _ := syscall.SyscallN(pex.Addr(),
 		0, // dwExStyle
 		ptr(cls),
 		ptr(ttl),
@@ -624,12 +639,24 @@ func CreateWindow(class, title string, style uint32, x, y, w, h uint32) HWND {
 }
 
 // GetMessage waits for a message. Returns 0 to quit, -1 on error.
+//
+// GetMessageA has FOUR parameters -- lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax
+// -- and all four have to be passed. This function used to pass two, which is
+// not a compile error and not a crash: the callee read two stack slots we never
+// filled and used them as the message filter range, so the loop silently
+// retrieved almost nothing. Sent messages (WM_CREATE, WM_NCCALCSIZE, WM_PAINT
+// from UpdateWindow) still reached the window procedure because they never go
+// through this call, which is why the symptom was "creation works, the loop
+// never wakes" rather than "nothing works".
+//
+// hWnd NULL and both filters 0 means "every message for any window of this
+// thread" -- the only sane thing for a pump.
 func GetMessage(msg *MSG) int32 {
 	gm := pGetMessageA.resolve()
 	if gm == nil {
 		return -1
 	}
-	r, _, _ := syscall.Syscall(gm.Addr(), 2, p(msg), 0, 0)
+	r, _, _ := syscall.SyscallN(gm.Addr(), p(msg), 0, 0, 0)
 	return int32(r)
 }
 

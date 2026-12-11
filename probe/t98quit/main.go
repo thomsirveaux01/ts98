@@ -57,7 +57,7 @@ import (
 )
 
 const (
-	logPath = `C:\QQUIT.TXT`
+	logPath = `C:\QQUIT2.TXT`
 	// ringMax bounds the report: a window can be sent a lot of messages, and a
 	// 1.44 MB floppy is not the problem -- an unreadable log is.
 	ringMax   = 24
@@ -143,13 +143,15 @@ type log struct {
 	total   int
 	queried []string
 	arms    map[string]string
+	byHwnd  map[uint]string
 	beats   int
 	ended   string
 	flush   chan struct{}
 }
 
 func newLog() *log {
-	return &log{counts: map[string]int{}, arms: map[string]string{}, flush: make(chan struct{}, 1)}
+	return &log{counts: map[string]int{}, arms: map[string]string{},
+		byHwnd: map[uint]string{}, flush: make(chan struct{}, 1)}
 }
 
 // want asks for a rewrite without blocking the caller. The window procedure must
@@ -177,6 +179,25 @@ func (l *log) setArm(name, v string) {
 	l.want()
 }
 
+// claim ties an hwnd to an arm name. It has to be by handle rather than by
+// callback because BOTH arms share one window procedure -- win32 registers a
+// single thunk -- so the first version of this probe labelled arm B's messages
+// "A" and made the two arms look identical.
+func (l *log) claim(h win32.HWND, name string) {
+	l.mu.Lock()
+	l.byHwnd[uint(h)] = name
+	l.mu.Unlock()
+}
+
+func (l *log) label(h win32.HWND) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if n, ok := l.byHwnd[uint(h)]; ok {
+		return n
+	}
+	return "?"
+}
+
 // msg records one traced message. label is "A" or "B" so the two arms stay
 // distinguishable even though they share a procedure.
 func (l *log) msg(label string, m win32.MSG) {
@@ -201,7 +222,7 @@ func (l *log) render() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	b := &strings.Builder{}
-	fmt.Fprintf(b, "QQUIT REPORT v2  written %s  pid=%d  up=%v\r\n",
+	fmt.Fprintf(b, "QQUIT REPORT v3  written %s  pid=%d  up=%v\r\n",
 		time.Now().Format("2006-01-02 15:04:05"), os.Getpid(), time.Since(l.start).Round(time.Second))
 	fmt.Fprintf(b, "messages total=%d\r\n", l.total)
 	keys := make([]string, 0, len(l.counts))
@@ -272,7 +293,7 @@ func main() {
 		Name:     "qquit",
 		Watchdog: watchdog,
 		Note:     L.note,
-		Trace:    func(m win32.MSG) { L.msg("A", m) },
+		Trace:    func(m win32.MSG) { L.msg(L.label(m.HWND), m) },
 		// Hold the exit open so the SECOND arm still gets its turn in the same
 		// broadcast. Without this, arm A answering first would erase the evidence
 		// about arm B. Grace only applies when OnQuit is set.
@@ -283,13 +304,13 @@ func main() {
 		},
 	})
 
-	// Wait for arm A to exist: its class is registered on quit98's own thread and
-	// arm B is made from a class registered here, but the class name we reuse for
-	// the trace labels must already be live.
+	// Wait for arm A to exist before describing it. quit98 creates its window on
+	// its own locked thread, so "started" and "has a window" are different moments.
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if s := a.Status(); strings.Contains(s, "window=0x") {
-			L.setArm("A", s+" style=WS_POPUP 0x0 size (hidden, production construction)")
+		if h := a.HWND(); h != 0 {
+			L.claim(h, "A")
+			L.setArm("A", a.Status()+" style=WS_POPUP 0x0 size (hidden, production construction)")
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -315,6 +336,7 @@ func main() {
 		}
 		win32.ShowWindow(h, win32.SW_SHOW)
 		win32.UpdateWindow(h)
+		L.claim(h, "B")
 		posted := win32.PostMessage(h, selfTest, 0x5A5A, 0)
 		L.setArm("B", fmt.Sprintf("window=%#x style=WS_CAPTION|WS_SYSMENU shown, self-post=%d", uint(h), posted))
 		L.write()

@@ -121,6 +121,17 @@ func Start(o Options) *Agent {
 // and it is what keeps a stuck program from blocking a restart.
 func (a *Agent) Done() <-chan struct{} { return a.done }
 
+// HWND is the listener's window handle, or 0 before the window exists (or if it
+// could not be created). Callers that own more than one window need this to tell
+// their windows apart in one trace: win32 registers a single window procedure, so
+// every window in the process lands in the same callback and the handle is the
+// only thing that distinguishes them.
+func (a *Agent) HWND() win32.HWND {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.hwnd
+}
+
 // Reason is the empty string until Done is closed.
 func (a *Agent) Reason() string {
 	a.mu.Lock()
