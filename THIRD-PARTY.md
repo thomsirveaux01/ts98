@@ -11,10 +11,38 @@ the source — that mistake has already been made once here.
 | **Go** (toolchain) | BSD 3-Clause | Copyright 2009 The Go Authors | Forked. `Go-98` **must stay BSD-3** — it cannot be MIT. |
 | **tailscale.com** | BSD 3-Clause | Copyright (c) 2020 Tailscale Inc & contributors | Forked. Our Win9x patches are derivative works and **stay BSD-3**. |
 | **`golang.org/x/sys`** | BSD 3-Clause | Copyright 2009 The Go Authors | Forked. Stays BSD-3. |
+| **Tailscale baked CA roots** — `ts/net/bakedroots/bakedroots.go` | BSD 3-Clause | Copyright (c) Tailscale Inc & contributors | The four Let's Encrypt roots in `ROOTS.PEM` ARE the constants from this file, emitted byte for byte by `tools/makeroots`. A derivative of a BSD-3 source, so the notice above already covers it. |
 | **`wireguard-go`** | MIT | (standard MIT) | Forked. Stays MIT. |
 | **SoftEther VPN — `Neo9x_x86.sys`** | Apache 2.0 | Copyright (c) Daiyuu Nobori, SoftEther Project at University of Tsukuba, and SoftEther Corporation | **NOT USED. Reference only, read-only.** The shipped adapter was closed as a dead end on 2026-12-08 (`docs/19` §14): the binary is a 2009 build that imports no `NdisMIndicate*`, so it cannot deliver a packet to the OS. We keep it as a source of the INF shape and the wire protocol, and ship nothing from it. |
 | **I217-LM_W98** | GPL-2.0-or-later | sdz-mods | **Reference only, never linked.** Read for the Win98 NDIS 5 build recipe and the Win9x compat-layer design. Any code we derive from it ships **separately under GPL**, not in this tree. |
 | **This repository's own code** | MIT | Andrew Cunningham | `cmd/ts98`, `probe/`, the build harness. |
+
+## ROOTS.PEM — where the trust anchors come from
+
+Windows 98 has no certificate store Go can use (CryptoAPI faults on 9x; the fork
+gates it out), so the node is handed a PEM bundle by `SSL_CERT_FILE`. That bundle
+was, for a while, a copy of the build machine's own `/etc/ssl/cert.pem` — 123
+roots of host-OS-dependent provenance. It is now **built, not copied**:
+
+```
+ts98> go run ./tools/makeroots -out ../deploy98/ROOTS.PEM
+```
+
+`tools/makeroots` reads `ts/net/bakedroots/bakedroots.go` from the pinned tree and
+emits the same four certificates `bakedroots.Get()` loads — the Let's Encrypt
+Generation X and Generation Y roots — after parsing each one and refusing to write
+if any is expired. Those are the roots tailscaled itself falls back on
+(`net/tlsdial` and `net/dnscache` both set `opts.Roots = bakedroots.Get()`), so our
+trust anchors are the vendor's, pinned with the vendored tree, reproducible from
+this repository alone.
+
+Four roots instead of 123 is a real narrowing, so the check that justified it,
+measured 2026-12-11 against the live tailnet: the control plane, `login`, `api` and
+four DERP servers all present Let's Encrypt chains rooted at **Root YE**, and this
+tailnet has no DoH or DoT resolver in its netmap. The old bundle could only reach
+those chains by following two cross-signatures down to ISRG Root X1. The reason to
+care about the difference, and the one thing to revisit if a future build dials
+anything outside Tailscale, is written out in `tools/makeroots/main.go`.
 
 ## Consequences worth stating plainly
 
