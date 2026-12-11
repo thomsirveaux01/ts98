@@ -45,7 +45,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -56,6 +55,7 @@ import (
 
 	"ts98/internal/tsapi"
 	"ts98/internal/tsconf"
+	"ts98/internal/uplog"
 	"ts98/net/ts98tun"
 
 	"tailscale.com/client/local"
@@ -79,17 +79,24 @@ const (
 	defaultUpLog = "c:\\ts98\\up.log"
 )
 
-var (
-	logf    *os.File
-	started time.Time
-)
+var started time.Time
 
+// logLine appends one timestamped line to the log. The writer itself is
+// internal/uplog: open, write, CLOSE, per line, with an in-place size cap.
+// That package's header carries the two measured reasons the handle is never
+// held -- the sharing check is bidirectional, so our open handle is what made
+// `find` fail on up.log, and FAT writes a file's size on close, which is what
+// made the file read back short at the host.
+//
+// The timestamp is formatted here because it is presentation; the package
+// deals in lines it knows nothing about.
 func logLine(s string) {
-	if logf == nil {
-		return
+	if err := uplog.Append(time.Now().Format("15:04:05") + " " + s); err != nil {
+		// A log failure must not kill the node and must not be silent either.
+		// The error already names the path, which is the whole point of wrapping
+		// it in uplog: a guest has no console and no second place to look.
+		fmt.Println("log write failed:", err)
 	}
-	buf := append([]byte(time.Now().Format("15:04:05")+" "), s...)
-	logf.Write(append(buf, '\r', '\n'))
 }
 
 // say goes to the console and the log. Console output is the only thing visible
@@ -182,30 +189,17 @@ func liveStatus() tsapi.Status {
 	return s
 }
 
-// openAppendLog opens p read/write, creating it if needed, and positions the
-// handle at end-of-file. It is the Win98-safe stand-in for
-// O_WRONLY|O_CREATE|O_APPEND: same visible behaviour for a single writer, and
-// no FILE_APPEND_DATA anywhere in the access mask. See the note at the call
-// site in cmdUp.
-func openAppendLog(p string) (*os.File, error) {
-	f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE, 0o644)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := f.Seek(0, io.SeekEnd); err != nil {
-		f.Close()
-		return nil, err
-	}
-	return f, nil
-}
-
 // ---- `ts98 up` -------------------------------------------------------------
-
+//
+// cmdUp is `ts98 up`. It holds no file open at all: logLine hands every line
+// to internal/uplog, which opens, writes and closes per line.
 func cmdUp(args []string) int {
 	fs := flag.NewFlagSet("up", flag.ExitOnError)
 	dir := fs.String("state", defaultStateDir, "state directory (node key lives here)")
 	host := fs.String("hostname", "TS98-1", "tailnet hostname")
 	logPath := fs.String("log", defaultUpLog, "log file")
+	logMaxKB := fs.Int("log-max-kb", int(uplog.DefaultMaxBytes/1024),
+		"truncate the log once it exceeds this many KiB (0 = unlimited)")
 	con := fs.Bool("console", false, "allocate a console so a background node can be watched")
 	useTun := fs.Bool("tun", false, "route real IP traffic through the ts98 miniport adapter")
 	tunPath := fs.String("tun-device", ts98tun.DefaultDevicePath, "ts98 miniport device path")
@@ -223,26 +217,27 @@ func cmdUp(args []string) int {
 		}
 	}
 
-	// NO O_APPEND HERE, AND THAT IS NOT AN OVERSIGHT.
+	// LOGGING: open, write, CLOSE, one line at a time. logLine explains why
+	// the handle is never held; in short, holding it is what made `find` fail
+	// on up.log (the sharing check is bidirectional) and what made the file
+	// read back at the host with a stale size (FAT writes size on close).
 	//
-	// Measured on the Win98 SE guest 2026-12-10 (docs/20 §10.23): 98's
-	// CreateFileA rejects the FILE_APPEND_DATA access right outright with
-	// ERROR_INVALID_PARAMETER (#87) — alone, with SYNCHRONIZE, combined with
-	// GENERIC_WRITE, and in the exact mask Go's syscall.Open builds for
-	// O_APPEND, at all three dispositions. Any Go program here that opens with
-	// O_APPEND therefore cannot create its file at all. That is why this node's
-	// -log and tsnet's tailscaled.log[12].txt were empty while
-	// tailscaled.state (opened O_TRUNC) was written on the same boot.
-	//
-	// The replacement is open + seek to end. This handle is long-lived, so the
-	// seek happens once — correct for a single writer, which a log file this
-	// process owns is. Do not "restore" O_APPEND on the theory that it is more
-	// correct: on this platform it is a guaranteed failure.
-	if f, err := openAppendLog(*logPath); err != nil {
+	// NO O_APPEND ANYWHERE, AND THAT IS NOT AN OVERSIGHT. Measured on the
+	// Win98 SE guest 2026-12-10 (docs/20 §10.23): 98’s CreateFileA rejects
+	// the FILE_APPEND_DATA access right outright with ERROR_INVALID_PARAMETER
+	// (#87) — alone, with SYNCHRONIZE, combined with GENERIC_WRITE, and in
+	// the exact mask Go’s syscall.Open builds for O_APPEND, at all three
+	// dispositions. Any Go program here that opens with O_APPEND cannot create
+	// its file at all; that is why this node’s -log and tsnet’s
+	// tailscaled.log[12].txt were empty while tailscaled.state (opened O_TRUNC)
+	// was written on the same boot. The append primitive here is open +
+	// Seek(0, END), which internal/uplog does once per line. Do not "restore"
+	// O_APPEND on the theory that it is more correct: on this platform it is a
+	// guaranteed failure.
+	if err := uplog.SetDest(*logPath); err != nil {
 		fmt.Println("log file unavailable:", err)
-	} else {
-		logf = f
 	}
+	uplog.SetMaxBytes(int64(*logMaxKB) * 1024)
 
 	// Resolve identity and paths BEFORE anything uses them: explicit flag, then
 	// TS98.CFG, then the built-in default (cfgfile.go explains why a default that

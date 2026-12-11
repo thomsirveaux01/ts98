@@ -38,8 +38,9 @@
 // while `ts98 up` is not running, and keeps a failed setup from leaving a
 // half-running node holding the state directory.
 //
-// WIN9X RULES THIS FILE RUNS UNDER: no O_APPEND (openAppendLog, and see the long
-// comment at the top of cmdUp in main.go), no W-form APIs, no ntdll. The reboot is
+// WIN9X RULES THIS FILE RUNS UNDER: no O_APPEND (the log writer appends with
+// open + Seek(0, END); see logLine and the long comment at the top of cmdUp in
+// main.go), no W-form APIs, no ntdll. The reboot is
 // ExitWindowsEx from user32 — there is no W variant to get wrong, and the
 // NT-only InitiateSystemShutdown is not used.
 package main
@@ -60,6 +61,7 @@ import (
 
 	"ts98/internal/netconf"
 	"ts98/internal/tsconf"
+	"ts98/internal/uplog"
 
 	"tailscale.com/ipn"
 	"tailscale.com/tsnet"
@@ -75,32 +77,21 @@ const (
 	defaultAuthWait = 9 * time.Minute
 )
 
-// cmdSetup is a thin wrapper whose only job is to close the log. main() ends in
-// os.Exit, which does NOT run deferred calls, and on FAT a file's size is written
-// to its directory entry when the handle CLOSES -- so a setup log left open can
-// read back as 0 bytes even though every line was written. That is the same
-// failure this project already hit with crash-truncated probe logs, and it is
-// avoided here rather than discovered later on a guest where it looks like setup
-// produced nothing.
+// cmdSetup registers this node and puts its tailnet address on the ts98
+// adapter. It used to be a two-line wrapper whose only job was to close the
+// log before os.Exit -- main() ends in os.Exit, which does NOT run deferred
+// calls, and FAT writes a file’s size when the handle closes, so a log left
+// open read back as 0 bytes even though every line was written. That is now
+// structural rather than something each subcommand has to remember: the log
+// writer never holds a handle (see logLine in main.go), so there is nothing
+// left to close and the wrapper went away with it.
 func cmdSetup(args []string) int {
-	code := setupRun(args)
-	closeSetupLog()
-	return code
-}
-
-// closeSetupLog closes the shared log handle. Safe to call more than once.
-func closeSetupLog() {
-	if logf != nil {
-		logf.Close()
-		logf = nil
-	}
-}
-
-func setupRun(args []string) int {
 	fs := flag.NewFlagSet("setup", flag.ExitOnError)
 	dir := fs.String("state", defaultStateDir, "state directory (node key lives here)")
 	host := fs.String("hostname", "TS98-1", "tailnet hostname")
 	logPath := fs.String("log", "c:\\ts98\\setup.log", "log file")
+	logMaxKB := fs.Int("log-max-kb", int(uplog.DefaultMaxBytes/1024),
+		"truncate the log once it exceeds this many KiB (0 = unlimited)")
 	mask := fs.String("mask", defaultMask, "subnet mask to write (why /10: see setup.go header)")
 	force := fs.Bool("force", false, "override netconf's collision and address guards (read the audit first)")
 	noReboot := fs.Bool("no-reboot", false, "do not reboot at the end")
@@ -110,11 +101,10 @@ func setupRun(args []string) int {
 	cfgPath := fs.String("cfg", tsconf.DefaultPath, "per-machine settings file to write (see internal/tsconf)")
 	fs.Parse(args)
 
-	if f, err := openAppendLog(*logPath); err != nil {
+	if err := uplog.SetDest(*logPath); err != nil {
 		fmt.Println("log file unavailable:", err)
-	} else {
-		logf = f
 	}
+	uplog.SetMaxBytes(int64(*logMaxKB) * 1024)
 
 	// Same precedence as `up`: an explicit -hostname outranks the CFG file, which
 	// outranks the default. So re-running setup on a machine that already has one
@@ -415,9 +405,8 @@ auth:
 		}
 	}
 	say("rebooting now")
-	// Close the log BEFORE the reboot: ExitWindowsEx may not give us another
-	// instruction, and an un-closed log is a 0-byte log on FAT.
-	closeSetupLog()
+	// Nothing to flush or close: the log writer closed the file after every
+	// line, so ExitWindowsEx cannot cut off a write or leave a 0-byte entry.
 	if err := reboot(); err != nil {
 		say("REBOOT FAILED: " + err.Error())
 		say("Reboot the machine by hand before running `ts98 up -tun`.")
