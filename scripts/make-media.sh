@@ -88,12 +88,13 @@ say "== ROOTS.PEM (tools/makeroots)"
   || die "makeroots failed"
 
 # ---- text and batch files -------------------------------------------------
-say "== THIRDPTY.TXT, LICENSE.TXT, INSTALL.BAT, START98.BAT"
+say "== THIRDPTY.TXT, LICENSE.TXT, INSTALL.BAT, START98.BAT, RCHK.BAT"
 python3 "$REPO/scripts/media-text.py" "$REPO/THIRD-PARTY.md" > "$OUT/THIRDPTY.TXT" || die "media-text failed"
 cp "$REPO/LICENSE" "$OUT/LICENSE.TXT" || die "copying LICENSE failed"
 crlfify "$OUT/LICENSE.TXT"
 cp "$REPO/scripts/guest/INSTALL.BAT" "$OUT/INSTALL.BAT" || die "copying INSTALL.BAT failed"
 cp "$REPO/scripts/guest/START98.BAT" "$OUT/START98.BAT" || die "copying START98.BAT failed"
+cp "$REPO/scripts/guest/RCHK.BAT"   "$OUT/RCHK.BAT"   || die "copying RCHK.BAT failed"
 
 say "== TS98MIN.INF (from ts98-driver)"
 cp "$DRIVER/ts98min.inf" "$OUT/TS98MIN.INF" || die "copying ts98min.inf failed"
@@ -155,6 +156,7 @@ fi
     LICENSE.TXT   ts98/LICENSE.
     INSTALL.BAT   ts98/scripts/guest/INSTALL.BAT.
     START98.BAT   ts98/scripts/guest/START98.BAT.
+    RCHK.BAT      ts98/scripts/guest/RCHK.BAT.
 
   CLIENT AND DRIVER ARE ONE ARTEFACT. From TSH6 the client refuses a driver
   with a different build tag and calls a GET_MAC that older drivers do not
@@ -165,6 +167,7 @@ WHAT IS IN IT
 
   INSTALL.BAT    stage the client and driver into C:\TS98
   START98.BAT    start the node; staged into C:\TS98 by INSTALL
+  RCHK.BAT       trust-path self-test; run it with D:\RCHK
   TS98.EXE       the client, and the node
   TS98MIN.SYS    the NDIS 5.0 miniport: the virtual network card
   TS98MIN.INF    what Windows needs in order to install that card
@@ -199,6 +202,20 @@ STARTING IT ON ANY LATER BOOT
 
   C:\TS98\START98
 
+SELF-TEST: IS THE TRUST PATH REAL?
+
+  D:\RCHK
+
+  It stages D:\TS98.EXE to C:\TS98\TS98RC.EXE and runs the trust
+  self-test twice, because a node can be online and healthy while
+  ROOTS.PEM is being ignored (tailscale falls back to trust anchors
+  compiled into the binary). Leg A runs the client's own trust path:
+  the four Tailscale hosts must verify and www.google.com must be
+  rejected -- only a pool equal to ROOTS.PEM does both. Leg B points
+  SSL_CERT_FILE at a self-signed poison root and demands the opposite.
+  A trust path that passes leg A and FAILS leg B is not a trust path.
+  Reports are files: C:\TS98\RCHK1.TXT, RCHK2.TXT, RCHK0.TXT.
+
   That is the whole command. The hostname and the state folder
   come from C:\TS98\TS98.CFG, which step 3 wrote.
 
@@ -230,7 +247,7 @@ TXT
 crlfify "$OUT/README.TXT"
 
 # ---- gate: text files on the media are ASCII and CRLF-clean ---------------
-for f in README.TXT LICENSE.TXT THIRDPTY.TXT INSTALL.BAT START98.BAT TS98MIN.INF; do
+for f in README.TXT LICENSE.TXT THIRDPTY.TXT INSTALL.BAT START98.BAT RCHK.BAT TS98MIN.INF; do
   python3 - "$OUT/$f" <<'GATE' || die "line-ending/ASCII gate failed above"
 import sys
 d = open(sys.argv[1], "rb").read()
@@ -249,7 +266,7 @@ if [ "$MODE" = verify ]; then
   say ""
   say "== comparison: media vs freshly built =="
   rc=0
-  for f in TS98.EXE TS98MIN.SYS TS98MIN.INF ROOTS.PEM INSTALL.BAT START98.BAT LICENSE.TXT THIRDPTY.TXT README.TXT; do
+  for f in TS98.EXE TS98MIN.SYS TS98MIN.INF ROOTS.PEM INSTALL.BAT START98.BAT RCHK.BAT LICENSE.TXT THIRDPTY.TXT README.TXT; do
     a="$(md5 -q "$MEDIA/$f" 2>/dev/null || echo MISSING)"
     b="$(md5 -q "$OUT/$f" 2>/dev/null || echo MISSING)"
     if [ "$a" = "$b" ]; then say "  SAME     $f"; else say "  DIFFERS  $f   media=$a  fresh=$b"; rc=1; fi
