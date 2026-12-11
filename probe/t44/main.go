@@ -872,7 +872,7 @@ func execPath() {
 	// pipe is still open somewhere after the child is gone -- a handle-inheritance
 	// or a close bug on our side, not child behaviour.
 	//
-	// /info writes C:\T44\CHILDINFO.TXT itself (an explicit path, not an inherited
+	// /info writes C:\T44\CHILD.TXT itself (an explicit path, not an inherited
 	// handle) before it does anything else, so the answer survives even if the
 	// parent never comes back: GetFileType of the child's three std handles says
 	// whether the pipe was actually delivered (3 = pipe) or whether the child got
@@ -888,14 +888,14 @@ func execPath() {
 		check("CombinedOutput, self child", perr == nil,
 			fmt.Sprintf("%s out=%q", whyExecErr(perr), head(pout, 60)))
 	}
-	if info, ierr := os.ReadFile(`C:\T44\CHILDINFO.TXT`); ierr == nil {
+	if info, ierr := os.ReadFile(`C:\T44\CHILD.TXT`); ierr == nil {
 		for _, line := range strings.Split(strings.ReplaceAll(string(info), "\r\n", "\n"), "\n") {
 			if line != "" {
 				say("      child: %s", line)
 			}
 		}
 	} else {
-		say("      child: CHILDINFO.TXT unreadable: %v", ierr)
+		say("      child: CHILD.TXT unreadable: %v", ierr)
 	}
 
 	// 6g. Captured stdout from our own child: os.Pipe + the copy goroutine + Wait,
@@ -1068,8 +1068,8 @@ func childInfo() {
 	// Proof the child can write to a named file at all -- if this line is missing
 	// from the log, the child died before it got here.
 	fmt.Fprintf(&b, "wrote=%d\n", len(b.String())+16)
-	if err := os.WriteFile(`C:\T44\CHILDINFO.TXT`, []byte(b.String()), 0666); err != nil {
-		fmt.Printf("CHILDINFO write failed: %v\n", err)
+	if err := os.WriteFile(`C:\T44\CHILD.TXT`, []byte(b.String()), 0666); err != nil {
+		fmt.Printf("CHILD.TXT write failed: %v\n", err)
 	}
 }
 
