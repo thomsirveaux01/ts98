@@ -95,7 +95,7 @@ const banner = `; ROOTS.PEM - TLS trust anchors for the ts98 Windows 98 node.
 `
 
 func main() {
-	src := flag.String("src", "../ts/net/bakedroots/bakedroots.go", "path to bakedroots.go in the vendored tailscale tree")
+	src := flag.String("src", "../tailscale-98/net/bakedroots/bakedroots.go", "path to bakedroots.go in the vendored tailscale tree")
 	out := flag.String("out", "", "file to write (empty: stdout)")
 	flag.Parse()
 

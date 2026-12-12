@@ -93,7 +93,7 @@ say "== ROOTS.PEM (tools/makeroots)"
 # "exec format error" -- which reads like a broken tool and is really the caller's
 # environment. The TS98.EXE line above sets them explicitly; this one has to unset
 # them. Measured 2026-12-11 running --verify from such a shell.
-( cd "$REPO" && env -u GOOS -u GOARCH -u GO386 "$GOBIN" run ./tools/makeroots -src "$REPO/../ts/net/bakedroots/bakedroots.go" -out "$OUT/ROOTS.PEM" ) \
+( cd "$REPO" && env -u GOOS -u GOARCH -u GO386 "$GOBIN" run ./tools/makeroots -src "$REPO/../tailscale-98/net/bakedroots/bakedroots.go" -out "$OUT/ROOTS.PEM" ) \
   || die "makeroots failed"
 
 # ---- text and batch files -------------------------------------------------

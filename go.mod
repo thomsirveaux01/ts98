@@ -53,15 +53,15 @@ require (
 )
 
 // Build against the local shallow clone so the probe tracks current upstream.
-replace tailscale.com => ../ts
+replace tailscale.com => ../tailscale-98
 
 // go98-patch(2/3): local patched copy of wireguard-go -- its ipc package
 // init() panics on Win9x over the NT-only SDDL conversion API (see
 // ipc/uapi_windows.go). Upstream code otherwise untouched.
-replace github.com/tailscale/wireguard-go => ../wireguard-go
+replace github.com/tailscale/wireguard-go => ../wireguard-go-98
 
 // go98-patch(3/3): local patched copy of golang.org/x/sys -- windows.
 // GUIDFromString no longer depends on ole32!CLSIDFromString, which exists on
 // Win9x but is a stub returning ERROR_CALL_NOT_IMPLEMENTED (#120) and was
 // panicking two package-level initializers before main().
-replace golang.org/x/sys => ../x-sys
+replace golang.org/x/sys => ../x-sys-98
