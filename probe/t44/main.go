@@ -78,7 +78,7 @@ func mimeLookup(ext string) (out string) {
 }
 
 const (
-	logPath          = `C:\T44V8.TXT`
+	logPath          = `C:\T44V9.TXT`
 	testKey          = `Software\TS98P31`
 	errorNoMoreItems = 259
 )
@@ -119,7 +119,7 @@ func main() {
 	if err := uplog.SetDest(logPath); err != nil {
 		fmt.Println("cannot write log:", err)
 	}
-	say("T44 fork#31 W->A shim probe v8 (same checks, fork#39 handle-close fix) -- %s", time.Now().Format("2006-01-02 15:04:05"))
+	say("T44 fork#31 W->A shim probe v9 (group 9 premise checks + env discriminator) -- %s", time.Now().Format("2006-01-02 15:04:05"))
 	say("IsWin9x=%v  exe=%q", syscall.IsWin9x(), os.Args[0])
 
 	section("registry read", regRead)
@@ -1103,7 +1103,7 @@ func execPath() {
 	// and suppressing it is how the question went unanswered. Still bounded, because
 	// a hang is a result and silence is not.
 	{
-		const envPath = `C:\T44V8.ENV`
+		const envPath = `C:\T44V9.ENV`
 		var envOut string
 		var envErr error
 		hung = bounded("child environment is readable ANSI", 150*time.Second, func() {
@@ -1112,20 +1112,72 @@ func execPath() {
 		if hung {
 			check("child environment is readable ANSI", false, "hung past bounded() (file transport)")
 		} else {
-			hasComspec := false
-			for _, line := range strings.Split(envOut, "\n") {
-				if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(line)), "COMSPEC=") {
-					hasComspec = true
-				}
+			// v8's verdict here was "the file is empty", which is ambiguous: either
+			// the child has no environment, or command.com's `set` simply does not
+			// honour redirection. `set` is therefore reported, not judged -- the
+			// judgement moves to the two `echo %VAR%` checks below, which cannot be
+			// confounded that way.
+			say("INFO  set via file            %s bytes=%d lines=%d firstNUL=%d head=%q",
+				whyExecErr(envErr), len(envOut), strings.Count(envOut, "\n"),
+				strings.IndexByte(envOut, 0), head(envOut, 70))
+		}
+	}
+
+	// The discriminator. `echo %VAR%` answers the product question -- does the child
+	// receive a usable ANSI environment -- without depending on `set`'s redirection
+	// behaviour. Two directions, both informative:
+	//
+	//   our own marker comes back as its VALUE   -> the ANSI block we build is fine
+	//   it comes back as the literal "%VAR%"     -> the child has NO environment,
+	//                                              which is the fork#30/#31 failure
+	//   the file is empty too                    -> command.com is not running the
+	//                                              command at all, so /c + quoting
+	//                                              is the thing to investigate
+	//
+	// COMSPEC is checked alongside it because it is a variable WE did not set: it
+	// proves the child's shell supplied its own environment, not just ours.
+	{
+		const mark = "ABC123"
+		if err := os.Setenv("TS98MARK", mark); err != nil {
+			check("child env: our var reaches child", false, "os.Setenv: "+err.Error())
+		} else {
+			var got string
+			var gerr error
+			hung = bounded("child env: our var reaches child", 150*time.Second, func() {
+				got, gerr = execTo(comspec, "echo %TS98MARK%", `C:\T44V9.MRK`, "")
+			})
+			upper := strings.ToUpper(got)
+			switch {
+			case hung:
+				check("child env: our var reaches child", false, "hung past bounded()")
+			case strings.Contains(got, mark):
+				check("child env: our var reaches child", true,
+					fmt.Sprintf("%s out=%q", whyExecErr(gerr), head(strings.TrimSpace(got), 60)))
+			case strings.Contains(upper, "%TS98MARK%"):
+				check("child env: our var reaches child", false,
+					fmt.Sprintf("NOT EXPANDED -- child has no usable environment; out=%q", head(strings.TrimSpace(got), 60)))
+			default:
+				check("child env: our var reaches child", false,
+					fmt.Sprintf("NO OUTPUT -- command.com did not run the command; %s out=%q",
+						whyExecErr(gerr), head(got, 60)))
 			}
-			// A wide block handed over as ANSI shows up as NULs between the
-			// characters, so the absence of NUL is asserted, not assumed.
-			nul := strings.IndexByte(envOut, 0)
-			check("child environment is readable ANSI",
-				envErr == nil && hasComspec && nul < 0,
-				fmt.Sprintf("%s bytes=%d lines=%d hasCOMSPEC=%v firstNUL=%d head=%q",
-					whyExecErr(envErr), len(envOut), strings.Count(envOut, "\n"),
-					hasComspec, nul, head(envOut, 70)))
+		}
+
+		var cs string
+		var csErr error
+		hung = bounded("child env: COMSPEC expanded too", 150*time.Second, func() {
+			cs, csErr = execTo(comspec, "echo %COMSPEC%", `C:\T44V9.CSP`, "")
+		})
+		trimmed := strings.TrimSpace(cs)
+		switch {
+		case hung:
+			check("child env: COMSPEC expanded too", false, "hung past bounded()")
+		case strings.Contains(strings.ToUpper(trimmed), "COMMAND.COM"):
+			check("child env: COMSPEC expanded too", true,
+				fmt.Sprintf("%s out=%q", whyExecErr(csErr), head(trimmed, 60)))
+		default:
+			check("child env: COMSPEC expanded too", false,
+				fmt.Sprintf("%s out=%q", whyExecErr(csErr), head(cs, 60)))
 		}
 	}
 }

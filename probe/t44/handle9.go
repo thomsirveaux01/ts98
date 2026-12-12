@@ -46,6 +46,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -206,11 +207,16 @@ func handlePath() {
 	check("9c dup is a live pipe handle", r != 0 && h9FileType(dup) == h9TypePipe,
 		fmt.Sprintf("dup=0x%x r=%d #%d filetype=%d", dup, r, e, h9FileType(dup)))
 
-	// 9d. THE MEASUREMENT: does the deferred idiom actually close the duplicate?
+	// 9d. THE PREMISE: does the NT idiom close the duplicate on this platform?
+	// It does not, so THIS check asserts the broken behaviour and PASSES on it --
+	// the way group 8's ExpandEnvironmentStringsW line does. v7 wrote this as
+	// "assert what we wish were true", which made a permanent FAIL that would have
+	// masked any real regression here. The wish is now fork#39's own test (9g).
 	ir, ie := h9CloseSourceIDiom(dup)
 	alive, ae := h9Alive(dup)
-	check("9d CLOSE_SOURCE closes the dup", !alive,
-		fmt.Sprintf("idiom r=%d #%d | dup still alive=%v (redup #%d)", ir, ie, alive, ae))
+	check("9d premise: CLOSE_SOURCE fails on 9x", ir == 0 && ie == h9EInvalid && alive,
+		fmt.Sprintf("idiom r=%d #%d dup still alive=%v (redup #%d) -- expected r=0 #%d alive=true",
+			ir, ie, alive, ae, h9EInvalid))
 
 	// 9e. Same question from the pipe's side, three states, all non-blocking.
 	rd2, wr2, _ := h9CreatePipe()
@@ -220,18 +226,20 @@ func handlePath() {
 	s2 := h9State(rd2)                   // must still look open
 	ir2, ie2 := h9CloseSourceIDiom(dup2) // the idiom
 	s3 := h9State(rd2)                   // EOF should show here
-	check("9e peek distinguishes the states", s2 == s1 && s3 != s2,
-		fmt.Sprintf("both:%s | dupOnly:%s | afterIdiom:%s (idiom r=%d #%d)", s1, s2, s3, ir2, ie2))
+	// Premise check: the idiom never drops the writer, so all three states look
+	// identical. Asserted as the truth, not wished away (see 9d).
+	check("9e premise: pipe stays open", s1 == s2 && s2 == s3,
+		fmt.Sprintf("both:%s | dupOnly:%s | afterIdiom:%s (idiom r=%d #%d) -- expected all three identical",
+			s1, s2, s3, ir2, ie2))
 	syscall.CloseHandle(rd2)
 
 	// 9f. The money question, end to end and blocking: with ONLY an inheritable dup
 	// holding the write end open, does a reader get EOF when the idiom closes it?
 	// This is 6j's exact shape minus exec.
-	if eof := h9EOFViaClose(false); eof != "" {
-		check("9f EOF via CLOSE_SOURCE idiom", false, eof)
-	} else {
-		check("9f EOF via CLOSE_SOURCE idiom", true, "reader returned after the idiom closed the dup")
-	}
+	// Premise check: the reader stays blocked, because the idiom did not close
+	// anything. Expected outcome = the STILL BLOCKED sentence.
+	blocked := h9EOFViaClose(false)
+	check("9f premise: idiom never drops writer", strings.HasPrefix(blocked, "STILL BLOCKED"), blocked)
 
 	// 9g. The candidate fix, measured the same way: plain CloseHandle on the dup.
 	if eof := h9EOFViaClose(true); eof != "" {
@@ -263,10 +271,32 @@ func handlePath() {
 	}
 	pw.Close() // our copy gone; only the child's stdout and any leaked dup remain
 	werr := c.Wait()
-	a, pe, pok := h9Peek(syscall.Handle(pr.Fd()))
-	check("9h exec leaves no writer", pok && pe == h9EBroken,
-		fmt.Sprintf("wait=%v peek_ok=%v #%d avail=%d (%s)", werr, pok, pe, a,
-			map[bool]string{true: "no writer left", false: "A WRITER IS STILL OPEN"}[pok && pe == h9EBroken]))
+
+	// Drain first, THEN ask. v7 checked PeekNamedPipe straight after Wait and read
+	// "succeeded, avail=6" as "a writer is still open" -- wrong instrument:
+	// PeekNamedPipe succeeds while bytes are merely PENDING. ERROR_BROKEN_PIPE only
+	// shows up once the buffer is empty and every writer is gone, so the unread
+	// "T44H9\n" made a healthy pipe look leaked.
+	h := syscall.Handle(pr.Fd())
+	drained := 0
+	for i := 0; i < 16; i++ {
+		a, e, ok := h9Peek(h)
+		if !ok || a == 0 {
+			_ = e
+			break
+		}
+		buf := make([]byte, 64)
+		n, _ := h9Read(h, buf)
+		if n == 0 {
+			break
+		}
+		drained += int(n)
+	}
+	a2, pe, pok := h9Peek(h)
+	noWriter := !pok || pe == h9EBroken
+	check("9h exec leaves no writer", noWriter,
+		fmt.Sprintf("wait=%v drained=%d then peek_ok=%v #%d avail=%d (%s)", werr, drained, pok, pe, a2,
+			map[bool]string{true: "no writer left", false: "A WRITER IS STILL OPEN"}[noWriter]))
 	pr.Close()
 
 	syscall.CloseHandle(rd)
