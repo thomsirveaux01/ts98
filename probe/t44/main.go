@@ -119,7 +119,7 @@ func main() {
 	if err := uplog.SetDest(logPath); err != nil {
 		fmt.Println("cannot write log:", err)
 	}
-	say("T44 fork#31 W->A shim probe v6 (+x/sys table) -- %s", time.Now().Format("2006-01-02 15:04:05"))
+	say("T44 fork#31 W->A shim probe v7 (+handle-dup/EOF group 9) -- %s", time.Now().Format("2006-01-02 15:04:05"))
 	say("IsWin9x=%v  exe=%q", syscall.IsWin9x(), os.Args[0])
 
 	section("registry read", regRead)
@@ -128,6 +128,7 @@ func main() {
 	section("environment", envVars)
 	section("pipes / CancelIo", pipePath)
 	section("os/exec", execPath)
+	section("handle dup / EOF", handlePath)
 	section("FindFirstFile", findPath)
 	section("x/sys registry table", xsysTable)
 
