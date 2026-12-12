@@ -54,18 +54,16 @@ const (
 // answerable from the log rather than inferred from a file timestamp.
 const DefaultBuildTag = 0x54534837
 
-// DefaultMTU is the tunnel MTU reported to tsnet.
+// DefaultMTU is the tunnel MTU reported to tsnet, and the same number the
+// driver advertises as TS98_MTU (ts98-driver/ts98min.c). g98#43 made the two
+// agree; before that the driver answered OID_GEN_MAXIMUM_FRAME_SIZE with 1500
+// while the tunnel was 1400, so 98 could hand the miniport a frame the tunnel
+// had nowhere to put. Counts.TxTooBig was the counter that would have shown it.
 //
-// It is NOT 1500, and that is a known, deliberate inconsistency. The driver
-// advertises TS98_MTU 1500 to the stack through OID_GEN_MAXIMUM_TOTAL_SIZE, so
-// 98 believes its interface MTU is 1500; meanwhile a WireGuard datagram
-// carrying a 1500-byte packet is ~1580 bytes on the SLiRP link, which cannot
-// carry it. 1400 keeps the wire honest. The cost is that the guest may emit a
-// frame larger than the tunnel can take — which is exactly what
-// Counts.TxTooBig counts, so the mismatch shows up as a number instead of a
-// mystery. The real fix is one line in the driver (advertise 1414) and that is
-// the paired change; see docs/20 §10.19 for why it was left out of the
-// round-trip measurement.
+// Why 1400 and not 1500: a WireGuard datagram carrying a 1500-byte IP packet is
+// ~1580 bytes on the link, which SLiRP cannot carry, and a real tailscaled uses
+// ~1280. Nothing was observably lost while the two disagreed (UDP 64..2000 went
+// through both ways), so g98#43 is a correctness fix, not a bug fix.
 const DefaultMTU = 1400
 
 // DefaultPollInterval is how long Read waits when the driver's delivery ring is
