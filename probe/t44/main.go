@@ -78,7 +78,7 @@ func mimeLookup(ext string) (out string) {
 }
 
 const (
-	logPath          = `C:\T44V6.TXT`
+	logPath          = `C:\T44V7.TXT`
 	testKey          = `Software\TS98P31`
 	errorNoMoreItems = 259
 )
