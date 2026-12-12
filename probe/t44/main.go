@@ -78,7 +78,7 @@ func mimeLookup(ext string) (out string) {
 }
 
 const (
-	logPath          = `C:\T44V7.TXT`
+	logPath          = `C:\T44V8.TXT`
 	testKey          = `Software\TS98P31`
 	errorNoMoreItems = 259
 )
@@ -119,7 +119,7 @@ func main() {
 	if err := uplog.SetDest(logPath); err != nil {
 		fmt.Println("cannot write log:", err)
 	}
-	say("T44 fork#31 W->A shim probe v7 (+handle-dup/EOF group 9) -- %s", time.Now().Format("2006-01-02 15:04:05"))
+	say("T44 fork#31 W->A shim probe v8 (same checks, fork#39 handle-close fix) -- %s", time.Now().Format("2006-01-02 15:04:05"))
 	say("IsWin9x=%v  exe=%q", syscall.IsWin9x(), os.Args[0])
 
 	section("registry read", regRead)
