@@ -293,10 +293,27 @@ func handlePath() {
 		drained += int(n)
 	}
 	a2, pe, pok := h9Peek(h)
-	noWriter := !pok || pe == h9EBroken
+
+	// The criterion is a READ, not the peek's error code. v8 read "peek failed to
+	// report #109" as "a writer is still open", and v9 kept that assumption -- but
+	// #109 from PeekNamedPipe is NT's way of saying "no writers left", and 9x is
+	// under no obligation to answer that way (9i below measures what it actually
+	// does, on a pipe whose writers are known to be gone). A read cannot be
+	// misread: it returns when there are no writers and blocks when there are.
+	noWriter, readDetail := h9ReadReturns(h, 10*time.Second)
 	check("9h exec leaves no writer", noWriter,
-		fmt.Sprintf("wait=%v drained=%d then peek_ok=%v #%d avail=%d (%s)", werr, drained, pok, pe, a2,
-			map[bool]string{true: "no writer left", false: "A WRITER IS STILL OPEN"}[noWriter]))
+		fmt.Sprintf("wait=%v drained=%d peek_ok=%v #%d avail=%d | read: %s", werr, drained, pok, pe, a2, readDetail))
+
+	// 9i. Calibrate the instrument: with EVERY writer closed by an explicit
+	// CloseHandle in this process, what does PeekNamedPipe say? If it answers
+	// something other than #109 here, then #109 was never available as a signal on
+	// this platform and any check that demanded it was measuring the wrong thing.
+	rd3, wr3, _ := h9CreatePipe()
+	syscall.CloseHandle(wr3)
+	ca, ce, cok := h9Peek(rd3)
+	say("INFO  9i peek with no writers     ok=%v #%d avail=%d (NT would say #%d) -- calibrates 9h",
+		cok, ce, ca, h9EBroken)
+	syscall.CloseHandle(rd3)
 	pr.Close()
 
 	syscall.CloseHandle(rd)
@@ -347,5 +364,24 @@ func h9EOFViaClose(plain bool) string {
 			// pretending the handle went away.
 			return "STILL BLOCKED 10s after closing the dup -- the close did not drop the writer"
 		}
+	}
+}
+
+// h9ReadReturns reports whether a read on h completes within d. A pipe with no
+// writers left returns immediately (n=0, or #109); a pipe with a live writer
+// blocks, which is the whole signal -- so this answers "is a writer still open"
+// without depending on which error code a given Windows family prefers.
+func h9ReadReturns(h syscall.Handle, d time.Duration) (bool, string) {
+	ch := make(chan string, 1)
+	go func() {
+		buf := make([]byte, 16)
+		n, e := h9Read(h, buf)
+		ch <- fmt.Sprintf("returned n=%d #%d", n, e)
+	}()
+	select {
+	case s := <-ch:
+		return true, s
+	case <-time.After(d):
+		return false, "still blocked after " + d.String() + " -- a writer is open"
 	}
 }

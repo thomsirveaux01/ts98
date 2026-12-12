@@ -78,7 +78,7 @@ func mimeLookup(ext string) (out string) {
 }
 
 const (
-	logPath          = `C:\T44V9.TXT`
+	logPath          = `C:\T44V11.TXT`
 	testKey          = `Software\TS98P31`
 	errorNoMoreItems = 259
 )
@@ -119,7 +119,7 @@ func main() {
 	if err := uplog.SetDest(logPath); err != nil {
 		fmt.Println("cannot write log:", err)
 	}
-	say("T44 fork#31 W->A shim probe v9 (group 9 premise checks + env discriminator) -- %s", time.Now().Format("2006-01-02 15:04:05"))
+	say("T44 fork#31 W->A shim probe v11 (env from our own child; 9h judged by read, peek calibrated) -- %s", time.Now().Format("2006-01-02 15:04:05"))
 	say("IsWin9x=%v  exe=%q", syscall.IsWin9x(), os.Args[0])
 
 	section("registry read", regRead)
@@ -1123,20 +1123,17 @@ func execPath() {
 		}
 	}
 
-	// The discriminator. `echo %VAR%` answers the product question -- does the child
-	// receive a usable ANSI environment -- without depending on `set`'s redirection
-	// behaviour. Two directions, both informative:
+	// The environment block, measured directly: run OUR OWN child and have it
+	// report what it was born with. See childEnv for why command.com was dropped.
 	//
-	//   our own marker comes back as its VALUE   -> the ANSI block we build is fine
-	//   it comes back as the literal "%VAR%"     -> the child has NO environment,
-	//                                              which is the fork#30/#31 failure
-	//   the file is empty too                    -> command.com is not running the
-	//                                              command at all, so /c + quoting
-	//                                              is the thing to investigate
-	//
-	// COMSPEC is checked alongside it because it is a variable WE did not set: it
-	// proves the child's shell supplied its own environment, not just ours.
-	{
+	// TS98MARK is a variable we set here, so it tests the block we BUILD; COMSPEC
+	// is one we never touch, so it tests that the child has an environment at all.
+	// ENVNUL catches the specific corruption mode -- a wide block passed through
+	// unchanged, or an ANSI block passed with CREATE_UNICODE_ENVIRONMENT still set,
+	// puts NULs between the characters.
+	if self == "" {
+		check("child env: our var reaches child", false, "no self path -- nothing to exec")
+	} else {
 		const mark = "ABC123"
 		if err := os.Setenv("TS98MARK", mark); err != nil {
 			check("child env: our var reaches child", false, "os.Setenv: "+err.Error())
@@ -1144,40 +1141,37 @@ func execPath() {
 			var got string
 			var gerr error
 			hung = bounded("child env: our var reaches child", 150*time.Second, func() {
-				got, gerr = execTo(comspec, "echo %TS98MARK%", `C:\T44V9.MRK`, "")
+				got, gerr = execToFile(self, []string{"/env"}, `C:\T44V10.ENV`, "")
 			})
-			upper := strings.ToUpper(got)
+			fields := map[string]string{}
+			for _, line := range strings.Split(got, "\n") {
+				line = strings.TrimSpace(line)
+				if i := strings.Index(line, "="); i > 0 {
+					fields[line[:i]] = line[i+1:]
+				}
+			}
+			report := fmt.Sprintf("%s count=%s mark=%q comspec=%q nul=%s first=%q",
+				whyExecErr(gerr), fields["ENVCOUNT"], fields["TS98MARK"], fields["COMSPEC"],
+				fields["ENVNUL"], fields["ENVFIRST"])
 			switch {
 			case hung:
 				check("child env: our var reaches child", false, "hung past bounded()")
-			case strings.Contains(got, mark):
-				check("child env: our var reaches child", true,
-					fmt.Sprintf("%s out=%q", whyExecErr(gerr), head(strings.TrimSpace(got), 60)))
-			case strings.Contains(upper, "%TS98MARK%"):
-				check("child env: our var reaches child", false,
-					fmt.Sprintf("NOT EXPANDED -- child has no usable environment; out=%q", head(strings.TrimSpace(got), 60)))
+			case fields["ENVCOUNT"] == "":
+				check("child env: our var reaches child", false, "child produced no env report; "+report)
 			default:
-				check("child env: our var reaches child", false,
-					fmt.Sprintf("NO OUTPUT -- command.com did not run the command; %s out=%q",
-						whyExecErr(gerr), head(got, 60)))
+				check("child env: our var reaches child",
+					fields["TS98MARK"] == mark && fields["ENVNUL"] == "-1",
+					report)
 			}
-		}
 
-		var cs string
-		var csErr error
-		hung = bounded("child env: COMSPEC expanded too", 150*time.Second, func() {
-			cs, csErr = execTo(comspec, "echo %COMSPEC%", `C:\T44V9.CSP`, "")
-		})
-		trimmed := strings.TrimSpace(cs)
-		switch {
-		case hung:
-			check("child env: COMSPEC expanded too", false, "hung past bounded()")
-		case strings.Contains(strings.ToUpper(trimmed), "COMMAND.COM"):
-			check("child env: COMSPEC expanded too", true,
-				fmt.Sprintf("%s out=%q", whyExecErr(csErr), head(trimmed, 60)))
-		default:
-			check("child env: COMSPEC expanded too", false,
-				fmt.Sprintf("%s out=%q", whyExecErr(csErr), head(cs, 60)))
+			// COMSPEC is the control: inherited from the shell that started the
+			// probe, never set by us. If this is present and NUL-free while the
+			// marker above is missing, the block is arriving but OUR additions are
+			// not; if both are missing the block never arrived at all.
+			cs := fields["COMSPEC"]
+			check("child env: COMSPEC present in child",
+				strings.Contains(strings.ToUpper(cs), "COMMAND.COM") && fields["ENVNUL"] == "-1",
+				fmt.Sprintf("comspec=%q nul=%s", cs, fields["ENVNUL"]))
 		}
 	}
 }
@@ -1238,6 +1232,9 @@ func childMode(args []string) (bool, int) {
 		case strings.HasPrefix(a, "/say="):
 			fmt.Println(strings.TrimPrefix(a, "/say="))
 			return true, 0
+		case a == "/env":
+			childEnv()
+			return true, 0
 		case a == "/cwd":
 			wd, err := os.Getwd()
 			if err != nil {
@@ -1259,6 +1256,30 @@ func childMode(args []string) (bool, int) {
 // arrived), 0 UNKNOWN or an error (no handle at all). Written with a plain
 // CreateFile-style os.WriteFile to an absolute path, so it does not depend on any
 // inherited handle and survives the parent giving up.
+// childEnv prints the environment this process was actually BORN with, so the
+// parent can judge the block it built. Judged from a file, not a pipe: the parent
+// redirects stdout here, which is the transport 6a proved works on 98 SE.
+//
+// Why not `command.com /c set` or `echo %VAR%`: both turned out to measure
+// command.com's argument handling, not the environment. `/c "echo %COMSPEC%"` came
+// back "Bad command or file name" (the quoted-spaced-arg quirk already noted in
+// this group) and `/c "echo %TS98MARK%"` came back EMPTY -- two different answers
+// to two structurally identical calls, which is command.com talking, not the env
+// block. Our own child has no such middleman.
+func childEnv() {
+	env := os.Environ()
+	fmt.Printf("ENVCOUNT=%d\n", len(env))
+	fmt.Printf("TS98MARK=%s\n", os.Getenv("TS98MARK"))
+	fmt.Printf("COMSPEC=%s\n", os.Getenv("COMSPEC"))
+	// A wide block handed over as ANSI shows up as NULs inside the names.
+	fmt.Printf("ENVNUL=%d\n", strings.IndexByte(strings.Join(env, "\x01"), 0))
+	first := "<none>"
+	if len(env) > 0 {
+		first = env[0]
+	}
+	fmt.Printf("ENVFIRST=%s\n", head(first, 60))
+}
+
 func childInfo() {
 	names := []struct {
 		which int
