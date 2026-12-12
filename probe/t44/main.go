@@ -1087,33 +1087,45 @@ func execPath() {
 
 	// The environment block: if the wide block were passed unchanged, or the ANSI
 	// block were passed with CREATE_UNICODE_ENVIRONMENT still set, the child's
-	// environment is garbage and `set` shows it -- no COMSPEC= line, or a name
-	// full of interleaved NULs. `set` is one word, so quoting is not in the way.
+	// environment is garbage and `set` shows it -- no COMSPEC= line, or names full
+	// of interleaved NULs. `set` is one word, so quoting is not in the way.
 	//
-	// This call is bounded as of v5. In v4 it was the one exec check outside
-	// bounded(), and after 6f hung, this is where the run stopped: no HANG line,
-	// no stacks, no verdict -- the exact failure mode the bounded() helper exists
-	// to prevent, reintroduced by writing one more check and forgetting the clock.
-	if execHung {
-		say("SKIP  %-34s exec group already hung", "child environment is readable ANSI")
-	} else {
+	// v8 moved this onto the FILE transport (execTo), and that move is the whole
+	// point. As written it went through runBounded -> CombinedOutput -> pipes, and
+	// pipes are precisely what was broken, so the check could never reach a verdict
+	// on a guest: it hung with 6f, and once 6f hung it was SKIPPED as
+	// "exec group already hung" for every run after. Not known good -- unmeasured.
+	// Capturing to a file is the transport this project proved works
+	// (`exec child output to file` PASS), so this now measures the environment
+	// block and nothing else.
+	//
+	// Deliberately NOT gated on execHung: a pipe hang says nothing about this path,
+	// and suppressing it is how the question went unanswered. Still bounded, because
+	// a hang is a result and silence is not.
+	{
+		const envPath = `C:\T44V8.ENV`
 		var envOut string
 		var envErr error
 		hung = bounded("child environment is readable ANSI", 150*time.Second, func() {
-			envOut, envErr = runBounded(comspec, "/c", "set")
+			envOut, envErr = execTo(comspec, "set", envPath, "")
 		})
-		hasComspec := false
-		for _, line := range strings.Split(envOut, "\n") {
-			if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(line)), "COMSPEC=") {
-				hasComspec = true
-			}
-		}
 		if hung {
-			check("child environment is readable ANSI", false, "hung past bounded()")
+			check("child environment is readable ANSI", false, "hung past bounded() (file transport)")
 		} else {
-			check("child environment is readable ANSI", envErr == nil && hasComspec,
-				fmt.Sprintf("%s lines=%d hasCOMSPEC=%v head=%q", whyExecErr(envErr),
-					strings.Count(envOut, "\n"), hasComspec, head(envOut, 70)))
+			hasComspec := false
+			for _, line := range strings.Split(envOut, "\n") {
+				if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(line)), "COMSPEC=") {
+					hasComspec = true
+				}
+			}
+			// A wide block handed over as ANSI shows up as NULs between the
+			// characters, so the absence of NUL is asserted, not assumed.
+			nul := strings.IndexByte(envOut, 0)
+			check("child environment is readable ANSI",
+				envErr == nil && hasComspec && nul < 0,
+				fmt.Sprintf("%s bytes=%d lines=%d hasCOMSPEC=%v firstNUL=%d head=%q",
+					whyExecErr(envErr), len(envOut), strings.Count(envOut, "\n"),
+					hasComspec, nul, head(envOut, 70)))
 		}
 	}
 }
