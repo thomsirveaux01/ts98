@@ -323,7 +323,7 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         int y = 16;
         SetBkMode(hdc, TRANSPARENT);
         if (g_state == 1 && g_tailnet[0])
-            wsprintfA(line, "Status: connected — %s", g_tailnet);
+            wsprintfA(line, "Status: connected -- %s", g_tailnet);
         else
             wsprintfA(line, "Status: %s", (g_state == 0) ? "disconnected" : "unknown");
         TextOutA(hdc, 16, y, line, (int)lstrlenA(line));
@@ -333,7 +333,7 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             TextOutA(hdc, 16, y, line, (int)lstrlenA(line));
             y += 20;
         }
-        wsprintfA(line, "ts98 %s build %s — hello, world.",
+        wsprintfA(line, "ts98 %s build %s -- hello, world.",
                   TS98_VERSION, TS98_BUILD);
         TextOutA(hdc, 16, y, line, (int)lstrlenA(line));
         SelectObject(hdc, old);
