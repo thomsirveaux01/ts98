@@ -130,6 +130,7 @@ func main() {
 	section("os/exec", execPath)
 	section("handle dup / EOF", handlePath)
 	section("FindFirstFile", findPath)
+	section("rename", renamePath)
 	section("x/sys registry table", xsysTable)
 
 	say("---- verdict: %d checks, %d failed ----", runs, fails)
@@ -1374,6 +1375,72 @@ func runExit(name string, args ...string) (int, error) {
 		return ee.ExitCode(), err
 	}
 	return -1, err
+}
+
+// renamePath — g98#59 (Taildrop phase 0). Taildrop's final step renames a
+// .partial file to its delivered name. os.Rename routes to MoveFileW, which
+// is in the 9x #120-stub class, so the shipped path (tailscale-98 g98#59)
+// calls MoveFileA through a LazyProc instead. Verdicts recorded here:
+// os.Rename fresh + overwrite (documents whatever 98 actually does), and the
+// MoveFileA route taildrop uses — each with a negative control (a rename of
+// a source that does not exist MUST fail).
+func renamePath() {
+	say("---- 8. rename (os.Rename vs MoveFileA) ----")
+	src := filepath.Join(os.TempDir(), "T44RN.SRC")
+	dst := filepath.Join(os.TempDir(), "T44RN.DST")
+	os.Remove(src)
+	os.Remove(dst)
+	if err := os.WriteFile(src, []byte("t44-rename"), 0o600); err != nil {
+		check("rename setup write", false, err.Error())
+		return
+	}
+
+	err := os.Rename(src, dst)
+	b, readErr := os.ReadFile(dst)
+	_, statErr := os.Stat(src)
+	check("os.Rename to a new name", err == nil && readErr == nil && string(b) == "t44-rename" && os.IsNotExist(statErr),
+		fmt.Sprintf("err=%v read=%q srcGone=%v", err, b, os.IsNotExist(statErr)))
+
+	// Overwrite: MoveFile-family semantics replace an existing destination;
+	// record what 98 really does either way.
+	os.WriteFile(src, []byte("t44-second"), 0o600)
+	err = os.Rename(src, dst)
+	b, _ = os.ReadFile(dst)
+	check("os.Rename over an existing dst", err == nil && string(b) == "t44-second",
+		fmt.Sprintf("err=%v content=%q", err, b))
+
+	// The shipped taildrop route: MoveFileA via LazyProc.
+	var mv = syscall.NewLazyDLL("kernel32.dll").NewProc("MoveFileA")
+	moveFileA := func(from, to string) error {
+		p1, e := syscall.BytePtrFromString(from)
+		if e != nil {
+			return e
+		}
+		p2, e := syscall.BytePtrFromString(to)
+		if e != nil {
+			return e
+		}
+		r1, _, e1 := syscall.SyscallN(mv.Addr(), uintptr(unsafe.Pointer(p1)), uintptr(unsafe.Pointer(p2)))
+		runtime.KeepAlive(p1)
+		runtime.KeepAlive(p2)
+		if r1 == 0 {
+			return e1
+		}
+		return nil
+	}
+
+	os.Remove(dst)
+	os.WriteFile(src, []byte("t44-third"), 0o600)
+	err = moveFileA(src, dst)
+	b, _ = os.ReadFile(dst)
+	_, statErr = os.Stat(src)
+	check("MoveFileA via LazyProc", err == nil && string(b) == "t44-third" && os.IsNotExist(statErr),
+		fmt.Sprintf("err=%v read=%q srcGone=%v", err, b, os.IsNotExist(statErr)))
+
+	// Negative control: a missing source must fail, not "succeed".
+	check("MoveFileA negative: missing src fails", moveFileA(filepath.Join(os.TempDir(), "T44RN.NOPE"), dst) != nil,
+		"rename of a nonexistent source returned nil")
+	os.Remove(dst)
 }
 
 // ---- FindFirstFile / FindNextFile -----------------------------------------
