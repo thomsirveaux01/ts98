@@ -78,6 +78,7 @@ static HICON g_icon_live, g_icon_off;
 static int   g_state = -1;   /* -1 unknown, 0 offline, 1 live */
 static char  g_tailnet[80] = "";
 static HANDLE g_hNode = NULL; /* node process handle, if we spawned it */
+static int   g_pending = 0;   /* we spawned the node; it is not online yet */
 
 /* 1 = live tailnet connection; 0 = node answering but not live (starting,
  * or offline); -1 = node not reachable (nothing listening). */
@@ -198,6 +199,7 @@ static void spawn_node(void)
         blog("spawned node pid-handle=%p", (unsigned long)(uintptr_t)g_hNode);
     } else {
         blog("spawn FAILED err=%lu", (unsigned long)GetLastError());
+        g_pending = 0;   /* failed spawn must not lock out the Connect item */
     }
 }
 
@@ -207,6 +209,7 @@ static void set_state(HWND hwnd, int state)
     if (state == g_state) return;
     blog("state %d -> %d", g_state, state);
     g_state = state;
+    if (state == 1) g_pending = 0;   /* it is up; Connect/Disconnect resume normal duty */
     memset(&nid, 0, sizeof(nid));
     nid.cbSize = sizeof(nid);
     nid.hWnd = hwnd;
@@ -256,7 +259,12 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 AppendMenuA(hMenu, MF_STRING | MF_GRAYED, IDT_STATUS, line);
                 AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
             }
-            AppendMenuA(hMenu, MF_STRING, IDT_DISCONN, "Disconnect");
+            /* the middle item is the node's state toggle (human 2026-12-13):
+             * connected -> "Disconnect" (node exits, tray stays, icon goes gray);
+             * disconnected -> "Connect" (relaunch the node hidden). */
+            AppendMenuA(hMenu, MF_STRING, IDT_DISCONN,
+                        (g_state == 1 || (g_pending && g_hNode))
+                            ? "Disconnect" : "Connect");
             AppendMenuA(hMenu, MF_STRING, IDT_EXIT, "Exit");
             /* the documented three-step dance (§9.7) */
             blog("rbuttonup -> menu at %ld,%ld", (unsigned long)pt.x);
@@ -273,8 +281,18 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_COMMAND:
         blog("cmd w=%lx", (unsigned long)wp);
         if (LOWORD(wp) == IDT_DISCONN) {
-            /* node goes down; the poll flips the icon within 5 s */
-            post_shutdown();
+            if (g_state == 1) {
+                /* node goes down; the poll flips the icon within 5 s */
+                post_shutdown();
+            } else if (g_pending && g_hNode) {
+                /* still coming up: stop it rather than double-spawn */
+                TerminateProcess(g_hNode, 0);
+                g_pending = 0;
+                blog("pending: node terminated");
+            } else if (!g_pending) {
+                g_pending = 1;
+                spawn_node();   /* hidden; the poll flips the icon when online */
+            }
             return 0;
         }
         if (LOWORD(wp) == IDT_EXIT) {
@@ -341,8 +359,10 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     blog("start, state=%d live=%p off=%p", g_state,
          (unsigned long)(uintptr_t)g_icon_live,
          (unsigned long)(uintptr_t)g_icon_off);
-    if (g_state < 0)
+    if (g_state < 0) {
+        g_pending = 1;
         spawn_node();
+    }
 
     fill_nid(hwnd, &nid);
     if (!Shell_NotifyIconA(0 /* NIM_ADD */, &nid)) {
