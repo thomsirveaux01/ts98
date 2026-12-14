@@ -375,9 +375,22 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         break;
 
     case WM_QUERYENDSESSION:
-        /* A hidden popup does receive WM_QUERYENDSESSION on 98 SE (measured). */
+        /* Stop the daemon through the tray API FIRST — this is the channel we
+         * know works. The daemon also carries its own quit98 listener for the
+         * OS broadcast, but TS98DQUIT.LOG has never once shown that broadcast
+         * arriving, and a daemon that lives through the query is the "you must
+         * quit this program before you quit Windows" chain that blocks reboots.
+         * post_cmd is capped by 2 s socket timeouts, so this handler cannot
+         * hold the shutdown up. */
+        post_shutdown();
         tray_remove(hwnd);
         return TRUE;
+
+    case WM_ENDSESSION:
+        /* Answering the query is not exiting; leave once the session is
+         * genuinely ending (wParam nonzero = really ending). */
+        if (wp) PostQuitMessage(0);
+        return 0;
 
     case WM_DESTROY:
         PostQuitMessage(0);
