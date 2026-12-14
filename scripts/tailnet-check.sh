@@ -3,9 +3,9 @@
 #
 # WHY THIS EXISTS
 #
-# scripts/gates.sh proves a binary is well-formed: i386, PE osver 4.0,
-# FileAlignment 512, no ungated SSE, unit tests pass. NONE of that says the
-# node actually joins and STAYS on the tailnet. On 2026-12-08 the node had been
+# The w98gate/sse_scan gates prove a binary is well-formed: i386, PE osver
+# 4.0, FileAlignment 512, no ungated SSE. NONE of that says the node actually
+# joins and STAYS on the tailnet. On 2026-12-08 the node had been
 # offline for four hours and nothing noticed, because the one thing the project
 # exists to do was unmeasured. A gate that lives in prose is a gate that does
 # not run; this one runs.

@@ -376,7 +376,9 @@ func writeThenClose(path string, flags int, mode os.FileMode, data string) error
 func main() {
 	dir := `C:\TS98`
 	out := `C:\TS98\IO1.TXT`
-	roots := `C:\TS98\ROOTS.PEM`
+	// A big file guaranteed to exist on an installed machine. (This used to be
+	// ROOTS.PEM; that tsnet-era artefact no longer ships.)
+	big := `C:\TS98\T98CLI.EXE`
 	args := os.Args[1:]
 	for i := 0; i < len(args); i++ {
 		if !strings.HasPrefix(args[i], "-") {
@@ -396,9 +398,9 @@ func main() {
 			if val != "" {
 				out = val
 			}
-		case "roots":
+		case "file":
 			if val != "" {
-				roots = val
+				big = val
 			}
 		}
 	}
@@ -474,13 +476,13 @@ func main() {
 		}
 		return nil
 	})
-	r.run("readRootsPEM", roots, func() error {
-		b, err := os.ReadFile(roots)
+	r.run("readBigFile", big, func() error {
+		b, err := os.ReadFile(big)
 		if err != nil {
 			return err
 		}
 		if len(b) < 1000 {
-			return fmt.Errorf("only %d bytes read from %s", len(b), roots)
+			return fmt.Errorf("only %d bytes read from %s", len(b), big)
 		}
 		return nil
 	})

@@ -161,12 +161,12 @@ func applyName(r *rep, name string) {
 func printAuthURL(r *rep, u string, popup bool) {
 	bar := strings.Repeat("=", 76)
 	r.f("")
-	r.f(bar)
+	r.f("%s", bar)
 	r.f("  AUTHENTICATE THIS NODE -- open this link on ANOTHER device")
 	r.f("  (this machine's own browser cannot load the site)")
-	r.f(bar)
+	r.f("%s", bar)
 	r.f("")
-	r.f(u)
+	r.f("%s", u)
 	r.f("")
 	if err := os.WriteFile(authFile, []byte(u+"\r\n"), 0o644); err != nil {
 		r.f("could not write %s (%v) -- use the URL above", authFile, err)
@@ -285,7 +285,7 @@ func main() {
 		Name: "t98setup",
 		Note: func(s string) { r.f("%s", s) },
 	})
-	r.f(q.Status())
+	r.f("%s", q.Status())
 
 	// 1. the daemon must be running.
 	if _, ok := getStatus(); !ok {
