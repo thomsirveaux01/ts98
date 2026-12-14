@@ -172,6 +172,51 @@ func showAuthPopup(r *rep, u string) {
 	}()
 }
 
+// ---- autostart ----------------------------------------------------------------
+
+// writeRunKey installs the logon autostart for the tray: the human's stated
+// post-auth experience is "I should only see the tray icon", and the tray is
+// what spawns the daemon hidden — one Run-key entry gives both. Idempotent:
+// re-running setup just rewrites the same value. A failure here is a warning,
+// not a fatal error: auth and the adapter IP have already succeeded, and the
+// tray can still be started by hand from C:\TS98.
+func writeRunKey(r *rep) {
+	const hklm = uintptr(0x80000002)
+	const keyAllAccess = 0x000F003F
+	adv := syscall.NewLazyDLL("advapi32.dll")
+	create, set, closeK := adv.NewProc("RegCreateKeyExA"), adv.NewProc("RegSetValueExA"), adv.NewProc("RegCloseKey")
+	for _, p := range []*syscall.LazyProc{create, set, closeK} {
+		if err := p.Find(); err != nil {
+			r.f("autostart: %s not found (%v) — start the tray by hand after reboot", p.Name, err)
+			return
+		}
+	}
+	path, _ := syscall.BytePtrFromString(`Software\Microsoft\Windows\CurrentVersion\Run`)
+	name, _ := syscall.BytePtrFromString("TS98 Tray")
+	val := append([]byte(`C:\TS98\TS98TRAY.EXE`), 0) // REG_SZ: one terminating NUL
+	var h uintptr
+	// RegCreateKeyExA, not RegOpenKeyExA: the Run key need not exist on a
+	// fresh install, and create-when-missing is exactly the semantics wanted.
+	// (h,klass,options,security all zero/nil.)
+	res, _, _ := syscall.SyscallN(create.Addr(), hklm, uintptr(unsafe.Pointer(path)), 0, 0, 0,
+		keyAllAccess, 0, uintptr(unsafe.Pointer(&h)), 0)
+	if res != 0 {
+		r.f("autostart: RegCreateKeyExA(Run) LSTATUS=%d — start the tray by hand after reboot", res)
+		return
+	}
+	defer syscall.SyscallN(closeK.Addr(), h)
+	res, _, _ = syscall.SyscallN(set.Addr(), h, uintptr(unsafe.Pointer(name)), 0, 1 /*REG_SZ*/,
+		uintptr(unsafe.Pointer(&val[0])), uintptr(len(val)))
+	runtime.KeepAlive(val)
+	runtime.KeepAlive(name)
+	if res != 0 {
+		// The Reg* APIs return the code directly; GetLastError is not it.
+		r.f("autostart: RegSetValueExA LSTATUS=%d — start the tray by hand after reboot", res)
+		return
+	}
+	r.f(`autostart: Run "TS98 Tray" = C:\TS98\TS98TRAY.EXE (tray starts the node hidden at logon)`)
+}
+
 // ---- reboot (ExitWindowsEx: the only shutdown API 9x has) --------------------
 
 func rebootNow(r *rep) {
@@ -288,6 +333,7 @@ func main() {
 	if curIP == nodeIP && curMask == adapterMask {
 		r.f("adapter %s already holds %s/%s — nothing to write, NO reboot needed",
 			t.KeyPath, curIP, curMask)
+		writeRunKey(r)
 		finish(r, 0)
 	}
 	r.f("writing adapter IP: %s (currently %q/%q)", nodeIP, curIP, curMask)
@@ -309,6 +355,7 @@ func main() {
 		}
 	}
 	r.f("adapter IP written. Windows 9x binds it only at boot: REBOOT REQUIRED.")
+	writeRunKey(r)
 	if *doReboot {
 		rebootNow(r)
 	} else {
