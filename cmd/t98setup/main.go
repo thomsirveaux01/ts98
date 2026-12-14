@@ -1,0 +1,318 @@
+// Copyright (c) 2026 Andrew Cunningham. MIT licensed -- see LICENSE.
+// SPDX-License-Identifier: MIT
+
+//go:build windows
+
+// Command t98setup is the tailscaled-mode equivalent of the tsnet-era
+// `ts98 setup`: ONE command that takes a machine from "driver installed" to
+// "node online with its adapter configured".
+//
+//	1. make sure the daemon is running (spawn TS98D.EXE hidden if not)
+//	2. auth: trigger login when the backend needs it, then present the URL —
+//	   boxed on the console, repeated every 75 s, written to AUTHURL.TXT,
+//	   optionally in a MessageBox (-popup) — and WAIT. There is deliberately
+//	   no path that opens this machine's browser: 98 ships IE 5.5, which
+//	   cannot negotiate modern TLS or validate a current chain (human-confirmed
+//	   2026-12-10). The link is for another device.
+//	3. configure: give the ts98 adapter the node's tailnet IPv4 with a /10
+//	   mask through netconf.Apply — the same identification chain, collision
+//	   audit and address guard the old setup used. When the guard sees only
+//	   OUR stale address on OUR adapter (re-auth with a new node key, or a
+//	   node whose IP moved), the refusal is reported and retried with force,
+//	   because Find() has already proven the key belongs to our MAC.
+//	4. report: the registry IP binds only at boot, so a written address ends
+//	   with REBOOT REQUIRED (-reboot performs it).
+//
+// Everything is read from the daemon's own status endpoint (127.0.0.1:41112,
+// the tsapi schema trayapi9x.go serves) — no in-process tailscale code, no
+// second opinion about what the node is doing.
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"net/http"
+	"os"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"ts98/internal/netconf"
+	"ts98/internal/report"
+	"ts98/internal/spawn"
+)
+
+const (
+	apiBase     = "http://127.0.0.1:41112"
+	daemonExe   = `C:\TS98\TS98D.EXE`
+	cliExe      = `C:\TS98\T98CLI.EXE`
+	authFile    = `C:\TS98\AUTHURL.TXT`
+	adapterMask = "255.192.0.0" // /10: the whole tailnet on-link, no gateway
+	nagEvery    = 75 * time.Second
+	authBudget  = 15 * time.Minute
+)
+
+// apiStatus is the slice of the daemon's /status this tool reads. Field names
+// match trayapi9x.go's JSON exactly.
+type apiStatus struct {
+	BackendState string   `json:"backendState"`
+	AuthURL      string   `json:"authUrl"`
+	IPs          []string `json:"ips"`
+	Self         struct {
+		IPs []string `json:"ips"`
+	} `json:"self"`
+}
+
+type rep struct{ l *report.Log }
+
+func (r *rep) f(format string, a ...interface{}) { r.l.F(format, a...) }
+
+func finish(r *rep, code int) {
+	fmt.Println(r.l.Summary())
+	os.Exit(code)
+}
+
+// getStatus fetches /status; ok=false means the daemon is not answering.
+func getStatus() (st *apiStatus, ok bool) {
+	c := &http.Client{Timeout: 5 * time.Second}
+	resp, err := c.Get(apiBase + "/status")
+	if err != nil {
+		return nil, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, false
+	}
+	st = &apiStatus{}
+	if json.NewDecoder(resp.Body).Decode(st) != nil {
+		return nil, false
+	}
+	return st, true
+}
+
+// ---- spawning the daemon and the CLI ---------------------------------------
+
+// Both children start through internal/spawn: the correct STARTUPINFOA layout
+// and a hidden window by default (SW_HIDE; CREATE_NO_WINDOW alone is ignored
+// by the 98 console — measured, and the tray relies on the same construction).
+// Handles are closed at Start; liveness is asked of the status endpoint, which
+// is the honest source anyway.
+
+func spawnDaemon(r *rep) error {
+	os.Setenv("TS_DISABLE_FEATURE", "syspolicy") // parity with RUNTS98D2.BAT
+	c := &spawn.Cmd{
+		Path:    daemonExe,
+		Args:    []string{"--statedir=C:\\TS98\\TS98DSTATE", "--tun=ts98", "-verbose=2"},
+		Dir:     `C:\TS98`,
+		Console: true, // the daemon's -verbose=2 output belongs to its console
+	}
+	if _, err := c.Start(); err != nil {
+		return err
+	}
+	r.f("spawned daemon hidden")
+	return nil
+}
+
+// triggerLogin asks the backend to start an interactive login, which is what
+// makes the control plane hand out the AuthURL. `tailscale up` is exactly that
+// call (EditPrefs WantRunning=true); fire-and-forget — its own console output
+// is redundant with this tool's boxed URL, and it exits when the login does.
+func triggerLogin(r *rep) {
+	r.f("backend needs login — running T98CLI up to request an auth URL")
+	c := &spawn.Cmd{Path: cliExe, Args: []string{"up"}, Dir: `C:\TS98`, Console: true}
+	if _, err := c.Start(); err != nil {
+		r.f("T98CLI up failed to start: %v — is %s present?", err, cliExe)
+	}
+}
+
+// ---- the auth URL presentation (same contract as the tsnet-era setup) -------
+
+func printAuthURL(r *rep, u string, popup bool) {
+	bar := strings.Repeat("=", 76)
+	r.f("")
+	r.f(bar)
+	r.f("  AUTHENTICATE THIS NODE -- open this link on ANOTHER device")
+	r.f("  (this machine's own browser cannot load the site)")
+	r.f(bar)
+	r.f("")
+	r.f(u)
+	r.f("")
+	if err := os.WriteFile(authFile, []byte(u+"\r\n"), 0o644); err != nil {
+		r.f("could not write %s (%v) -- use the URL above", authFile, err)
+	} else {
+		r.f("Also written to %s", authFile)
+	}
+	r.f("Then come back here. t98setup waits; nothing else needs to be pressed.")
+	if popup {
+		showAuthPopup(r, u)
+	}
+}
+
+// showAuthPopup mirrors cmd/ts98's popup: MessageBoxA on its own
+// LockOSThread'd goroutine (a parked modal loop must not stall the watch),
+// A-form only (W is a #120 stub on 98).
+func showAuthPopup(r *rep, u string) {
+	go func() {
+		runtime.LockOSThread()
+		user32 := syscall.NewLazyDLL("user32.dll")
+		mb := user32.NewProc("MessageBoxA")
+		if err := mb.Find(); err != nil {
+			r.f("popup: user32!MessageBoxA not found (%v)", err)
+			return
+		}
+		text, _ := syscall.BytePtrFromString(
+			"Open this link on another machine to finish authenticating.\r\n\r\n" +
+				u + "\r\n\r\nThis machine's own browser cannot load the site.")
+		title, _ := syscall.BytePtrFromString("ts98 setup — authenticate")
+		syscall.SyscallN(mb.Addr(), 0, uintptr(unsafe.Pointer(text)),
+			uintptr(unsafe.Pointer(title)), 0)
+	}()
+}
+
+// ---- reboot (ExitWindowsEx: the only shutdown API 9x has) --------------------
+
+func rebootNow(r *rep) {
+	user32 := syscall.NewLazyDLL("user32.dll")
+	ewe := user32.NewProc("ExitWindowsEx")
+	if err := ewe.Find(); err != nil {
+		r.f("ExitWindowsEx not found: %v — reboot manually", err)
+		return
+	}
+	res, _, e := syscall.SyscallN(ewe.Addr(), 0x00000002 /*EWX_REBOOT*/, 0)
+	if res == 0 {
+		r.f("ExitWindowsEx failed: %v — reboot manually", e)
+		return
+	}
+	r.f("rebooting now")
+}
+
+// ---- main --------------------------------------------------------------------
+
+func main() {
+	fs := flag.NewFlagSet("t98setup", flag.ContinueOnError)
+	popup := fs.Bool("popup", false, "also show the auth URL in a dialog box")
+	force := fs.Bool("force", false, "write the adapter IP even if the guard refuses")
+	doReboot := fs.Bool("reboot", false, "reboot immediately after writing the adapter IP")
+	out := fs.String("out", `C:\TS98\T98SETUP.LOG`, "report file")
+	fs.Parse(os.Args[1:])
+	r := &rep{l: report.New(*out)}
+
+	// 1. the daemon must be running.
+	if _, ok := getStatus(); !ok {
+		r.f("daemon not answering on %s — spawning it hidden", apiBase)
+		if err := spawnDaemon(r); err != nil {
+			r.f("ERROR spawning daemon: %v — start it first (RUNTS98D2.BAT) and re-run", err)
+			finish(r, 1)
+		}
+		deadline := time.Now().Add(90 * time.Second)
+		for time.Now().Before(deadline) {
+			time.Sleep(5 * time.Second)
+			if _, ok := getStatus(); ok {
+				break
+			}
+		}
+		if _, ok := getStatus(); !ok {
+			r.f("ERROR daemon did not come up — check the driver install, then re-run")
+			finish(r, 1)
+		}
+	}
+
+	// 2. auth.
+	r.f("watching for auth (budget %v)…", authBudget)
+	deadline := time.Now().Add(authBudget)
+	loginTriggered, shown, lastNag := false, "", time.Time{}
+	var st *apiStatus
+	for {
+		var ok bool
+		st, ok = getStatus()
+		if !ok {
+			r.f("status fetch failed — daemon may be restarting; keeping watch")
+			time.Sleep(5 * time.Second)
+			continue
+		}
+		if st.BackendState == "Running" {
+			break
+		}
+		if !loginTriggered && (st.BackendState == "NeedsLogin" || st.BackendState == "NoState") {
+			triggerLogin(r)
+			loginTriggered = true
+		}
+		if st.AuthURL != "" {
+			switch {
+			case st.AuthURL != shown:
+				printAuthURL(r, st.AuthURL, *popup)
+				shown, lastNag = st.AuthURL, time.Now()
+			case time.Since(lastNag) >= nagEvery:
+				printAuthURL(r, st.AuthURL, false) // nag, no second popup
+				lastNag = time.Now()
+			}
+		}
+		if time.Now().After(deadline) {
+			r.f("ERROR timed out waiting for authentication — re-run t98setup after authing")
+			finish(r, 1)
+		}
+		time.Sleep(5 * time.Second)
+	}
+	r.f("backend Running")
+
+	// 3. the adapter's address.
+	nodeIP := ""
+	for _, a := range st.Self.IPs {
+		if strings.Contains(a, ".") {
+			nodeIP = a
+			break
+		}
+	}
+	if nodeIP == "" {
+		for _, a := range st.IPs {
+			if strings.Contains(a, ".") {
+				nodeIP = a
+				break
+			}
+		}
+	}
+	if nodeIP == "" {
+		r.f("ERROR the node is Running but has no IPv4 in its status — refusing to guess")
+		finish(r, 1)
+	}
+
+	t, err := netconf.Find()
+	if err != nil {
+		r.f("ERROR netconf.Find: %v", err)
+		finish(r, 1)
+	}
+	curIP, curMask, _ := t.Read()
+	if curIP == nodeIP && curMask == adapterMask {
+		r.f("adapter %s already holds %s/%s — nothing to write, NO reboot needed",
+			t.KeyPath, curIP, curMask)
+		finish(r, 0)
+	}
+	r.f("writing adapter IP: %s (currently %q/%q)", nodeIP, curIP, curMask)
+	_, err = netconf.Apply(nodeIP, adapterMask, *force, r.f)
+	if err != nil {
+		// The guard's usual refusal is "the key already holds a different,
+		// non-zero address" — which on this machine means OUR stale address
+		// (Find() proved the key belongs to our MAC). That is exactly the case
+		// force exists for; anything else stays a hard failure.
+		if !*force && strings.Contains(err.Error(), "already holds") {
+			r.f("guard saw a stale address on our own adapter — retrying with force")
+			if _, err2 := netconf.Apply(nodeIP, adapterMask, true, r.f); err2 != nil {
+				r.f("ERROR applying IP even with force: %v", err2)
+				finish(r, 1)
+			}
+		} else {
+			r.f("ERROR applying IP: %v", err)
+			finish(r, 1)
+		}
+	}
+	r.f("adapter IP written. Windows 9x binds it only at boot: REBOOT REQUIRED.")
+	if *doReboot {
+		rebootNow(r)
+	} else {
+		r.f("reboot when ready (or re-run with -reboot), then start the node again.")
+	}
+	finish(r, 0)
+}
