@@ -10,9 +10,12 @@
 //	t98api status   GET  /status    print the status code + body
 //	t98api down     POST /down      node offline, daemon stays up
 //	t98api up       POST /up        node online again
+//	t98api shutdown POST /shutdown  the daemon process exits
 //
-// /shutdown is deliberately absent: it exits the daemon, which is the tray
-// Exit menu's job to exercise last.
+// shutdown was added for g98#59 (Taildrop phase 2): the tray Exit menu
+// remains the everyday path; this is the maintenance swap route — stop a
+// running daemon cleanly from a console so a new build can be started,
+// with no mouse on the tray icon.
 package main
 
 import (
@@ -37,8 +40,10 @@ func main() {
 		method, path = "POST", "/down"
 	case "up":
 		method, path = "POST", "/up"
+	case "shutdown":
+		method, path = "POST", "/shutdown"
 	default:
-		fmt.Println("usage: t98api status|down|up")
+		fmt.Println("usage: t98api status|down|up|shutdown")
 		os.Exit(2)
 	}
 	u, err := url.Parse("http://127.0.0.1:41112" + path)
