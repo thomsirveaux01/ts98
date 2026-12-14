@@ -56,7 +56,7 @@ import (
 	"ts98/internal/tsapi"
 	"ts98/internal/tsconf"
 	"ts98/internal/uplog"
-	"ts98/net/ts98tun"
+	"tailscale.com/net/ts98tun"
 
 	"tailscale.com/client/local"
 	"tailscale.com/ipn/ipnstate"
