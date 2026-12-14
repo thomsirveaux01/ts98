@@ -42,6 +42,7 @@ import (
 	"unsafe"
 
 	"ts98/internal/netconf"
+	"ts98/internal/quit98"
 	"ts98/internal/report"
 	"ts98/internal/spawn"
 )
@@ -273,6 +274,19 @@ func main() {
 	out := fs.String("out", `C:\TS98\T98SETUP.LOG`, "report file")
 	fs.Parse(os.Args[1:])
 	r := &rep{l: report.New(*out)}
+
+	// POLICY (human 2026-12-14, after a Windows ME reboot hung on this very
+	// window): every EXE we ship that can be alive with a console must answer
+	// the session-end query, or it blocks the reboot with the "not responding"
+	// chain. quit98 is that answer: hidden window, TRUE to the query, exit
+	// within a grace period. Setup is the long-lived one here — it waits up to
+	// authBudget for the human to authenticate — so a reboot mid-wait used to
+	// hang the machine on it.
+	q := quit98.Start(quit98.Options{
+		Name: "t98setup",
+		Note: func(s string) { r.f("%s", s) },
+	})
+	r.f(q.Status())
 
 	// 1. the daemon must be running.
 	if _, ok := getStatus(); !ok {
