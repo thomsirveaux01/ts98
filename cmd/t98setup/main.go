@@ -388,8 +388,22 @@ func main() {
 	}
 	curIP, curMask, _ := t.Read()
 	if curIP == nodeIP && curMask == adapterMask {
-		r.f("adapter %s already holds %s/%s — nothing to write, NO reboot needed",
-			t.KeyPath, curIP, curMask)
+		// The registry is a CLAIM; the IP stack is the FACT (netconf's own rule).
+		// A value written without a reboot since sits in the registry while the
+		// live stack keeps dropping frames — seen live on ts98-se-2, 2026-12-14:
+		// "already holds, NO reboot needed" while pings were 100% loss. So the
+		// no-op verdict requires OnStack, not just a matching registry.
+		r.f("adapter %s registry holds %s/%s", t.KeyPath, curIP, curMask)
+		found, iface, mac, oerr := netconf.OnStack(nodeIP)
+		switch {
+		case oerr != nil:
+			r.f("could not check the live stack (%v) — assuming NOT bound: REBOOT REQUIRED", oerr)
+		case found:
+			r.f("and the live stack has it on %s (mac %s) — nothing to write, NO reboot needed",
+				iface, mac)
+		default:
+			r.f("but the LIVE stack does not hold it — the value was written without a reboot since, and 98 binds this only at boot. REBOOT REQUIRED.")
+		}
 		writeRunKey(r)
 		finish(r, 0)
 	}
