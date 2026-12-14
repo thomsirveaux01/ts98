@@ -39,6 +39,9 @@
 #define IDT_IP        4
 #define IDT_EXIT      1
 #define IDT_OPEN      5
+#define IDM_ABOUT     201   /* main-window Help menu */
+
+#include "../gui/version.h"   /* the single source of the shipped version/build */
 #define IDI_TRAY_LIVE 100
 #define IDI_TRAY_OFF  101
 #define WM_TRAYCB     (WM_APP + 1)
@@ -46,7 +49,6 @@
 #define API_ADDR      "127.0.0.1"
 #define API_PORT      41112
 #define NODE_EXE      "C:\\TS98\\TS98.EXE"
-#define WIN_EXE       "C:\\TS98\\TS98WIN.EXE"   /* the main window (g98#67) */
 #define NODE_ARGS     "C:\\TS98\\TS98.EXE --statedir=C:\\TS98\\TS98DSTATE --tun=ts98 -verbose=2"
 #define ENV_DISABLE_SYSPLAN "TS_DISABLE_FEATURE"
 #define ENV_SYSPLAN_VAL      "syspolicy"
@@ -54,7 +56,7 @@
 /* diagnostics: breadcrumb every event to a file (open-write-close, 9x-safe) */
 static void blog(const char *fmt, ...)
 {
-    FILE *f = fopen("C:\\TS98\\TS98TRAY.LOG", "a");
+    FILE *f = fopen("C:\\TS98\\TS98WIN.LOG", "a");
     va_list ap;
     if (!f) return;
     va_start(ap, fmt);
@@ -86,16 +88,14 @@ typedef char tray_struct_is_88_bytes[(sizeof(NOTIFYICONDATA_V1) == 88) ? 1 : -1]
  * contract we want; declare the export ourselves instead of un-hiding a
  * Vista-era struct. */
 __declspec(dllimport) int WINAPI Shell_NotifyIconA(unsigned long, void *);
-/* Same contract for ShellExecuteA (Open TS98, g98#68): declare the export
- * ourselves rather than un-hiding shellapi.h. */
-__declspec(dllimport) int WINAPI ShellExecuteA(void *, const char *, const char *,
-                                               const char *, const char *, int);
 
 static HICON g_icon_live, g_icon_off;
 static int   g_state = -1;   /* -1 unknown, 0 offline, 1 live */
 static char  g_tailnet[80] = "";
 static char  g_ip[46] = "";   /* the node's tailnet IPv4, from self.ips */
 static HANDLE g_hNode = NULL; /* node process handle, if we spawned it */
+static HWND   g_hMain = NULL; /* the main window (g98#69): lives in THIS process;
+                                 closing HIDES it (§13), Exit destroys it */
 static int   g_pending = 0;   /* we spawned the node; it is not online yet */
 static int   g_daemon = 0;    /* the status endpoint answered recently: the
                                * daemon process is up (maybe not Running) */
@@ -284,12 +284,88 @@ static void set_state(HWND hwnd, int state)
     blog("state %d -> %d", g_state, state);
     g_state = state;
     if (state == 1) g_pending = 0;   /* it is up; Connect/Disconnect resume normal duty */
+    if (g_hMain && IsWindow(g_hMain) && IsWindowVisible(g_hMain))
+        InvalidateRect(g_hMain, NULL, TRUE);   /* keep the status line honest */
     /* MEASURED: NIM_MODIFY drops the tooltip on the 4.x shell, so re-register
      * wholesale; re-registering with the pointer on the icon stops tooltips
      * until the next state change (shell-side, self-recovers). */
     fill_nid(hwnd, &nid);
     Shell_NotifyIconA(2 /* NIM_DELETE */, &nid);
     Shell_NotifyIconA(0 /* NIM_ADD */, &nid);
+}
+
+/* The main window (g98#69, rules.md §13): tray and window are one process, the
+ * window is disposable — Close HIDES, the tray menu's Exit is what really goes.
+ * Phase-zero content: a status line plus the version hello; the real node list
+ * comes with the data phase. About is a placeholder until the About page. */
+static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDM_ABOUT) {
+            CHAR text[256];
+            wsprintfA(text,
+                      "TS98\r\n"
+                      "Version %s, build %s\r\n"
+                      "\r\n"
+                      "Tailscale for Windows 95/98/ME.\r\n",
+                      TS98_VERSION, TS98_BUILD);
+            MessageBoxA(hwnd, text, "About TS98", MB_OK | MB_ICONINFORMATION);
+            return 0;
+        }
+        break;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        HFONT font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        HFONT old = (HFONT)SelectObject(hdc, font);
+        CHAR line[160];
+        int y = 16;
+        SetBkMode(hdc, TRANSPARENT);
+        if (g_state == 1 && g_tailnet[0])
+            wsprintfA(line, "Status: connected — %s", g_tailnet);
+        else
+            wsprintfA(line, "Status: %s", (g_state == 0) ? "disconnected" : "unknown");
+        TextOutA(hdc, 16, y, line, (int)lstrlenA(line));
+        y += 20;
+        if (g_ip[0]) {
+            wsprintfA(line, "This node: %s", g_ip);
+            TextOutA(hdc, 16, y, line, (int)lstrlenA(line));
+            y += 20;
+        }
+        wsprintfA(line, "ts98 %s build %s — hello, world.",
+                  TS98_VERSION, TS98_BUILD);
+        TextOutA(hdc, 16, y, line, (int)lstrlenA(line));
+        SelectObject(hdc, old);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_CLOSE:
+        /* §13: closing HIDES. The process (and the node's control) lives on. */
+        ShowWindow(hwnd, SW_HIDE);
+        return 0;
+    }
+    return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+static void open_main_window(void)
+{
+    if (!g_hMain || !IsWindow(g_hMain)) {
+        HMENU menu = CreateMenu();
+        HMENU help = CreatePopupMenu();
+        AppendMenuA(help, MF_STRING, IDM_ABOUT, "About TS98...");
+        AppendMenuA(menu, MF_POPUP, (UINT_PTR)help, "Help");
+        g_hMain = CreateWindowExA(0, "Ts98Main", "TS98", WS_OVERLAPPEDWINDOW,
+                                  CW_USEDEFAULT, CW_USEDEFAULT, 480, 320,
+                                  NULL, menu, GetModuleHandleA(NULL), NULL);
+        if (!g_hMain) {
+            blog("main window create failed err=%lu", (unsigned long)GetLastError());
+            return;
+        }
+    }
+    ShowWindow(g_hMain, SW_SHOWNORMAL);
+    SetForegroundWindow(g_hMain);
+    blog("main window shown");
 }
 
 static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -372,17 +448,14 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (LOWORD(wp) == IDT_OPEN) {
-            /* Open the main window. Phase zero: the window is its own EXE
-             * (TS98WIN.EXE); rules.md §13 may fold it into this process later,
-             * at which point this becomes ShowWindow. */
-            blog("open: %s", WIN_EXE);
-            ShellExecuteA(NULL, "open", WIN_EXE, NULL, NULL, SW_SHOWNORMAL);
+            open_main_window();   /* g98#69: in-process window (§13) */
             return 0;
         }
         if (LOWORD(wp) == IDT_EXIT) {
             post_shutdown();
             if (g_hNode)                   /* covers a node that ignores /shutdown */
                 TerminateProcess(g_hNode, 0);
+            if (g_hMain) DestroyWindow(g_hMain);   /* the window goes with Exit */
             tray_remove(hwnd);
             DestroyWindow(hwnd);
             return 0;
@@ -445,6 +518,17 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     wc.lpfnWndProc = wndproc;
     wc.hInstance = hinst;
     wc.lpszClassName = "Ts98Tray";
+    RegisterClassA(&wc);
+
+    /* the main window's class (g98#69). MEASURED 2026-12-14: without a
+     * background brush the client area is never erased and shows stale
+     * desktop pixels. */
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc   = main_wndproc;
+    wc.hInstance     = hinst;
+    wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.lpszClassName = "Ts98Main";
     RegisterClassA(&wc);
 
     /* hidden 0x0 popup — a real window, never shown, never HWND_MESSAGE */

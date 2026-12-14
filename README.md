@@ -27,8 +27,8 @@ and ran **Age of Empires II LAN mode** between them, over the tailnet.
         v
   tailscale control plane / DERP / peers
 
-  [ TS98TRAY.EXE ]  tray agent: spawns the node hidden at logon, polls the
-                    node's status endpoint, Connect/Disconnect/Exit menu.
+  [ TS98WIN.EXE ]   the app: tray + main window in one process; spawns the node
+                    hidden at logon, polls its status, Connect/Disconnect/Exit/Open TS98.
   [ T98SETUP.EXE ]  one command from "driver installed" to "node online":
                     starts the node, presents the auth URL, writes the
                     adapter IP, sets the tray autostart.
@@ -63,7 +63,7 @@ There is no userspace relay alternative; that option was withdrawn.
 | path | what |
 |---|---|
 | `cmd/t98setup` | the setup tool (auth URL, adapter IP, autostart) |
-| `tray/` | `ts98tray.c` — the tray agent (C, raw Win32) |
+| `tray/` | `ts98win.c` — the app: tray + main window (C, raw Win32) |
 | `internal/` | netconf (adapter registry chain), quit98 (session-end), win32 helpers, spawn, report, uplog |
 | `probe/` | guest-side test probes (file ops, netconf, UDP, API, session-end) |
 | `scripts/` | `make-media98.sh` (install-media assembly), `tailnet-check.sh` (is the node actually online?), guest batch files |

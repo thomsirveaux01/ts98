@@ -23,14 +23,14 @@ rem ===================================================================
 if not exist C:\TS98 md C:\TS98
 
 copy /y D:\TS98.EXE      C:\TS98\TS98.EXE
-copy /y D:\TS98TRAY.EXE  C:\TS98\TS98TRAY.EXE
+copy /y D:\TS98WIN.EXE  C:\TS98\TS98WIN.EXE
 copy /y D:\T98CLI.EXE    C:\TS98\T98CLI.EXE
 copy /y D:\T98SETUP.EXE  C:\TS98\T98SETUP.EXE
 copy /y D:\LICENSE.TXT   C:\TS98\LICENSE.TXT
 copy /y D:\THIRDPTY.TXT  C:\TS98\THIRDPTY.TXT
 
 if not exist C:\TS98\TS98.EXE      goto :miss_d
-if not exist C:\TS98\TS98TRAY.EXE  goto :miss_t
+if not exist C:\TS98\TS98WIN.EXE  goto :miss_t
 if not exist C:\TS98\T98CLI.EXE    goto :miss_c
 if not exist C:\TS98\T98SETUP.EXE  goto :miss_s
 
@@ -61,7 +61,7 @@ goto :end
 echo MISSING: C:\TS98\TS98.EXE - is this the ts98 media?
 goto :end
 :miss_t
-echo MISSING: C:\TS98\TS98TRAY.EXE - is this the ts98 media?
+echo MISSING: C:\TS98\TS98WIN.EXE - is this the ts98 media?
 goto :end
 :miss_c
 echo MISSING: C:\TS98\T98CLI.EXE - is this the ts98 media?

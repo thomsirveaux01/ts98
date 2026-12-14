@@ -213,6 +213,7 @@ func writeRunKey(r *rep) {
 	const keyAllAccess = 0x000F003F
 	adv := syscall.NewLazyDLL("advapi32.dll")
 	create, set, closeK := adv.NewProc("RegCreateKeyExA"), adv.NewProc("RegSetValueExA"), adv.NewProc("RegCloseKey")
+	delV := adv.NewProc("RegDeleteValueA")
 	for _, p := range []*syscall.LazyProc{create, set, closeK} {
 		if err := p.Find(); err != nil {
 			r.f("autostart: %s not found (%v) — start the tray by hand after reboot", p.Name, err)
@@ -220,8 +221,8 @@ func writeRunKey(r *rep) {
 		}
 	}
 	path, _ := syscall.BytePtrFromString(`Software\Microsoft\Windows\CurrentVersion\Run`)
-	name, _ := syscall.BytePtrFromString("TS98 Tray")
-	val := append([]byte(`C:\TS98\TS98TRAY.EXE`), 0) // REG_SZ: one terminating NUL
+	name, _ := syscall.BytePtrFromString("TS98")
+	val := append([]byte(`C:\TS98\TS98WIN.EXE`), 0) // REG_SZ: one terminating NUL
 	var h uintptr
 	// RegCreateKeyExA, not RegOpenKeyExA: the Run key need not exist on a
 	// fresh install, and create-when-missing is exactly the semantics wanted.
@@ -233,6 +234,12 @@ func writeRunKey(r *rep) {
 		return
 	}
 	defer syscall.SyscallN(closeK.Addr(), h)
+	// g98#69: the app is TS98WIN.EXE (tray+window, one process). Remove the
+	// legacy value so a pre-rename install does not autostart a dead path.
+	if legacy, err := syscall.BytePtrFromString("TS98 Tray"); err == nil {
+		syscall.SyscallN(delV.Addr(), h, uintptr(unsafe.Pointer(legacy)))
+		runtime.KeepAlive(legacy)
+	}
 	res, _, _ = syscall.SyscallN(set.Addr(), h, uintptr(unsafe.Pointer(name)), 0, 1 /*REG_SZ*/,
 		uintptr(unsafe.Pointer(&val[0])), uintptr(len(val)))
 	runtime.KeepAlive(val)
@@ -242,7 +249,7 @@ func writeRunKey(r *rep) {
 		r.f("autostart: RegSetValueExA LSTATUS=%d — start the tray by hand after reboot", res)
 		return
 	}
-	r.f(`autostart: Run "TS98 Tray" = C:\TS98\TS98TRAY.EXE (tray starts the node hidden at logon)`)
+	r.f(`autostart: Run "TS98" = C:\TS98\TS98WIN.EXE (starts the node hidden at logon)`)
 }
 
 // ---- reboot (ExitWindowsEx: the only shutdown API 9x has) --------------------
