@@ -38,6 +38,7 @@
 #define IDT_DISCONN   3
 #define IDT_IP        4
 #define IDT_EXIT      1
+#define IDT_OPEN      5
 #define IDI_TRAY_LIVE 100
 #define IDI_TRAY_OFF  101
 #define WM_TRAYCB     (WM_APP + 1)
@@ -45,6 +46,7 @@
 #define API_ADDR      "127.0.0.1"
 #define API_PORT      41112
 #define NODE_EXE      "C:\\TS98\\TS98.EXE"
+#define WIN_EXE       "C:\\TS98\\TS98WIN.EXE"   /* the main window (g98#67) */
 #define NODE_ARGS     "C:\\TS98\\TS98.EXE --statedir=C:\\TS98\\TS98DSTATE --tun=ts98 -verbose=2"
 #define ENV_DISABLE_SYSPLAN "TS_DISABLE_FEATURE"
 #define ENV_SYSPLAN_VAL      "syspolicy"
@@ -84,6 +86,10 @@ typedef char tray_struct_is_88_bytes[(sizeof(NOTIFYICONDATA_V1) == 88) ? 1 : -1]
  * contract we want; declare the export ourselves instead of un-hiding a
  * Vista-era struct. */
 __declspec(dllimport) int WINAPI Shell_NotifyIconA(unsigned long, void *);
+/* Same contract for ShellExecuteA (Open TS98, g98#68): declare the export
+ * ourselves rather than un-hiding shellapi.h. */
+__declspec(dllimport) int WINAPI ShellExecuteA(void *, const char *, const char *,
+                                               const char *, const char *, int);
 
 static HICON g_icon_live, g_icon_off;
 static int   g_state = -1;   /* -1 unknown, 0 offline, 1 live */
@@ -332,6 +338,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             AppendMenuA(hMenu, MF_STRING, IDT_DISCONN,
                         (g_state == 1 || (g_pending && g_hNode))
                             ? "Disconnect" : "Connect");
+            AppendMenuA(hMenu, MF_STRING, IDT_OPEN, "Open TS98");
             AppendMenuA(hMenu, MF_STRING, IDT_EXIT, "Exit");
             /* the documented three-step dance (§9.7) */
             blog("rbuttonup -> menu at %ld,%ld",
@@ -362,6 +369,14 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 g_pending = 1;
                 spawn_node();
             }
+            return 0;
+        }
+        if (LOWORD(wp) == IDT_OPEN) {
+            /* Open the main window. Phase zero: the window is its own EXE
+             * (TS98WIN.EXE); rules.md §13 may fold it into this process later,
+             * at which point this becomes ShowWindow. */
+            blog("open: %s", WIN_EXE);
+            ShellExecuteA(NULL, "open", WIN_EXE, NULL, NULL, SW_SHOWNORMAL);
             return 0;
         }
         if (LOWORD(wp) == IDT_EXIT) {
