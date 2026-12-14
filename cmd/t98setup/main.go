@@ -53,8 +53,7 @@ const (
 	cliExe      = `C:\TS98\T98CLI.EXE`
 	authFile    = `C:\TS98\AUTHURL.TXT`
 	adapterMask = "255.192.0.0" // /10: the whole tailnet on-link, no gateway
-	nagEvery    = 75 * time.Second
-	authBudget  = 15 * time.Minute
+	nagEvery = 75 * time.Second
 )
 
 // apiStatus is the slice of the daemon's /status this tool reads. Field names
@@ -319,9 +318,13 @@ func main() {
 		r.f("node name: %s", nodeName)
 	}
 
-	// 2. auth.
-	r.f("watching for auth (budget %v)…", authBudget)
-	deadline := time.Now().Add(authBudget)
+	// 2. auth. The wait is INDEFINITE: the auth URL stays valid until used or
+	// expired control-side, so giving up on a clock only ever strands the
+	// machine between "node authed" and "adapter configured" — seen live on
+	// ts98-se-2, 2026-12-14 (human authed after the old 15-minute budget,
+	// setup had exited, IP step never ran, node online but 100% loss). The
+	// 75 s re-print keeps the URL in front of whoever walks back by.
+	r.f("watching for auth (indefinitely; the URL is re-shown every 75 s)…")
 	loginTriggered, shown, lastNag := false, "", time.Time{}
 	var st *apiStatus
 	for {
@@ -348,10 +351,6 @@ func main() {
 				printAuthURL(r, st.AuthURL, false) // nag, no second popup
 				lastNag = time.Now()
 			}
-		}
-		if time.Now().After(deadline) {
-			r.f("ERROR timed out waiting for authentication — re-run t98setup after authing")
-			finish(r, 1)
 		}
 		time.Sleep(5 * time.Second)
 	}
