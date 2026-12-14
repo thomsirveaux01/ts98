@@ -39,10 +39,18 @@ echo ============================================================
 echo  Files staged. Starting setup - the auth URL will appear
 echo  below. Open it on ANOTHER machine, authenticate, then come
 echo  back here. Setup waits; nothing else needs to be pressed.
+echo
+echo  To give the node a specific name, run:  D:\INSTALL ts98-2
+echo  (with no argument the node takes this computer's name)
 echo ============================================================
 echo.
 
+if "%1"=="" goto :run
+C:\TS98\T98SETUP.EXE -name %1
+goto :done
+:run
 C:\TS98\T98SETUP.EXE
+:done
 
 echo.
 echo If setup said REBOOT REQUIRED, reboot now. After the reboot

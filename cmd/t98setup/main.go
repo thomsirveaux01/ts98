@@ -294,6 +294,17 @@ func main() {
 		}
 	}
 
+	// The node name is -name only, NOT an interactive prompt: a measured
+	// 2026-12-14 guest run showed fmt.Scanln returning immediately (run
+	// complete in under 5 s, answer treated as empty) — Go-on-98 console
+	// stdin does not block, so a prompt here would silently swallow whatever
+	// the human typed. INSTALL.BAT passes its first argument through as
+	// -name; that is the ask-at-setup path.
+	nodeName := strings.ToLower(strings.TrimSpace(*name))
+	if nodeName != "" {
+		r.f("node name: %s", nodeName)
+	}
+
 	// 2. auth.
 	r.f("watching for auth (budget %v)…", authBudget)
 	deadline := time.Now().Add(authBudget)
@@ -311,7 +322,7 @@ func main() {
 			break
 		}
 		if !loginTriggered && (st.BackendState == "NeedsLogin" || st.BackendState == "NoState") {
-			triggerLogin(r, *name)
+			triggerLogin(r, nodeName)
 			loginTriggered = true
 		}
 		if st.AuthURL != "" {
@@ -331,8 +342,8 @@ func main() {
 		time.Sleep(5 * time.Second)
 	}
 	r.f("backend Running")
-	if *name != "" && strings.ToLower(st.Self.HostName) != *name {
-		applyName(r, *name)
+	if nodeName != "" && strings.ToLower(st.Self.HostName) != nodeName {
+		applyName(r, nodeName)
 	}
 
 	// 3. the adapter's address.
