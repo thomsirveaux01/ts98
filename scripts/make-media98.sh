@@ -6,7 +6,7 @@
 #   TS98MIN.INF   ../ts98-driver/ts98min.inf        (driver install, manual step)
 #   TS98MIN.SYS   prebuilt on the Win2K/VC6 box — this script CANNOT build it,
 #                 so it requires the file (DRIVER_SYS=) and reports its md5.
-#   TS98D.EXE     the node: tailscale-98 fork cmd/tailscaled, --tun=ts98
+#   TS98.EXE      the node: tailscale-98 fork cmd/tailscaled, --tun=ts98
 #   TS98TRAY.EXE  the tray agent (spawns the daemon hidden, autostarts at logon)
 #   T98CLI.EXE    tailscale CLI for the daemon (T98SETUP drives `up` with it)
 #   T98SETUP.EXE  the one command: ensure daemon, auth URL, adapter IP, autostart
@@ -42,7 +42,7 @@ die() { printf 'make-media98: %s\n' "$*" >&2; exit 1; }
 
 # ---- collect -----------------------------------------------------------------
 
-for f in TS98D.EXE TS98TRAY.EXE T98CLI.EXE T98SETUP.EXE; do
+for f in TS98.EXE TS98TRAY.EXE T98CLI.EXE T98SETUP.EXE; do
   [ -f "$EXE_DIR/$f" ] || die "missing $EXE_DIR/$f (build it in the container first)"
   cp "$EXE_DIR/$f" "$MEDIA/$f"
 done
@@ -106,7 +106,7 @@ ls -la "$MEDIA" | tail -n +2
 
 if [ "${GATE:-0}" = "1" ]; then
   command -v python3 >/dev/null || die "GATE=1 but no python3"
-  for f in TS98D.EXE TS98TRAY.EXE T98CLI.EXE T98SETUP.EXE; do
+  for f in TS98.EXE TS98TRAY.EXE T98CLI.EXE T98SETUP.EXE; do
     python3 "$REPO/../workspace/vmprobes_scripts/w98gate.py" "$MEDIA/$f" >/dev/null \
       || die "gate FAILED on $f"
     say "gate ok: $f"

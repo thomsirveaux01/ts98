@@ -7,7 +7,7 @@
 // `ts98 setup`: ONE command that takes a machine from "driver installed" to
 // "node online with its adapter configured".
 //
-//	1. make sure the daemon is running (spawn TS98D.EXE hidden if not)
+//	1. make sure the daemon is running (spawn TS98.EXE hidden if not)
 //	2. auth: trigger login when the backend needs it, then present the URL —
 //	   boxed on the console, repeated every 75 s, written to AUTHURL.TXT,
 //	   optionally in a MessageBox (-popup) — and WAIT. There is deliberately
@@ -49,7 +49,7 @@ import (
 
 const (
 	apiBase     = "http://127.0.0.1:41112"
-	daemonExe   = `C:\TS98\TS98D.EXE`
+	daemonExe   = `C:\TS98\TS98.EXE`
 	cliExe      = `C:\TS98\T98CLI.EXE`
 	authFile    = `C:\TS98\AUTHURL.TXT`
 	adapterMask = "255.192.0.0" // /10: the whole tailnet on-link, no gateway
@@ -104,7 +104,7 @@ func getStatus() (st *apiStatus, ok bool) {
 // is the honest source anyway.
 
 func spawnDaemon(r *rep) error {
-	os.Setenv("TS_DISABLE_FEATURE", "syspolicy") // parity with RUNTS98D2.BAT
+	os.Setenv("TS_DISABLE_FEATURE", "syspolicy") // parity with earlier launch scripts
 	c := &spawn.Cmd{
 		Path:    daemonExe,
 		Args:    []string{"--statedir=C:\\TS98\\TS98DSTATE", "--tun=ts98", "-verbose=2"},
@@ -291,7 +291,7 @@ func main() {
 	if _, ok := getStatus(); !ok {
 		r.f("daemon not answering on %s — spawning it hidden", apiBase)
 		if err := spawnDaemon(r); err != nil {
-			r.f("ERROR spawning daemon: %v — start it first (RUNTS98D2.BAT) and re-run", err)
+			r.f("ERROR spawning daemon: %v — start it first and re-run", err)
 			finish(r, 1)
 		}
 		deadline := time.Now().Add(90 * time.Second)

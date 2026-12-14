@@ -22,14 +22,14 @@ rem ===================================================================
 
 if not exist C:\TS98 md C:\TS98
 
-copy /y D:\TS98D.EXE     C:\TS98\TS98D.EXE
+copy /y D:\TS98.EXE      C:\TS98\TS98.EXE
 copy /y D:\TS98TRAY.EXE  C:\TS98\TS98TRAY.EXE
 copy /y D:\T98CLI.EXE    C:\TS98\T98CLI.EXE
 copy /y D:\T98SETUP.EXE  C:\TS98\T98SETUP.EXE
 copy /y D:\LICENSE.TXT   C:\TS98\LICENSE.TXT
 copy /y D:\THIRDPTY.TXT  C:\TS98\THIRDPTY.TXT
 
-if not exist C:\TS98\TS98D.EXE     goto :miss_d
+if not exist C:\TS98\TS98.EXE      goto :miss_d
 if not exist C:\TS98\TS98TRAY.EXE  goto :miss_t
 if not exist C:\TS98\T98CLI.EXE    goto :miss_c
 if not exist C:\TS98\T98SETUP.EXE  goto :miss_s
@@ -58,7 +58,7 @@ echo the tray icon appears by itself and the node starts with it.
 goto :end
 
 :miss_d
-echo MISSING: C:\TS98\TS98D.EXE - is this the ts98 media?
+echo MISSING: C:\TS98\TS98.EXE - is this the ts98 media?
 goto :end
 :miss_t
 echo MISSING: C:\TS98\TS98TRAY.EXE - is this the ts98 media?

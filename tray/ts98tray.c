@@ -5,13 +5,13 @@
  * offers Connect/Disconnect (node lifecycle) and Exit (tray + node) from the
  * right-click menu.
  *
- * The node is the tailscaled-mode daemon TS98D.EXE (--tun=ts98), whose
+ * The node is the tailscaled-mode daemon TS98.EXE (--tun=ts98), whose
  * go98-patch trayapi9x.go serves this same 41112 schema:
  *   GET  /status    the status JSON (self.online drives the icon)
  *   POST /down      node offline, daemon keeps running  (Disconnect)
  *   POST /up        node online again                  (Connect, daemon up)
  *   POST /shutdown  daemon process exits               (Exit)
- * Connect with no daemon running spawns TS98D.EXE hidden.
+ * Connect with no daemon running spawns TS98.EXE hidden.
  *
  * Built to the Shell 4.x contract (win9x-win32-apps skill §9):
  *   - hand-written 88-byte tray struct (cbSize pins the layout, §9.1)
@@ -44,8 +44,8 @@
 #define POLL_MS       5000
 #define API_ADDR      "127.0.0.1"
 #define API_PORT      41112
-#define NODE_EXE      "C:\\TS98\\TS98D.EXE"
-#define NODE_ARGS     "C:\\TS98\\TS98D.EXE --statedir=C:\\TS98\\TS98DSTATE --tun=ts98 -verbose=2"
+#define NODE_EXE      "C:\\TS98\\TS98.EXE"
+#define NODE_ARGS     "C:\\TS98\\TS98.EXE --statedir=C:\\TS98\\TS98DSTATE --tun=ts98 -verbose=2"
 #define ENV_DISABLE_SYSPLAN "TS_DISABLE_FEATURE"
 #define ENV_SYSPLAN_VAL      "syspolicy"
 
@@ -228,8 +228,8 @@ static void spawn_node(void)
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
     memset(&pi, 0, sizeof(pi));
-    /* parity with RUNTS98D2.BAT: the syspolicy env var the launch script
-     * always sets (redundant since the g98#46 guard, kept for exact parity) */
+    /* the syspolicy env var earlier launch scripts always set (redundant
+     * since the g98#46 guard, kept for parity with existing installs) */
     SetEnvironmentVariableA(ENV_DISABLE_SYSPLAN, ENV_SYSPLAN_VAL);
     if (CreateProcessA(NODE_EXE, NODE_ARGS, NULL, NULL, FALSE,
                        CREATE_NO_WINDOW, NULL, "C:\\TS98", &si, &pi)) {
