@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"syscall"
@@ -62,7 +63,8 @@ type apiStatus struct {
 	AuthURL      string   `json:"authUrl"`
 	IPs          []string `json:"ips"`
 	Self         struct {
-		IPs []string `json:"ips"`
+		HostName string   `json:"hostName"`
+		IPs      []string `json:"ips"`
 	} `json:"self"`
 }
 
@@ -120,12 +122,38 @@ func spawnDaemon(r *rep) error {
 // makes the control plane hand out the AuthURL. `tailscale up` is exactly that
 // call (EditPrefs WantRunning=true); fire-and-forget — its own console output
 // is redundant with this tool's boxed URL, and it exits when the login does.
-func triggerLogin(r *rep) {
-	r.f("backend needs login — running T98CLI up to request an auth URL")
-	c := &spawn.Cmd{Path: cliExe, Args: []string{"up"}, Dir: `C:\TS98`, Console: true}
+// A -name rides along as `up --hostname`, which the CLI validates (DNS rules)
+// and folds into the profile prefs.
+func triggerLogin(r *rep, name string) {
+	args := []string{"up"}
+	if name != "" {
+		args = append(args, "--hostname", name)
+	}
+	r.f("backend needs login — running T98CLI %s to request an auth URL", strings.Join(args, " "))
+	c := &spawn.Cmd{Path: cliExe, Args: args, Dir: `C:\TS98`, Console: true}
 	if _, err := c.Start(); err != nil {
 		r.f("T98CLI up failed to start: %v — is %s present?", err, cliExe)
 	}
+}
+
+// applyName runs `up --hostname` against a RUNNING node — the same call the
+// login trigger uses, which on an authenticated backend just updates prefs and
+// propagates. Synchronous, and the result is verified against a fresh status
+// fetch rather than assumed.
+func applyName(r *rep, name string) {
+	r.f("applying node name %q (up --hostname)", name)
+	cmd := exec.Command(cliExe, "up", "--hostname", name)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		r.f("T98CLI up --hostname failed: %v — output: %s", err, strings.TrimSpace(string(out)))
+		return
+	}
+	if st, ok := getStatus(); ok && strings.ToLower(st.Self.HostName) == name {
+		r.f("node name is now %s", st.Self.HostName)
+		return
+	}
+	r.f("WARNING: the node does not report the name %q yet — it may take a moment, "+
+		"or the CLI rejected it (check T98SETUP.LOG and the admin console)", name)
 }
 
 // ---- the auth URL presentation (same contract as the tsnet-era setup) -------
@@ -239,6 +267,7 @@ func rebootNow(r *rep) {
 func main() {
 	fs := flag.NewFlagSet("t98setup", flag.ContinueOnError)
 	popup := fs.Bool("popup", false, "also show the auth URL in a dialog box")
+	name := fs.String("name", "", "node name to use (default: this machine's computer name)")
 	force := fs.Bool("force", false, "write the adapter IP even if the guard refuses")
 	doReboot := fs.Bool("reboot", false, "reboot immediately after writing the adapter IP")
 	out := fs.String("out", `C:\TS98\T98SETUP.LOG`, "report file")
@@ -282,7 +311,7 @@ func main() {
 			break
 		}
 		if !loginTriggered && (st.BackendState == "NeedsLogin" || st.BackendState == "NoState") {
-			triggerLogin(r)
+			triggerLogin(r, *name)
 			loginTriggered = true
 		}
 		if st.AuthURL != "" {
@@ -302,6 +331,9 @@ func main() {
 		time.Sleep(5 * time.Second)
 	}
 	r.f("backend Running")
+	if *name != "" && strings.ToLower(st.Self.HostName) != *name {
+		applyName(r, *name)
+	}
 
 	// 3. the adapter's address.
 	nodeIP := ""

@@ -80,6 +80,8 @@ sed 's/\r$//' "$REPO/scripts/guest/INSTALLD.BAT" | sed 's/$/\r/' > "$MEDIA/INSTA
   echo "     open it on ANOTHER device (this machine's browser cannot load"
   echo "     the site), authenticate, and come back. Setup configures the"
   echo "     adapter and says whether a reboot is needed."
+  echo "     The node takes this machine's computer name; to choose a name"
+  echo "     instead, run  C:\\TS98\\T98SETUP.EXE -name <name>  after INSTALL."
   echo "  3. Reboot when told to. After that the tray icon appears by"
   echo "     itself at logon and starts the node hidden — no windows."
   echo
