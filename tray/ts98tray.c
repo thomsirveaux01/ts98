@@ -28,6 +28,7 @@
 
 #define IDT_STATUS    2
 #define IDT_DISCONN   3
+#define IDT_IP        4
 #define IDT_EXIT      1
 #define IDI_TRAY_LIVE 100
 #define IDI_TRAY_OFF  101
@@ -77,6 +78,7 @@ __declspec(dllimport) int WINAPI Shell_NotifyIconA(unsigned long, void *);
 static HICON g_icon_live, g_icon_off;
 static int   g_state = -1;   /* -1 unknown, 0 offline, 1 live */
 static char  g_tailnet[80] = "";
+static char  g_ip[46] = "";   /* the node's tailnet IPv4, from self.ips */
 static HANDLE g_hNode = NULL; /* node process handle, if we spawned it */
 static int   g_pending = 0;   /* we spawned the node; it is not online yet */
 static UINT  g_msgTaskbar = 0; /* RegisterWindowMessageA("TaskbarCreated") */
@@ -129,6 +131,19 @@ static int poll_status(void)
     if (!self) return 0;
     on = strstr(self, "\"online\":true");
     if (on && on - self < 300) result = 1;
+    /* the node's own tailnet IPv4: first entry of self.ips */
+    {
+        char *ips = strstr(self, "\"ips\":[\"");
+        if (ips) {
+            char *v = ips + 8, *end = strchr(v, '"');
+            if (end) {
+                int len = (int)(end - v);
+                if (len > (int)sizeof(g_ip) - 1) len = sizeof(g_ip) - 1;
+                memcpy(g_ip, v, len);
+                g_ip[len] = 0;
+            }
+        }
+    }
     /* tailnet name = the dnsName suffix after the first dot (self.dnsName
      * is the first dnsName in the document — self precedes peers) */
     {
@@ -203,20 +218,13 @@ static void spawn_node(void)
     }
 }
 
-static void set_state(HWND hwnd, int state)
+/* Hover tooltip: node identity, tailnet, connection status. */
+static void build_tip(char *out, int size)
 {
-    NOTIFYICONDATA_V1 nid;
-    if (state == g_state) return;
-    blog("state %d -> %d", g_state, state);
-    g_state = state;
-    if (state == 1) g_pending = 0;   /* it is up; Connect/Disconnect resume normal duty */
-    memset(&nid, 0, sizeof(nid));
-    nid.cbSize = sizeof(nid);
-    nid.hWnd = hwnd;
-    nid.uID = 1;
-    nid.uFlags = TNIF_ICON;
-    nid.hIcon = state ? g_icon_live : g_icon_off;
-    Shell_NotifyIconA(1 /* NIM_MODIFY */, &nid);
+    if (g_state == 1 && g_tailnet[0])
+        snprintf(out, size, "ts98 - %s (connected)", g_tailnet);
+    else
+        lstrcpynA(out, "ts98 - disconnected", size);
 }
 
 static void fill_nid(HWND hwnd, NOTIFYICONDATA_V1 *nid)
@@ -228,7 +236,7 @@ static void fill_nid(HWND hwnd, NOTIFYICONDATA_V1 *nid)
     nid->uFlags = TNIF_MESSAGE | TNIF_ICON | TNIF_TIP;
     nid->uCallbackMessage = WM_TRAYCB;
     nid->hIcon = g_state ? g_icon_live : g_icon_off;
-    lstrcpynA(nid->szTip, "ts98", 64);
+    build_tip(nid->szTip, sizeof(nid->szTip));
 }
 
 static void tray_remove(HWND hwnd)
@@ -236,6 +244,21 @@ static void tray_remove(HWND hwnd)
     NOTIFYICONDATA_V1 nid;
     fill_nid(hwnd, &nid);
     Shell_NotifyIconA(2 /* NIM_DELETE */, &nid);
+}
+
+static void set_state(HWND hwnd, int state)
+{
+    NOTIFYICONDATA_V1 nid;
+    if (state == g_state) return;
+    blog("state %d -> %d", g_state, state);
+    g_state = state;
+    if (state == 1) g_pending = 0;   /* it is up; Connect/Disconnect resume normal duty */
+    /* MEASURED: NIM_MODIFY drops the tooltip on the 4.x shell, so re-register
+     * wholesale; re-registering with the pointer on the icon stops tooltips
+     * until the next state change (shell-side, self-recovers). */
+    fill_nid(hwnd, &nid);
+    Shell_NotifyIconA(2 /* NIM_DELETE */, &nid);
+    Shell_NotifyIconA(0 /* NIM_ADD */, &nid);
 }
 
 static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -274,6 +297,9 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     lstrcatA(line, "disconnected");
                 }
                 AppendMenuA(hMenu, MF_STRING | MF_GRAYED, IDT_STATUS, line);
+                /* the node's tailnet IP, grayed; stale once disconnected */
+                if (g_state == 1 && g_ip[0])
+                    AppendMenuA(hMenu, MF_STRING | MF_GRAYED, IDT_IP, g_ip);
                 AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
             }
             /* the middle item toggles the node: Disconnect stops it, Connect
