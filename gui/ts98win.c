@@ -78,6 +78,9 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE prev, LPSTR cmdline, int show)
     wc.lpfnWndProc   = wndproc;
     wc.hInstance     = hinst;
     wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
+    // Without a background brush the client area is never erased and shows
+    // stale desktop pixels (measured on ts98-dev, 2026-12-14).
+    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     wc.lpszClassName = g_class;
     if (!RegisterClassA(&wc))
         return 1;
