@@ -1,9 +1,17 @@
 /* ts98tray.c — tray agent for the ts98 node.
  *
- * Polls the node's LocalAPI (127.0.0.1:41112 /status) over a raw ws2_32
+ * Polls the node's status API (127.0.0.1:41112 /status) over a raw ws2_32
  * loopback socket, swaps the tray icon when the connection state changes, and
  * offers Connect/Disconnect (node lifecycle) and Exit (tray + node) from the
  * right-click menu.
+ *
+ * The node is the tailscaled-mode daemon TS98D.EXE (--tun=ts98), whose
+ * go98-patch trayapi9x.go serves this same 41112 schema:
+ *   GET  /status    the status JSON (self.online drives the icon)
+ *   POST /down      node offline, daemon keeps running  (Disconnect)
+ *   POST /up        node online again                  (Connect, daemon up)
+ *   POST /shutdown  daemon process exits               (Exit)
+ * Connect with no daemon running spawns TS98D.EXE hidden.
  *
  * Built to the Shell 4.x contract (win9x-win32-apps skill §9):
  *   - hand-written 88-byte tray struct (cbSize pins the layout, §9.1)
@@ -36,8 +44,10 @@
 #define POLL_MS       5000
 #define API_ADDR      "127.0.0.1"
 #define API_PORT      41112
-#define NODE_EXE      "C:\\TS98\\TS98.EXE"
-#define NODE_ARGS     "C:\\TS98\\TS98.EXE up -tun"
+#define NODE_EXE      "C:\\TS98\\TS98D.EXE"
+#define NODE_ARGS     "C:\\TS98\\TS98D.EXE --statedir=C:\\TS98\\TS98DSTATE --tun=ts98 -verbose=2"
+#define ENV_DISABLE_SYSPLAN "TS_DISABLE_FEATURE"
+#define ENV_SYSPLAN_VAL      "syspolicy"
 
 /* diagnostics: breadcrumb every event to a file (open-write-close, 9x-safe) */
 static void blog(const char *fmt, ...)
@@ -81,6 +91,8 @@ static char  g_tailnet[80] = "";
 static char  g_ip[46] = "";   /* the node's tailnet IPv4, from self.ips */
 static HANDLE g_hNode = NULL; /* node process handle, if we spawned it */
 static int   g_pending = 0;   /* we spawned the node; it is not online yet */
+static int   g_daemon = 0;    /* the status endpoint answered recently: the
+                               * daemon process is up (maybe not Running) */
 static UINT  g_msgTaskbar = 0; /* RegisterWindowMessageA("TaskbarCreated") */
 
 static int poll_status(void)
@@ -103,10 +115,12 @@ static int poll_status(void)
     sa.sin_addr.s_addr = inet_addr(API_ADDR);
 
     if (connect(s, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
-        /* connection refused = node not running; that is a normal answer */
+        /* connection refused = daemon not running; that is a normal answer */
         closesocket(s);
+        g_daemon = 0;
         return -1;
     }
+    g_daemon = 1;   /* anything that answers means the process is up */
     {
         const char *req = "GET /status HTTP/1.0\r\n\r\n";
         if (send(s, req, (int)strlen(req), 0) <= 0) { closesocket(s); return 0; }
@@ -165,13 +179,16 @@ static int poll_status(void)
     return result;
 }
 
-/* fire-and-forget POST /shutdown — the node answers then exits (its handler
- * os.Exit(0)s after a 500 ms grace). */
-static void post_shutdown(void)
+/* fire-and-forget POST to one of the daemon's lifecycle endpoints. The path
+ * decides the meaning: /down and /up flip WantRunning (the daemon KEEPS
+ * RUNNING — Disconnect is the node going offline, not the process), /shutdown
+ * makes the daemon exit (its handler os.Exit(0)s after a 500 ms grace). */
+static void post_cmd(const char *path, const char *what)
 {
     SOCKET s;
     struct sockaddr_in sa;
     char buf[256];
+    char req[128];
     int n;
     DWORD to = 2000;
     s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -183,15 +200,20 @@ static void post_shutdown(void)
     sa.sin_port = htons(API_PORT);
     sa.sin_addr.s_addr = inet_addr(API_ADDR);
     if (connect(s, (struct sockaddr *)&sa, sizeof(sa)) == 0) {
-        const char *req = "POST /shutdown HTTP/1.0\r\nContent-Length: 0\r\n\r\n";
+        snprintf(req, sizeof(req), "POST %s HTTP/1.0\r\nContent-Length: 0\r\n\r\n", path);
         send(s, req, (int)strlen(req), 0);
         n = recv(s, buf, sizeof(buf) - 1, 0);
-        if (n > 0) { buf[n] = 0; blog("shutdown ack: %.40s", buf); }
+        if (n > 0) { buf[n] = 0; blog("%s ack: %.40s", what, buf); }
     } else {
-        blog("shutdown: node not reachable");
+        blog("%s: daemon not reachable", what);
+        g_daemon = 0;
     }
     closesocket(s);
 }
+
+#define post_shutdown() post_cmd("/shutdown", "shutdown")
+#define post_down()     post_cmd("/down", "down")
+#define post_up()       post_cmd("/up", "up")
 
 /* Launch the node with no window. Caller must have checked the node is not
  * already running or coming up (g_pending). */
@@ -206,6 +228,9 @@ static void spawn_node(void)
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
     memset(&pi, 0, sizeof(pi));
+    /* parity with RUNTS98D2.BAT: the syspolicy env var the launch script
+     * always sets (redundant since the g98#46 guard, kept for exact parity) */
+    SetEnvironmentVariableA(ENV_DISABLE_SYSPLAN, ENV_SYSPLAN_VAL);
     if (CreateProcessA(NODE_EXE, NODE_ARGS, NULL, NULL, FALSE,
                        CREATE_NO_WINDOW, NULL, "C:\\TS98", &si, &pi)) {
         if (g_hNode) CloseHandle(g_hNode);   /* prior handle, if any */
@@ -323,12 +348,16 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         blog("cmd w=%lx", (unsigned long)wp);
         if (LOWORD(wp) == IDT_DISCONN) {
             if (g_state == 1) {
-                post_shutdown();   /* the poll flips the icon within 5 s */
+                post_down();       /* node offline, daemon stays up; the poll
+                                    * flips the icon within 5 s */
             } else if (g_pending && g_hNode) {
                 /* still coming up: stop it rather than double-spawn */
                 TerminateProcess(g_hNode, 0);
                 g_pending = 0;
                 blog("pending: node terminated");
+            } else if (g_daemon) {
+                /* daemon up, node Stopped (a Disconnect happened earlier) */
+                post_up();
             } else if (!g_pending) {
                 g_pending = 1;
                 spawn_node();
