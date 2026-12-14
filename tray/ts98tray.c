@@ -79,6 +79,7 @@ static int   g_state = -1;   /* -1 unknown, 0 offline, 1 live */
 static char  g_tailnet[80] = "";
 static HANDLE g_hNode = NULL; /* node process handle, if we spawned it */
 static int   g_pending = 0;   /* we spawned the node; it is not online yet */
+static UINT  g_msgTaskbar = 0; /* RegisterWindowMessageA("TaskbarCreated") */
 
 /* 1 = live tailnet connection; 0 = node answering but not live (starting,
  * or offline); -1 = node not reachable (nothing listening). */
@@ -231,8 +232,26 @@ static void fill_nid(HWND hwnd, NOTIFYICONDATA_V1 *nid)
     lstrcpynA(nid->szTip, "ts98", 64);
 }
 
+/* Phase 1.4: remove the icon on every exit path (Exit menu, shutdown). */
+static void tray_remove(HWND hwnd)
+{
+    NOTIFYICONDATA_V1 nid;
+    fill_nid(hwnd, &nid);
+    Shell_NotifyIconA(2 /* NIM_DELETE */, &nid);
+}
+
 static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    /* Phase 1.4 (§9.6): Explorer restarting broadcasts TaskbarCreated;
+     * assume every icon we added is gone and add it again. */
+    if (msg == g_msgTaskbar) {
+        NOTIFYICONDATA_V1 nid;
+        blog("TaskbarCreated -> re-adding icon");
+        fill_nid(hwnd, &nid);
+        Shell_NotifyIconA(0 /* NIM_ADD */, &nid);
+        return 0;
+    }
+
     switch (msg) {
     case WM_TIMER: {
         int st = poll_status();
@@ -296,16 +315,20 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (LOWORD(wp) == IDT_EXIT) {
-            NOTIFYICONDATA_V1 nid;
             post_shutdown();               /* graceful first */
             if (g_hNode)                   /* then the hard way */
                 TerminateProcess(g_hNode, 0);
-            fill_nid(hwnd, &nid);
-            Shell_NotifyIconA(2 /* NIM_DELETE */, &nid);
+            tray_remove(hwnd);
             DestroyWindow(hwnd);
             return 0;
         }
         break;
+
+    case WM_QUERYENDSESSION:
+        /* OS shutdown/restart: drop the icon before the session ends (a
+         * hidden popup receives WM_QUERYENDSESSION on 98 SE — measured). */
+        tray_remove(hwnd);
+        return TRUE;
 
     case WM_DESTROY:
         PostQuitMessage(0);
@@ -322,10 +345,24 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     WSADATA wsa;
     MSG msg;
 
+    /* Phase 1.4: single instance — a second launch exits silently before it
+     * can spawn a second node or fight over the icon. */
+    {
+        HANDLE hOne = CreateMutexA(NULL, FALSE, "Ts98TraySingleton");
+        (void)hOne;   /* kept alive for process lifetime by design */
+        if (GetLastError() == ERROR_ALREADY_EXISTS) {
+            blog("second instance: exiting");
+            return 0;
+        }
+    }
+
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
         MessageBoxA(NULL, "WSAStartup failed", "ts98tray", MB_OK | MB_ICONERROR);
         return 1;
     }
+
+    /* §9.5: the numeric value changes run to run — always register it. */
+    g_msgTaskbar = RegisterWindowMessageA("TaskbarCreated");
 
     memset(&wc, 0, sizeof(wc));
     wc.lpfnWndProc = wndproc;
@@ -366,11 +403,9 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
 
     fill_nid(hwnd, &nid);
     if (!Shell_NotifyIconA(0 /* NIM_ADD */, &nid)) {
-        blog("NIM_ADD FAILED");
-        /* Phase 1.4 adds the TaskbarCreated retry. For now, say so loudly. */
-        MessageBoxA(NULL, "Shell_NotifyIconA(NIM_ADD) failed", "ts98tray",
-                    MB_OK | MB_ICONERROR);
-        return 1;
+        /* §9.6: a failed add is the boot race with Explorer — the icon comes
+         * back on the TaskbarCreated broadcast instead of a modal here. */
+        blog("NIM_ADD failed; waiting for TaskbarCreated");
     }
 
     SetTimer(hwnd, 1, POLL_MS, NULL);
