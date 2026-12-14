@@ -1,8 +1,9 @@
-/* ts98tray.c — Phase 1.2: tray agent with live/offline icon flip.
+/* ts98tray.c — tray agent for the ts98 node.
  *
  * Polls the node's LocalAPI (127.0.0.1:41112 /status) over a raw ws2_32
- * loopback socket and swaps the tray icon when the connection state changes.
- * Right-click -> Exit removes the icon and quits.
+ * loopback socket, swaps the tray icon when the connection state changes, and
+ * offers Connect/Disconnect (node lifecycle) and Exit (tray + node) from the
+ * right-click menu.
  *
  * Built to the Shell 4.x contract (win9x-win32-apps skill §9):
  *   - hand-written 88-byte tray struct (cbSize pins the layout, §9.1)
@@ -34,7 +35,6 @@
 #define POLL_MS       5000
 #define API_ADDR      "127.0.0.1"
 #define API_PORT      41112
-/* CREATE_NO_WINDOW comes from the headers (0x08000000) */
 #define NODE_EXE      "C:\\TS98\\TS98.EXE"
 #define NODE_ARGS     "C:\\TS98\\TS98.EXE up -tun"
 
@@ -81,8 +81,6 @@ static HANDLE g_hNode = NULL; /* node process handle, if we spawned it */
 static int   g_pending = 0;   /* we spawned the node; it is not online yet */
 static UINT  g_msgTaskbar = 0; /* RegisterWindowMessageA("TaskbarCreated") */
 
-/* 1 = live tailnet connection; 0 = node answering but not live (starting,
- * or offline); -1 = node not reachable (nothing listening). */
 static int poll_status(void)
 {
     SOCKET s;
@@ -140,10 +138,11 @@ static int poll_status(void)
             if (dot) {
                 char *end = strchr(dot + 1, '"'), *t = dot + 1;
                 if (end) {
-                    int n = (int)(end - t);
-                    if (n > (int)sizeof(g_tailnet) - 1) n = sizeof(g_tailnet) - 1;
-                    memcpy(g_tailnet, t, n);
-                    g_tailnet[n] = 0;
+                    int len = (int)(end - t);
+                    if (len > 0 && t[len - 1] == '.') len--;   /* dnsName is FQDN-form, trailing dot */
+                    if (len > (int)sizeof(g_tailnet) - 1) len = sizeof(g_tailnet) - 1;
+                    memcpy(g_tailnet, t, len);
+                    g_tailnet[len] = 0;
                 }
             }
         }
@@ -171,7 +170,7 @@ static void post_shutdown(void)
     if (connect(s, (struct sockaddr *)&sa, sizeof(sa)) == 0) {
         const char *req = "POST /shutdown HTTP/1.0\r\nContent-Length: 0\r\n\r\n";
         send(s, req, (int)strlen(req), 0);
-        n = recv(s, buf, sizeof(buf) - 1, 0);   /* drain the ack */
+        n = recv(s, buf, sizeof(buf) - 1, 0);
         if (n > 0) { buf[n] = 0; blog("shutdown ack: %.40s", buf); }
     } else {
         blog("shutdown: node not reachable");
@@ -179,8 +178,8 @@ static void post_shutdown(void)
     closesocket(s);
 }
 
-/* launch the node with no window at all (Phase 1.3: this is what retires
- * the DOS box). Caller must have checked the node is not already running. */
+/* Launch the node with no window. Caller must have checked the node is not
+ * already running or coming up (g_pending). */
 static void spawn_node(void)
 {
     STARTUPINFOA si;
@@ -188,13 +187,13 @@ static void spawn_node(void)
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
     /* MEASURED on ts98-dev: CREATE_NO_WINDOW alone is IGNORED by the 98
-     * console — the node's box appeared anyway. The STARTUPINFO route is
-     * the documented mechanism for a console child with no window. */
+     * console; STARTF_USESHOWWINDOW/SW_HIDE is what actually hides it. */
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
     memset(&pi, 0, sizeof(pi));
     if (CreateProcessA(NODE_EXE, NODE_ARGS, NULL, NULL, FALSE,
                        CREATE_NO_WINDOW, NULL, "C:\\TS98", &si, &pi)) {
+        if (g_hNode) CloseHandle(g_hNode);   /* prior handle, if any */
         g_hNode = pi.hProcess;
         CloseHandle(pi.hThread);
         blog("spawned node pid-handle=%p", (unsigned long)(uintptr_t)g_hNode);
@@ -223,7 +222,7 @@ static void set_state(HWND hwnd, int state)
 static void fill_nid(HWND hwnd, NOTIFYICONDATA_V1 *nid)
 {
     memset(nid, 0, sizeof(*nid));
-    nid->cbSize = sizeof(*nid);              /* 88 */
+    nid->cbSize = sizeof(*nid);
     nid->hWnd = hwnd;
     nid->uID = 1;
     nid->uFlags = TNIF_MESSAGE | TNIF_ICON | TNIF_TIP;
@@ -232,7 +231,6 @@ static void fill_nid(HWND hwnd, NOTIFYICONDATA_V1 *nid)
     lstrcpynA(nid->szTip, "ts98", 64);
 }
 
-/* Phase 1.4: remove the icon on every exit path (Exit menu, shutdown). */
 static void tray_remove(HWND hwnd)
 {
     NOTIFYICONDATA_V1 nid;
@@ -242,8 +240,8 @@ static void tray_remove(HWND hwnd)
 
 static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
-    /* Phase 1.4 (§9.6): Explorer restarting broadcasts TaskbarCreated;
-     * assume every icon we added is gone and add it again. */
+    /* Explorer restarting broadcasts TaskbarCreated; assume every icon we
+     * added is gone and add them again (§9.6). */
     if (msg == g_msgTaskbar) {
         NOTIFYICONDATA_V1 nid;
         blog("TaskbarCreated -> re-adding icon");
@@ -260,7 +258,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 
     case WM_TRAYCB:
-        blog("cb w=%lx l=%lx", (unsigned long)wp, (unsigned long)lp);
+        /* TODO(phase 2): left-click opens the main window. */
         if (LOWORD(lp) == WM_RBUTTONUP || LOWORD(lp) == WM_RBUTTONDBLCLK) {
             POINT pt;
             HMENU hMenu;
@@ -278,22 +276,20 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 AppendMenuA(hMenu, MF_STRING | MF_GRAYED, IDT_STATUS, line);
                 AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
             }
-            /* the middle item is the node's state toggle (human 2026-12-13):
-             * connected -> "Disconnect" (node exits, tray stays, icon goes gray);
-             * disconnected -> "Connect" (relaunch the node hidden). */
+            /* the middle item toggles the node: Disconnect stops it, Connect
+             * relaunches it hidden (human ruling 2026-12-13). */
             AppendMenuA(hMenu, MF_STRING, IDT_DISCONN,
                         (g_state == 1 || (g_pending && g_hNode))
                             ? "Disconnect" : "Connect");
             AppendMenuA(hMenu, MF_STRING, IDT_EXIT, "Exit");
             /* the documented three-step dance (§9.7) */
-            blog("rbuttonup -> menu at %ld,%ld", (unsigned long)pt.x);
+            blog("rbuttonup -> menu at %ld,%ld",
+                 (unsigned long)pt.x, (unsigned long)pt.y);
             SetForegroundWindow(hwnd);
             TrackPopupMenu(hMenu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, NULL);
             blog("after TrackPopupMenu");
             PostMessageA(hwnd, WM_NULL, 0, 0);
             DestroyMenu(hMenu);
-        } else if (LOWORD(lp) == WM_LBUTTONUP || LOWORD(lp) == WM_LBUTTONDBLCLK) {
-            /* Phase 2: this opens the main window. Ignored for now. */
         }
         return 0;
 
@@ -301,8 +297,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         blog("cmd w=%lx", (unsigned long)wp);
         if (LOWORD(wp) == IDT_DISCONN) {
             if (g_state == 1) {
-                /* node goes down; the poll flips the icon within 5 s */
-                post_shutdown();
+                post_shutdown();   /* the poll flips the icon within 5 s */
             } else if (g_pending && g_hNode) {
                 /* still coming up: stop it rather than double-spawn */
                 TerminateProcess(g_hNode, 0);
@@ -310,13 +305,13 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 blog("pending: node terminated");
             } else if (!g_pending) {
                 g_pending = 1;
-                spawn_node();   /* hidden; the poll flips the icon when online */
+                spawn_node();
             }
             return 0;
         }
         if (LOWORD(wp) == IDT_EXIT) {
-            post_shutdown();               /* graceful first */
-            if (g_hNode)                   /* then the hard way */
+            post_shutdown();
+            if (g_hNode)                   /* covers a node that ignores /shutdown */
                 TerminateProcess(g_hNode, 0);
             tray_remove(hwnd);
             DestroyWindow(hwnd);
@@ -325,8 +320,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         break;
 
     case WM_QUERYENDSESSION:
-        /* OS shutdown/restart: drop the icon before the session ends (a
-         * hidden popup receives WM_QUERYENDSESSION on 98 SE — measured). */
+        /* A hidden popup does receive WM_QUERYENDSESSION on 98 SE (measured). */
         tray_remove(hwnd);
         return TRUE;
 
@@ -345,11 +339,11 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     WSADATA wsa;
     MSG msg;
 
-    /* Phase 1.4: single instance — a second launch exits silently before it
-     * can spawn a second node or fight over the icon. */
+    /* Single instance: a second launch exits before it can spawn a second
+     * node or fight over the icon. */
     {
         HANDLE hOne = CreateMutexA(NULL, FALSE, "Ts98TraySingleton");
-        (void)hOne;   /* kept alive for process lifetime by design */
+        (void)hOne;   /* handle kept for process lifetime; do not "clean up" */
         if (GetLastError() == ERROR_ALREADY_EXISTS) {
             blog("second instance: exiting");
             return 0;
@@ -390,8 +384,8 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
         if (!g_icon_off)  g_icon_off  = LoadIconA(NULL, IDI_APPLICATION);
     }
 
-    /* first state before the icon goes in, so it never shows the wrong one;
-     * if nothing is listening, THIS is what launches the node — hidden */
+    /* Poll before NIM_ADD so the icon never shows the wrong state; nothing
+     * listening here is what launches the node. */
     g_state = poll_status();
     blog("start, state=%d live=%p off=%p", g_state,
          (unsigned long)(uintptr_t)g_icon_live,
