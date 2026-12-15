@@ -11,6 +11,6 @@
 #define TS98_VERSION_H
 
 #define TS98_VERSION "0.1.0"
-#define TS98_BUILD   "01"
+#define TS98_BUILD   "02"
 
 #endif /* TS98_VERSION_H */
