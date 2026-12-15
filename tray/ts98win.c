@@ -92,6 +92,8 @@ typedef char tray_struct_is_88_bytes[(sizeof(NOTIFYICONDATA_V1) == 88) ? 1 : -1]
 __declspec(dllimport) int WINAPI Shell_NotifyIconA(unsigned long, void *);
 
 static HICON g_icon_live, g_icon_off;
+static HFONT g_fontMenuBold = NULL; /* bold "Open TS98" in the owner-drawn tray menu */
+static CHAR  g_menuStatus[128] = ""; /* WM_MEASUREITEM has no menu handle; the status text is kept here for sizing */
 static HICON g_hIconApp = NULL;   /* main window icon (32x32), loaded in WinMain */
 static HICON g_hIconSm  = NULL;   /* title bar / taskbar small icon (16x16) */
 static int   g_state = -1;   /* -1 unknown, 0 offline, 1 live */
@@ -885,6 +887,46 @@ static void open_main_window(void)
     blog("main window shown");
 }
 
+/* the text of an MF_OWNERDRAW item, set after the append (see the menu
+ * build site for why AppendMenuA cannot carry it) */
+static void set_owner_text(HMENU hMenu, UINT id, const CHAR *text)
+{
+    MENUITEMINFOA mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize     = sizeof(mi);
+    mi.fMask      = MIIM_STRING;
+    mi.dwTypeData = (CHAR *)text;
+    SetMenuItemInfoA(hMenu, id, FALSE, &mi);
+}
+
+/* Owner-drawn tray-menu items (g98#74): the status lines paint unfaded and
+ * never show selection; "Open TS98" paints bold. */
+static void menu_draw(LPDRAWITEMSTRUCT di)
+{
+    CHAR txt[128];
+    RECT r;
+    HBRUSH hb;
+    int sel = (di->itemState & ODS_SELECTED) != 0;
+
+    if (di->itemID == IDT_STATUS || di->itemID == IDT_IP) sel = 0;
+    hb = CreateSolidBrush(GetSysColor(sel ? COLOR_HIGHLIGHT : COLOR_MENU));
+    FillRect(di->hDC, &di->rcItem, hb);
+    DeleteObject(hb);
+    GetMenuStringA((HMENU)di->hwndItem, di->itemID, txt, sizeof(txt),
+                   MF_BYCOMMAND);
+    SetTextColor(di->hDC, GetSysColor(sel ? COLOR_HIGHLIGHTTEXT
+                                           : COLOR_MENUTEXT));
+    SetBkColor(di->hDC, GetSysColor(sel ? COLOR_HIGHLIGHT : COLOR_MENU));
+    /* pick the font per item: the DC can carry over between draws */
+    SelectObject(di->hDC,
+                 (di->itemID == IDT_OPEN && g_fontMenuBold)
+                     ? g_fontMenuBold
+                     : (HFONT)GetStockObject(DEFAULT_GUI_FONT));
+    r = di->rcItem;
+    r.left += 4;
+    DrawTextA(di->hDC, txt, -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+}
+
 static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     /* Explorer restarting broadcasts TaskbarCreated; assume every icon we
@@ -904,8 +946,48 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
 
+    case WM_MEASUREITEM: {
+        /* owner-drawn menu items must size themselves (g98#74): without
+         * this the menu is as wide as its MF_STRING items and the status
+         * line clips. Text extents, per the MSDN owner-draw-menu sample
+         * (GetTextExtentPoint32 -> itemWidth/itemHeight). */
+        LPMEASUREITEMSTRUCT mis = (LPMEASUREITEMSTRUCT)lp;
+        const CHAR *t = NULL;
+        HFONT f;
+        HDC dc;
+        SIZE sz;
+        HGDIOBJ ob;
+        if (mis->CtlType != ODT_MENU) break;
+        if (mis->itemID == IDT_STATUS)     t = g_menuStatus;
+        else if (mis->itemID == IDT_IP)   t = g_ip;
+        else if (mis->itemID == IDT_OPEN) t = "Open TS98";
+        if (!t) break;
+        f = (mis->itemID == IDT_OPEN && g_fontMenuBold)
+                ? g_fontMenuBold
+                : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        dc = GetDC(NULL);
+        ob = SelectObject(dc, f);
+        GetTextExtentPoint32A(dc, t, (int)strlen(t), &sz);
+        SelectObject(dc, ob);
+        ReleaseDC(NULL, dc);
+        mis->itemWidth  = sz.cx;
+        mis->itemHeight = sz.cy;
+        return TRUE;
+    }
+
+    case WM_DRAWITEM:
+        if (((LPDRAWITEMSTRUCT)lp)->CtlType == ODT_MENU) {
+            menu_draw((LPDRAWITEMSTRUCT)lp);
+            return TRUE;
+        }
+        break;
+
     case WM_TRAYCB:
-        /* TODO(phase 2): left-click opens the main window. */
+        /* double-click on the icon opens the main window (human 2026-12-15) */
+        if (LOWORD(lp) == WM_LBUTTONDBLCLK) {
+            open_main_window();
+            return 0;
+        }
         if (LOWORD(lp) == WM_RBUTTONUP || LOWORD(lp) == WM_RBUTTONDBLCLK) {
             POINT pt;
             HMENU hMenu;
@@ -920,20 +1002,34 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 } else {
                     lstrcatA(line, "disconnected");
                 }
-                AppendMenuA(hMenu, MF_STRING | MF_GRAYED, IDT_STATUS, line);
-                /* the node's tailnet IP, grayed; stale once disconnected */
-                if (g_state == 1 && g_ip[0])
-                    AppendMenuA(hMenu, MF_STRING | MF_GRAYED, IDT_IP, g_ip);
+                /* layout (human 2026-12-15): status on top -- owner-draw so
+                 * it paints unfaded yet ignores selection (menu_draw skips
+                 * ODS_SELECTED for these, and their WM_COMMAND is inert);
+                 * divider; bold Open TS98; About; divider; Disconnect;
+                 * Exit. Win32 menus have no bold flag, hence owner-draw.
+                 * MEASURED: for MF_OWNERDRAW, AppendMenuA's lParam is
+                 * dwItemData, NOT text -- the string must be set with
+                 * SetMenuItemInfoA(MIIM_STRING) or the item draws blank. */
+                AppendMenuA(hMenu, MF_OWNERDRAW, IDT_STATUS, NULL);
+                set_owner_text(hMenu, IDT_STATUS, line);
+                lstrcpynA(g_menuStatus, line, sizeof(g_menuStatus));
+                /* the node's tailnet IP; stale once disconnected */
+                if (g_state == 1 && g_ip[0]) {
+                    AppendMenuA(hMenu, MF_OWNERDRAW, IDT_IP, NULL);
+                    set_owner_text(hMenu, IDT_IP, g_ip);
+                }
                 AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
+                AppendMenuA(hMenu, MF_OWNERDRAW, IDT_OPEN, NULL);
+                set_owner_text(hMenu, IDT_OPEN, "Open TS98");
+                AppendMenuA(hMenu, MF_STRING, IDT_ABOUTMENU, "About ts98");
+                AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
+                /* Disconnect stops the node, Connect relaunches it hidden
+                 * (human ruling 2026-12-13). */
+                AppendMenuA(hMenu, MF_STRING, IDT_DISCONN,
+                            (g_state == 1 || (g_pending && g_hNode))
+                                ? "Disconnect" : "Connect");
+                AppendMenuA(hMenu, MF_STRING, IDT_EXIT, "Exit");
             }
-            /* the middle item toggles the node: Disconnect stops it, Connect
-             * relaunches it hidden (human ruling 2026-12-13). */
-            AppendMenuA(hMenu, MF_STRING, IDT_DISCONN,
-                        (g_state == 1 || (g_pending && g_hNode))
-                            ? "Disconnect" : "Connect");
-            AppendMenuA(hMenu, MF_STRING, IDT_OPEN, "Open TS98");
-            AppendMenuA(hMenu, MF_STRING, IDT_ABOUTMENU, "About ts98");
-            AppendMenuA(hMenu, MF_STRING, IDT_EXIT, "Exit");
             /* the documented three-step dance (§9.7) */
             blog("rbuttonup -> menu at %ld,%ld",
                  (unsigned long)pt.x, (unsigned long)pt.y);
@@ -1069,6 +1165,13 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
                            WS_POPUP, 0, 0, 0, 0, NULL, NULL, hinst, NULL);
     if (!hwnd)
         return 1;
+
+    {
+        LOGFONTA lf;
+        GetObjectA(GetStockObject(DEFAULT_GUI_FONT), sizeof(lf), &lf);
+        lf.lfWeight = FW_BOLD;
+        g_fontMenuBold = CreateFontIndirectA(&lf);
+    }
 
     g_icon_live = LoadImageA(GetModuleHandleA(NULL),
                              MAKEINTRESOURCEA(IDI_TRAY_LIVE),
