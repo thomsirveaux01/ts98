@@ -334,6 +334,15 @@ static char     g_nodesBuf[16384];
 static HWND     g_hList   = NULL;
 static HWND     g_hDetail = NULL;
 
+/* Owner-draw (g98#73): a stock listbox cannot paint a bold user header, a
+ * status dot, or a two-row node, so rows are drawn by us. g_lineH is one
+ * text line of the list font; row height = two lines. */
+static HFONT g_fontBold = NULL;
+static int   g_lineH    = 0;
+
+#define DOT_ON_RGB   RGB(0, 170, 0)   /* online light */
+#define DOT_OFF_RGB  RGB(160, 160, 160) /* offline light */
+
 /* List-row mapping: a row is either a user-group header (g_rowEnt = -1) or a
  * node (index into g_nodes). */
 static CHAR g_rowLab[MAX_ROWS][160];
@@ -549,8 +558,10 @@ static void refresh_nodes(void)
         for (i = 0; i < g_tmpRows; i++) {
             if (strcmp(g_rowLab[i], g_tmpLab[i]) != 0) {
                 SendMessageA(g_hList, LB_DELETESTRING, i, 0);
-                SendMessageA(g_hList, LB_INSERTSTRING, i, (LPARAM)g_tmpLab[i]);
                 lstrcpynA(g_rowLab[i], g_tmpLab[i], 160);
+                /* the list stores the string pointer, never frees it — pass
+                 * the persistent g_rowLab copy, not the scratch buffer */
+                SendMessageA(g_hList, LB_INSERTSTRING, i, (LPARAM)g_rowLab[i]);
             }
         }
         memcpy(g_nodes, g_tmpNodes, sizeof(node_ent) * g_tmpN);
@@ -568,8 +579,8 @@ static void refresh_nodes(void)
     /* full rebuild (membership or grouping changed) */
     SendMessageA(g_hList, LB_RESETCONTENT, 0, 0);
     for (i = 0; i < g_tmpRows; i++) {
-        SendMessageA(g_hList, LB_ADDSTRING, 0, (LPARAM)g_tmpLab[i]);
         lstrcpynA(g_rowLab[i], g_tmpLab[i], 160);
+        SendMessageA(g_hList, LB_ADDSTRING, 0, (LPARAM)g_rowLab[i]);
         g_rowEnt[i] = g_tmpEnt[i];
     }
     g_nRows  = g_tmpRows;
@@ -593,6 +604,70 @@ static void refresh_nodes(void)
         SetWindowTextA(g_hDetail, "");
     }
     if (top > 0) SendMessageA(g_hList, LB_SETTOPINDEX, top, 0);
+}
+
+/* ---- owner-draw painting (g98#73) ---------------------------------------- */
+
+/* Two rows per node (human 2026-12-15): status light + hostname on top, IPv4
+ * underneath; user-group headers bold; dots macOS-app style. */
+static void list_draw(LPDRAWITEMSTRUCT di)
+{
+    RECT r1, r2, hr;
+    HBRUSH hb, ob, op;
+    COLORREF bg;
+    int row = (int)di->itemID, ent, sel, x = 8, cy;
+    CHAR line[80];
+
+    if ((UINT)row >= (UINT)g_nRows) return;
+    sel = (int)SendMessageA(g_hList, LB_GETCURSEL, 0, 0);
+    bg = GetSysColor(row == sel ? COLOR_HIGHLIGHT : COLOR_WINDOW);
+    hb = CreateSolidBrush(bg);
+    FillRect(di->hDC, &di->rcItem, hb);
+    DeleteObject(hb);
+    SetTextColor(di->hDC, GetSysColor(row == sel ? COLOR_HIGHLIGHTTEXT
+                                                  : COLOR_WINDOWTEXT));
+    SetBkColor(di->hDC, bg);
+
+    if (g_rowEnt[row] < 0) {   /* user-group header, bold */
+        hr = di->rcItem;
+        hr.left = x;
+        if (g_fontBold)
+            SelectObject(di->hDC, g_fontBold);
+        DrawTextA(di->hDC, g_rowLab[row], -1, &hr,
+                  DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        if (g_fontBold)
+            SelectObject(di->hDC, (HFONT)SendMessageA(g_hList, WM_GETFONT,
+                                                      0, 0));
+        return;
+    }
+
+    ent = g_rowEnt[row];
+    r1 = di->rcItem; r1.top += 1;       r1.bottom = r1.top + g_lineH;
+    r2 = r1;        r2.top = r1.bottom; r2.bottom = r2.top + g_lineH;
+
+    /* status light: 7 px disc, centered on the first line */
+    cy = r1.top + g_lineH / 2;
+    hb = CreateSolidBrush(g_nodes[ent].online ? DOT_ON_RGB : DOT_OFF_RGB);
+    ob = SelectObject(di->hDC, hb);
+    op = SelectObject(di->hDC, GetStockObject(NULL_PEN));
+    Ellipse(di->hDC, x, cy - 3, x + 6, cy + 3);
+    SelectObject(di->hDC, op);
+    SelectObject(di->hDC, ob);
+    DeleteObject(hb);
+
+    if (g_nodes[ent].is_self)
+        wsprintfA(line, "* %s", g_nodes[ent].name);
+    else
+        lstrcpynA(line, g_nodes[ent].name, sizeof(line));
+    r1.left = x + 12;
+    DrawTextA(di->hDC, line, -1, &r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    if (g_nodes[ent].exit_opt)
+        wsprintfA(line, "%s  exit", g_nodes[ent].ip);
+    else
+        lstrcpynA(line, g_nodes[ent].ip, sizeof(line));
+    r2.left = x + 12;
+    DrawTextA(di->hDC, line, -1, &r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
 /* ---- About window (g98#71): shared by the window's Help menu and the tray's
@@ -699,6 +774,17 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         break;
+    case WM_MEASUREITEM:
+        /* owner-draw (g98#73): every row is two text lines tall */
+        if (((LPMEASUREITEMSTRUCT)lp)->CtlType == ODT_LISTBOX && g_lineH > 0)
+            ((LPMEASUREITEMSTRUCT)lp)->itemHeight = 2 * g_lineH + 3;
+        return TRUE;
+    case WM_DRAWITEM:
+        if (((LPDRAWITEMSTRUCT)lp)->hwndItem == g_hList) {
+            list_draw((LPDRAWITEMSTRUCT)lp);
+            return TRUE;
+        }
+        break;
     case WM_TIMER:
         if (wp == NODES_TIMER && IsWindowVisible(hwnd))
             refresh_nodes();
@@ -741,10 +827,13 @@ static void open_main_window(void)
             SendMessageA(g_hMain, WM_SETICON, ICON_SMALL, (LPARAM)g_hIconSm);
         if (g_hIconApp)
             SendMessageA(g_hMain, WM_SETICON, ICON_BIG, (LPARAM)g_hIconApp);
-        /* two columns (g98#71): listbox left, read-only detail right */
+        /* two columns (g98#71): listbox left, read-only detail right;
+         * owner-draw fixed-height rows carry the status light and the
+         * bold user headers (g98#73) */
         g_hList = CreateWindowExA(WS_EX_CLIENTEDGE, "LISTBOX", NULL,
                                   WS_CHILD | WS_VISIBLE | LBS_NOTIFY |
-                                  LBS_NOINTEGRALHEIGHT | WS_VSCROLL,
+                                  LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT |
+                                  WS_VSCROLL,
                                   0, 0, 0, 0, g_hMain, NULL, hm, NULL);
         g_hDetail = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", NULL,
                                     WS_CHILD | WS_VISIBLE | WS_VSCROLL |
@@ -753,6 +842,23 @@ static void open_main_window(void)
                                     0, 0, 0, 0, g_hMain, NULL, hm, NULL);
         if (g_hList)   SendMessageA(g_hList, WM_SETFONT, (WPARAM)f, TRUE);
         if (g_hDetail) SendMessageA(g_hDetail, WM_SETFONT, (WPARAM)f, TRUE);
+        /* bold header font + one-line height for the owner-draw rows */
+        if (g_hList) {
+            LOGFONTA lf;
+            HFONT base = (HFONT)SendMessageA(g_hList, WM_GETFONT, 0, 0);
+            HDC dc = GetDC(g_hList);
+            if (base && dc) {
+                TEXTMETRICA tm;
+                HGDIOBJ ob = SelectObject(dc, base);
+                GetTextMetricsA(dc, &tm);
+                SelectObject(dc, ob);
+                ReleaseDC(g_hList, dc);
+                g_lineH = tm.tmHeight;
+                GetObjectA(base, sizeof(lf), &lf);
+                lf.lfWeight = FW_BOLD;
+                g_fontBold = CreateFontIndirectA(&lf);
+            }
+        }
         /* MEASURED 2026-12-15: the parent's WM_SIZE fires DURING
          * CreateWindowExA — before the children exist — so the panes would
          * stay at 0,0,0,0 forever. Lay them out once, here. Flush to the
