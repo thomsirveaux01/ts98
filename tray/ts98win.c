@@ -608,6 +608,20 @@ static void open_main_window(void)
                                     0, 0, 0, 0, g_hMain, NULL, hm, NULL);
         if (g_hList)   SendMessageA(g_hList, WM_SETFONT, (WPARAM)f, TRUE);
         if (g_hDetail) SendMessageA(g_hDetail, WM_SETFONT, (WPARAM)f, TRUE);
+        /* MEASURED 2026-12-15: the parent's WM_SIZE fires DURING
+         * CreateWindowExA — before the children exist — so the panes would
+         * stay at 0,0,0,0 forever. Lay them out once, here. */
+        {
+            RECT rc;
+            int w, h, lw;
+            GetClientRect(g_hMain, &rc);
+            w = rc.right; h = rc.bottom;
+            if (w > 0 && h > 0 && g_hList && g_hDetail) {
+                lw = w * 2 / 5;
+                MoveWindow(g_hList,   8, 8, lw - 16, h - 16, TRUE);
+                MoveWindow(g_hDetail, lw, 8, w - lw - 16, h - 16, TRUE);
+            }
+        }
     }
     ShowWindow(g_hMain, SW_SHOWNORMAL);
     SetForegroundWindow(g_hMain);
