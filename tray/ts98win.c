@@ -342,8 +342,37 @@ static HWND     g_hDetail = NULL;
 static HFONT g_fontBold = NULL;
 static int   g_lineH    = 0;
 
-#define DOT_ON_RGB   RGB(0, 170, 0)   /* online light */
-#define DOT_OFF_RGB  RGB(160, 160, 160) /* offline light */
+/* Status light (g98#77): the human-drawn 8×8 diamond replaces the g98#73
+ * Ellipse. The art is binary-alpha (transparent / fill / shadow), so it ships
+ * as two 8-bit row masks per state — bit 7 is the leftmost pixel — and is
+ * painted with SetPixel; at one diamond per node row that is cheaper to write
+ * than a bitmap object and needs no GDI resource lifetime to manage.
+ * Colors are taken verbatim from the supplied art. */
+static const unsigned char g_dotFillOn[8]  = { 0x3C, 0x7E, 0xFE, 0xFE, 0xFE, 0xFE, 0x7C, 0x00 };
+static const unsigned char g_dotEdgeOn[8]  = { 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x02, 0x3C };
+#define DOT_ON_FILL_RGB  RGB(0, 255, 0)     /* art: bright green */
+#define DOT_ON_EDGE_RGB  RGB(0, 128, 0)     /* art: shadow green */
+static const unsigned char g_dotFillOff[8] = { 0x3C, 0x7E, 0xFE, 0xFE, 0xFE, 0xFE, 0x7C, 0x00 };
+static const unsigned char g_dotEdgeOff[8] = { 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x02, 0x3C };
+#define DOT_OFF_FILL_RGB RGB(128, 128, 128) /* art: gray */
+#define DOT_OFF_EDGE_RGB RGB(0, 0, 0)       /* art: shadow black */
+
+/* Paint one 8×8 diamond with its top-left at (x, y). */
+static void dot_diamond(HDC hdc, int x, int y, int online)
+{
+    const unsigned char *fill = online ? g_dotFillOn  : g_dotFillOff;
+    const unsigned char *edge = online ? g_dotEdgeOn  : g_dotEdgeOff;
+    COLORREF fillC = online ? DOT_ON_FILL_RGB : DOT_OFF_FILL_RGB;
+    COLORREF edgeC = online ? DOT_ON_EDGE_RGB : DOT_OFF_EDGE_RGB;
+    int row, col;
+    for (row = 0; row < 8; row++) {
+        for (col = 0; col < 8; col++) {
+            unsigned bit = (unsigned)(1 << (7 - col));
+            if (fill[row] & bit)      SetPixel(hdc, x + col, y + row, fillC);
+            else if (edge[row] & bit) SetPixel(hdc, x + col, y + row, edgeC);
+        }
+    }
+}
 
 /* List-row mapping: a row is either a user-group header (g_rowEnt = -1) or a
  * node (index into g_nodes). */
@@ -615,7 +644,7 @@ static void refresh_nodes(void)
 static void list_draw(LPDRAWITEMSTRUCT di)
 {
     RECT r1, r2, hr;
-    HBRUSH hb, ob, op;
+    HBRUSH hb;
     COLORREF bg;
     int row = (int)di->itemID, ent, sel, x = 8, cy;
     CHAR line[80];
@@ -647,15 +676,9 @@ static void list_draw(LPDRAWITEMSTRUCT di)
     r1 = di->rcItem; r1.top += 1;       r1.bottom = r1.top + g_lineH;
     r2 = r1;        r2.top = r1.bottom; r2.bottom = r2.top + g_lineH;
 
-    /* status light: 7 px disc, centered on the first line */
+    /* status light: the 8 px diamond, centered on the first line */
     cy = r1.top + g_lineH / 2;
-    hb = CreateSolidBrush(g_nodes[ent].online ? DOT_ON_RGB : DOT_OFF_RGB);
-    ob = SelectObject(di->hDC, hb);
-    op = SelectObject(di->hDC, GetStockObject(NULL_PEN));
-    Ellipse(di->hDC, x, cy - 3, x + 6, cy + 3);
-    SelectObject(di->hDC, op);
-    SelectObject(di->hDC, ob);
-    DeleteObject(hb);
+    dot_diamond(di->hDC, x, cy - 4, g_nodes[ent].online ? 1 : 0);
 
     if (g_nodes[ent].is_self)
         wsprintfA(line, "* %s", g_nodes[ent].name);
