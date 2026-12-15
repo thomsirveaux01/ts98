@@ -41,6 +41,7 @@
 #define IDT_OPEN      5
 #define IDT_ABOUTMENU 6   /* tray menu "About ts98" */
 #define IDM_ABOUT     201   /* main-window Help menu */
+#define IDM_VIEWLOG   202   /* main-window View menu -> TS98 Log */
 
 #include "../gui/version.h"   /* the single source of the shipped version/build */
 #define IDI_TRAY_LIVE 100
@@ -755,6 +756,161 @@ static void show_about(void)
     g_hAbout = hwnd;
 }
 
+/* ---- Log window (g98#75) --------------------------------------------------
+ * The node ships console-less and tees every runtime line to
+ * C:\TS98\TS98D.LOG (4 MB cap, truncated in place when exceeded). This is a
+ * tail viewer, not a full log: it seeds with the file tail at open, appends
+ * new bytes on a timer, and re-seeds whenever the file shrinks (the cap's
+ * truncate) or its own EDIT text passes LOG_CAP, so neither file nor window
+ * can grow without bound. */
+
+#define LOG_PATH   "C:\\TS98\\TS98D.LOG"
+#define LOG_TIMER  2
+#define LOG_MS     2000
+#define LOG_SEED   (32 * 1024)   /* tail shown at open/re-seed */
+#define LOG_CHUNK  (32 * 1024)   /* max bytes consumed per poll */
+#define LOG_CAP    55000         /* EDIT chars before clear + re-seed */
+
+static HWND g_hLog = NULL;
+static HWND g_hLogEdit = NULL;
+static long g_logOff = 0;    /* bytes of the file consumed so far */
+static long g_logChars = 0;  /* chars currently in the EDIT */
+
+/* \n -> \r\n (lone \r dropped) and append at the EDIT's caret (the end) */
+static void log_append_converted(const CHAR *raw, int n)
+{
+    CHAR *out;
+    int i, o = 0;
+    out = (CHAR *)malloc((size_t)n * 2 + 2);
+    if (!out) return;
+    for (i = 0; i < n; i++) {
+        if (raw[i] == '\r') continue;
+        if (raw[i] == '\n') out[o++] = '\r';
+        out[o++] = raw[i];
+    }
+    out[o] = 0;
+    {
+        int len = (int)SendMessageA(g_hLogEdit, WM_GETTEXTLENGTH, 0, 0);
+        SendMessageA(g_hLogEdit, EM_SETSEL, (WPARAM)len, (LPARAM)len);
+        SendMessageA(g_hLogEdit, EM_REPLACESEL, FALSE, (LPARAM)out);
+        SendMessageA(g_hLogEdit, EM_SCROLLCARET, 0, 0);
+    }
+    g_logChars += o;
+    free(out);
+}
+
+static void log_seed(void)
+{
+    FILE *f = fopen(LOG_PATH, "rb");
+    CHAR buf[LOG_SEED + 2];
+    long size, start;
+    int n;
+    SetWindowTextA(g_hLogEdit, "");
+    g_logChars = 0;
+    g_logOff = 0;
+    if (!f) return;   /* no log yet: the next poll picks it up */
+    fseek(f, 0, SEEK_END);
+    size = ftell(f);
+    start = size > LOG_SEED ? size - LOG_SEED : 0;
+    fseek(f, start, SEEK_SET);
+    n = (int)fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    log_append_converted(buf, n);
+    g_logOff = size;
+}
+
+static void log_poll(void)
+{
+    FILE *f;
+    long size;
+    CHAR buf[LOG_CHUNK + 2];
+    int n;
+    if (!g_hLogEdit) return;
+    f = fopen(LOG_PATH, "rb");
+    if (!f) return;
+    fseek(f, 0, SEEK_END);
+    size = ftell(f);
+    if (size < g_logOff || g_logChars > LOG_CAP) {
+        fclose(f);
+        log_seed();   /* truncated in place, or our EDIT passed the cap */
+        return;
+    }
+    if (size > g_logOff) {
+        fseek(f, g_logOff, SEEK_SET);
+        n = (int)fread(buf, 1, sizeof(buf) - 1, f);
+        fclose(f);
+        if (n > 0) {
+            log_append_converted(buf, n);
+            g_logOff += n;   /* a short read leaves the rest for the next poll */
+        }
+    } else {
+        fclose(f);
+    }
+}
+
+static LRESULT CALLBACK log_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_TIMER:
+        if (wp == LOG_TIMER) log_poll();
+        return 0;
+    case WM_SIZE:
+        if (g_hLogEdit)
+            MoveWindow(g_hLogEdit, 0, 0, LOWORD(lp), HIWORD(lp), TRUE);
+        return 0;
+    case WM_DESTROY:
+        g_hLog = NULL;
+        g_hLogEdit = NULL;
+        return 0;
+    }
+    return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+static void show_log(void)
+{
+    WNDCLASSA wc;
+    HINSTANCE hm = GetModuleHandleA(NULL);
+
+    if (g_hLog && IsWindow(g_hLog)) {
+        ShowWindow(g_hLog, SW_SHOWNORMAL);
+        SetForegroundWindow(g_hLog);
+        return;
+    }
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc   = log_wndproc;
+    wc.hInstance     = hm;
+    wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.lpszClassName = "Ts98Log";
+    RegisterClassA(&wc);   /* duplicate registration is harmless (1410) */
+
+    g_hLog = CreateWindowExA(0, "Ts98Log", "TS98 Log",
+                             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                             CW_USEDEFAULT, CW_USEDEFAULT, 640, 420,
+                             NULL, NULL, hm, NULL);
+    if (!g_hLog) {
+        blog("log window create failed err=%lu", (unsigned long)GetLastError());
+        return;
+    }
+    g_hLogEdit = CreateWindowExA(0, "EDIT", "",
+                                 WS_CHILD | WS_VISIBLE | WS_VSCROLL |
+                                 ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY |
+                                 ES_NOHIDESEL,
+                                 0, 0, 0, 0, g_hLog, NULL, hm, NULL);
+    SendMessageA(g_hLogEdit, WM_SETFONT,
+                 (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+    /* the same #71 lesson as the main window: the parent's WM_SIZE fired
+     * during CreateWindowExA, before this child existed, so lay it out here */
+    {
+        RECT rc;
+        GetClientRect(g_hLog, &rc);
+        MoveWindow(g_hLogEdit, 0, 0, rc.right, rc.bottom, TRUE);
+    }
+    log_seed();
+    SetTimer(g_hLog, LOG_TIMER, LOG_MS, NULL);
+}
+
 /* The main window (g98#69/#71, rules.md §13): tray and window are one process,
  * the window is disposable — Close HIDES, the tray menu's Exit is what really
  * goes. Two columns: node list (left) + detail (right), refetched on a timer
@@ -765,6 +921,10 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_COMMAND:
         if (LOWORD(wp) == IDM_ABOUT) {
             show_about();
+            return 0;
+        }
+        if (LOWORD(wp) == IDM_VIEWLOG) {
+            show_log();
             return 0;
         }
         if (LOWORD(wp) == LBN_SELCHANGE) {
@@ -812,6 +972,7 @@ static void open_main_window(void)
     HMODULE hm = GetModuleHandleA(NULL);
     if (!g_hMain || !IsWindow(g_hMain)) {
         HMENU menu = CreateMenu();
+        HMENU view = CreatePopupMenu();
         HMENU help = CreatePopupMenu();
         HFONT f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
         /* Row metrics BEFORE the listbox exists: a LBS_OWNERDRAWFIXED list
@@ -832,7 +993,9 @@ static void open_main_window(void)
             lf.lfWeight = FW_BOLD;
             g_fontBold = CreateFontIndirectA(&lf);
         }
+        AppendMenuA(view, MF_STRING, IDM_VIEWLOG, "TS98 Log...");
         AppendMenuA(help, MF_STRING, IDM_ABOUT, "About TS98...");
+        AppendMenuA(menu, MF_POPUP, (UINT_PTR)view, "View");
         AppendMenuA(menu, MF_POPUP, (UINT_PTR)help, "Help");
         g_hMain = CreateWindowExA(0, "Ts98Main", "TS98", WS_OVERLAPPEDWINDOW,
                                   CW_USEDEFAULT, CW_USEDEFAULT, 560, 380,
