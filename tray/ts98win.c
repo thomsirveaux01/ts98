@@ -31,6 +31,7 @@
                          * stdcall decorations fail to link */
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdarg.h>
 #include <string.h>
 
@@ -47,6 +48,7 @@
 #define IDI_TRAY_LIVE 100
 #define IDI_TRAY_OFF  101
 #define IDI_APP_32    102   /* the main window's icon (title bar / taskbar) */
+#define IDI_TRAY_EXIT 103   /* live + an exit node selected (g98#80) */
 #define WM_TRAYCB     (WM_APP + 1)
 #define POLL_MS       5000
 #define API_ADDR      "127.0.0.1"
@@ -92,12 +94,15 @@ typedef char tray_struct_is_88_bytes[(sizeof(NOTIFYICONDATA_V1) == 88) ? 1 : -1]
  * Vista-era struct. */
 __declspec(dllimport) int WINAPI Shell_NotifyIconA(unsigned long, void *);
 
-static HICON g_icon_live, g_icon_off;
+static HICON g_icon_live, g_icon_off, g_icon_exit;
 static CHAR  g_menuStatus[128] = ""; /* WM_MEASUREITEM has no menu handle; the status text is kept here for sizing */
 static HICON g_hIconApp = NULL;   /* main window icon (32x32), loaded in WinMain */
 static HICON g_hIconSm  = NULL;   /* title bar / taskbar small icon (16x16) */
 static int   g_state = -1;   /* -1 unknown, 0 offline, 1 live */
-static char  g_tailnet[80] = "";
+static int   g_exit = 0;     /* a peer carries "exitNode":true (g98#80) */
+/* sized so the tooltip's worst case fits szTip[64]:
+ * "ts98 - " (7) + tailnet (31+NUL) + " (connected, exit node)" (23) + NUL */
+static char  g_tailnet[32] = "";
 static char  g_ip[46] = "";   /* the node's tailnet IPv4, from self.ips */
 static HANDLE g_hNode = NULL; /* node process handle, if we spawned it */
 static HWND   g_hMain = NULL; /* the main window (g98#69): lives in THIS process;
@@ -157,6 +162,13 @@ static int poll_status(void)
     if (!self) return 0;
     on = strstr(self, "\"online\":true");
     if (on && on - self < 300) result = 1;
+    /* exit-node flag (g98#80): the SELECTED exit node carries "exitNode":true
+     * in a peer entry. Stale values do not matter: the icon only consults
+     * g_exit while connected. */
+    {
+        char *pe = strstr(buf, "\"peers\"");
+        g_exit = (pe != NULL) && (strstr(pe, "\"exitNode\":true") != NULL);
+    }
     /* the node's own tailnet IPv4: first entry of self.ips */
     {
         char *ips = strstr(self, "\"ips\":[\"");
@@ -255,13 +267,25 @@ static void spawn_node(void)
     }
 }
 
-/* Hover tooltip: node identity, tailnet, connection status. */
+/* Hover tooltip: node identity, tailnet, connection status, exit state. */
 static void build_tip(char *out, int size)
 {
-    if (g_state == 1 && g_tailnet[0])
-        snprintf(out, size, "ts98 - %s (connected)", g_tailnet);
-    else
+    if (g_state == 1 && g_tailnet[0]) {
+        if (g_exit)   snprintf(out, size, "ts98 - %s (connected, exit node)", g_tailnet);
+        else          snprintf(out, size, "ts98 - %s (connected)", g_tailnet);
+    } else
         lstrcpynA(out, "ts98 - disconnected", size);
+}
+
+/* Icon selection (g98#80): three tray states. g_iconCode records what the
+ * shell currently holds, so the 5 s poll re-registers when ONLY the exit
+ * state changes (set_state alone would skip that). */
+static int g_iconCode = -1;   /* code last registered with the shell */
+
+static int icon_code(void)
+{
+    if (g_state != 1) return 0;
+    return g_exit ? 2 : 1;
 }
 
 static void fill_nid(HWND hwnd, NOTIFYICONDATA_V1 *nid)
@@ -272,8 +296,25 @@ static void fill_nid(HWND hwnd, NOTIFYICONDATA_V1 *nid)
     nid->uID = 1;
     nid->uFlags = TNIF_MESSAGE | TNIF_ICON | TNIF_TIP;
     nid->uCallbackMessage = WM_TRAYCB;
-    nid->hIcon = g_state ? g_icon_live : g_icon_off;
+    nid->hIcon = (g_state == 1 && g_exit && g_icon_exit) ? g_icon_exit
+               : (g_state == 1 ? g_icon_live : g_icon_off);
     build_tip(nid->szTip, sizeof(nid->szTip));
+}
+
+/* Re-register the tray icon when the desired icon changed (connection or
+ * exit state). MEASURED: NIM_MODIFY drops the tooltip on the 4.x shell, so
+ * re-register wholesale; re-registering with the pointer on the icon stops
+ * tooltips until the next state change (shell-side, self-recovers). */
+static void maybe_reicon(HWND hwnd)
+{
+    int code = icon_code();
+    NOTIFYICONDATA_V1 nid;
+    if (code == g_iconCode) return;
+    blog("tray icon %d -> %d", g_iconCode, code);
+    g_iconCode = code;
+    fill_nid(hwnd, &nid);
+    Shell_NotifyIconA(2 /* NIM_DELETE */, &nid);
+    Shell_NotifyIconA(0 /* NIM_ADD */, &nid);
 }
 
 static void tray_remove(HWND hwnd)
@@ -285,19 +326,13 @@ static void tray_remove(HWND hwnd)
 
 static void set_state(HWND hwnd, int state)
 {
-    NOTIFYICONDATA_V1 nid;
     if (state == g_state) return;
     blog("state %d -> %d", g_state, state);
     g_state = state;
     if (state == 1) g_pending = 0;   /* it is up; Connect/Disconnect resume normal duty */
     if (g_hMain && IsWindow(g_hMain) && IsWindowVisible(g_hMain))
         InvalidateRect(g_hMain, NULL, TRUE);   /* keep the status line honest */
-    /* MEASURED: NIM_MODIFY drops the tooltip on the 4.x shell, so re-register
-     * wholesale; re-registering with the pointer on the icon stops tooltips
-     * until the next state change (shell-side, self-recovers). */
-    fill_nid(hwnd, &nid);
-    Shell_NotifyIconA(2 /* NIM_DELETE */, &nid);
-    Shell_NotifyIconA(0 /* NIM_ADD */, &nid);
+    maybe_reicon(hwnd);
 }
 
 /* ---- node list data (g98#71) ---------------------------------------------
@@ -635,6 +670,91 @@ static void refresh_nodes(void)
         SetWindowTextA(g_hDetail, "");
     }
     if (top > 0) SendMessageA(g_hList, LB_SETTOPINDEX, top, 0);
+}
+
+/* ---- Exit node flyout (g98#80) ------------------------------------------
+ * The right-click menu carries an "Exit node" submenu listing the peers that
+ * advertise exit service (/nodes' exitOpt column). Selecting one POSTs
+ * /exitnode?ip=...; "(none)" clears the selection (POST /exitnode). The
+ * daemon reconciles the OS default route on its own (fork: exitroute9x.go),
+ * so the tray's job ends at the POST. Own buffer on purpose: TrackPopupMenu
+ * runs a modal message loop that can fire the main window's NODES_TIMER, and
+ * that would clobber the shared g_nodesBuf mid-menu. */
+
+typedef struct { char name[64]; char ip[46]; int sel; } exit_ent;
+#define IDT_EXITNONE 300    /* submenu ids: 300 = (none), 301+i = peer i */
+#define MAX_EXIT     32
+
+static exit_ent g_exitEnts[MAX_EXIT];
+static int      g_nExitEnts = 0;
+
+/* Fetch /nodes and keep only the peers offering exit service. Returns the
+ * count (>= 0), or -1 if the daemon did not answer. */
+static int fetch_exit_nodes(void)
+{
+    static CHAR buf[8192];
+    SOCKET s;
+    struct sockaddr_in sa;
+    int total = 0, n;
+    CHAR *p, *line;
+    DWORD to = 2000;
+
+    s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return -1;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, sizeof(to));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (char *)&to, sizeof(to));
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(API_PORT);
+    sa.sin_addr.s_addr = inet_addr(API_ADDR);
+    if (connect(s, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+        closesocket(s);
+        return -1;
+    }
+    {
+        const char *req = "GET /nodes HTTP/1.0\r\n\r\n";
+        if (send(s, req, (int)strlen(req), 0) <= 0) { closesocket(s); return -1; }
+    }
+    while (total < (int)sizeof(buf) - 1) {
+        n = recv(s, buf + total, (int)sizeof(buf) - 1 - total, 0);
+        if (n <= 0) break;
+        total += n;
+    }
+    closesocket(s);
+    buf[total] = 0;
+
+    g_nExitEnts = 0;
+    p = strstr(buf, "\r\n\r\n");
+    p = p ? p + 4 : buf;
+    line = p;
+    while (*line && g_nExitEnts < MAX_EXIT) {
+        CHAR *nl = strchr(line, '\n');
+        CHAR *f[9];
+        int nf = 0;
+        CHAR *t = line;
+        if (nl) *nl = 0;
+        while (nf < 9) {
+            f[nf++] = t;
+            t = strchr(t, '\t');
+            if (!t) break;
+            *t = 0; t++;
+        }
+        /* fields: tag name ip online lastSeen exitOpt exitSel os user;
+         * self never appears in the flyout (a node cannot exit through
+         * itself), exitOpt must be true */
+        if (nf >= 7 && strcmp(f[0], "self") != 0 &&
+            strcmp(f[5], "true") == 0) {
+            lstrcpynA(g_exitEnts[g_nExitEnts].name, f[1],
+                      sizeof(g_exitEnts[0].name));
+            lstrcpynA(g_exitEnts[g_nExitEnts].ip, f[2],
+                      sizeof(g_exitEnts[0].ip));
+            g_exitEnts[g_nExitEnts].sel = (strcmp(f[6], "true") == 0);
+            g_nExitEnts++;
+        }
+        if (!nl) break;
+        line = nl + 1;
+    }
+    return g_nExitEnts;
 }
 
 /* ---- owner-draw painting (g98#73) ---------------------------------------- */
@@ -1117,6 +1237,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         blog("TaskbarCreated -> re-adding icon");
         fill_nid(hwnd, &nid);
         Shell_NotifyIconA(0 /* NIM_ADD */, &nid);
+        g_iconCode = icon_code();
         return 0;
     }
 
@@ -1124,6 +1245,8 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_TIMER: {
         int st = poll_status();
         set_state(hwnd, st == 1 ? 1 : 0);
+        maybe_reicon(hwnd);   /* g98#80: exit-state changes arrive with the
+                               * connection state unchanged */
         return 0;
     }
 
@@ -1199,6 +1322,27 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
                 AppendMenuA(hMenu, MF_STRING, IDT_OPEN, "Open TS98");
                 AppendMenuA(hMenu, MF_STRING, IDT_ABOUTMENU, "About ts98");
+                /* Exit node flyout (g98#80): only meaningful while
+                 * connected, and only when something is selectable — or a
+                 * selection exists to clear. */
+                if (g_state == 1 && fetch_exit_nodes() >= 0 &&
+                    (g_nExitEnts > 0 || g_exit)) {
+                    HMENU hExit = CreatePopupMenu();
+                    int i, anySel = 0;
+                    CHAR lab[120];
+                    for (i = 0; i < g_nExitEnts; i++)
+                        if (g_exitEnts[i].sel) anySel = 1;
+                    AppendMenuA(hExit, MF_STRING | (anySel ? 0 : MF_CHECKED),
+                                IDT_EXITNONE, "(none)");
+                    for (i = 0; i < g_nExitEnts; i++) {
+                        wsprintfA(lab, "%s (%s)",
+                                  g_exitEnts[i].name, g_exitEnts[i].ip);
+                        AppendMenuA(hExit,
+                                    MF_STRING | (g_exitEnts[i].sel ? MF_CHECKED : 0),
+                                    IDT_EXITNONE + 1 + i, lab);
+                    }
+                    AppendMenuA(hMenu, MF_POPUP, (UINT_PTR)hExit, "Exit node");
+                }
                 AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
                 /* Disconnect stops the node, Connect relaunches it hidden
                  * (human ruling 2026-12-13). */
@@ -1249,6 +1393,22 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (LOWORD(wp) == IDT_ABOUTMENU) {
             show_about();         /* g98#71: same About window the app uses */
+            return 0;
+        }
+        /* Exit node flyout (g98#80): 300 = clear, 301+i = peer i. The ids
+         * arrive after TrackPopupMenu returns; g_exitEnts outlives the
+         * (destroyed) menu, so the ip is still addressable here. */
+        if (LOWORD(wp) >= IDT_EXITNONE &&
+            LOWORD(wp) <= IDT_EXITNONE + g_nExitEnts) {
+            int idx = (int)LOWORD(wp) - IDT_EXITNONE;
+            CHAR path[96];
+            if (idx == 0) {
+                post_cmd("/exitnode", "exitnode: cleared");
+            } else {
+                snprintf(path, sizeof(path), "/exitnode?ip=%s",
+                         g_exitEnts[idx - 1].ip);
+                post_cmd(path, "exitnode");
+            }
             return 0;
         }
         if (LOWORD(wp) == IDT_EXIT) {
@@ -1354,6 +1514,10 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     g_icon_off = LoadImageA(GetModuleHandleA(NULL),
                             MAKEINTRESOURCEA(IDI_TRAY_OFF),
                             IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+    g_icon_exit = LoadImageA(GetModuleHandleA(NULL),
+                             MAKEINTRESOURCEA(IDI_TRAY_EXIT),
+                             IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+    if (!g_icon_exit) g_icon_exit = g_icon_live;   /* exit state falls back to the live icon */
     if (!g_icon_live || !g_icon_off) {
         blog("icon load failed live=%p off=%p",
              (unsigned long)(uintptr_t)g_icon_live,
@@ -1374,6 +1538,7 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     }
 
     fill_nid(hwnd, &nid);
+    g_iconCode = icon_code();
     if (!Shell_NotifyIconA(0 /* NIM_ADD */, &nid)) {
         /* §9.6: a failed add is the boot race with Explorer — the icon comes
          * back on the TaskbarCreated broadcast instead of a modal here. */
