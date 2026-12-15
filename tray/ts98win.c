@@ -92,7 +92,6 @@ typedef char tray_struct_is_88_bytes[(sizeof(NOTIFYICONDATA_V1) == 88) ? 1 : -1]
 __declspec(dllimport) int WINAPI Shell_NotifyIconA(unsigned long, void *);
 
 static HICON g_icon_live, g_icon_off;
-static HFONT g_fontMenuBold = NULL; /* bold "Open TS98" in the owner-drawn tray menu */
 static CHAR  g_menuStatus[128] = ""; /* WM_MEASUREITEM has no menu handle; the status text is kept here for sizing */
 static HICON g_hIconApp = NULL;   /* main window icon (32x32), loaded in WinMain */
 static HICON g_hIconSm  = NULL;   /* title bar / taskbar small icon (16x16) */
@@ -917,11 +916,7 @@ static void menu_draw(LPDRAWITEMSTRUCT di)
     SetTextColor(di->hDC, GetSysColor(sel ? COLOR_HIGHLIGHTTEXT
                                            : COLOR_MENUTEXT));
     SetBkColor(di->hDC, GetSysColor(sel ? COLOR_HIGHLIGHT : COLOR_MENU));
-    /* pick the font per item: the DC can carry over between draws */
-    SelectObject(di->hDC,
-                 (di->itemID == IDT_OPEN && g_fontMenuBold)
-                     ? g_fontMenuBold
-                     : (HFONT)GetStockObject(DEFAULT_GUI_FONT));
+    SelectObject(di->hDC, (HFONT)GetStockObject(DEFAULT_GUI_FONT));
     r = di->rcItem;
     r.left += 4;
     DrawTextA(di->hDC, txt, -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -958,13 +953,10 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SIZE sz;
         HGDIOBJ ob;
         if (mis->CtlType != ODT_MENU) break;
-        if (mis->itemID == IDT_STATUS)     t = g_menuStatus;
-        else if (mis->itemID == IDT_IP)   t = g_ip;
-        else if (mis->itemID == IDT_OPEN) t = "Open TS98";
+        if (mis->itemID == IDT_STATUS)   t = g_menuStatus;
+        else if (mis->itemID == IDT_IP) t = g_ip;
         if (!t) break;
-        f = (mis->itemID == IDT_OPEN && g_fontMenuBold)
-                ? g_fontMenuBold
-                : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
         dc = GetDC(NULL);
         ob = SelectObject(dc, f);
         GetTextExtentPoint32A(dc, t, (int)strlen(t), &sz);
@@ -1019,8 +1011,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     set_owner_text(hMenu, IDT_IP, g_ip);
                 }
                 AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
-                AppendMenuA(hMenu, MF_OWNERDRAW, IDT_OPEN, NULL);
-                set_owner_text(hMenu, IDT_OPEN, "Open TS98");
+                AppendMenuA(hMenu, MF_STRING, IDT_OPEN, "Open TS98");
                 AppendMenuA(hMenu, MF_STRING, IDT_ABOUTMENU, "About ts98");
                 AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
                 /* Disconnect stops the node, Connect relaunches it hidden
@@ -1030,6 +1021,11 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                                 ? "Disconnect" : "Connect");
                 AppendMenuA(hMenu, MF_STRING, IDT_EXIT, "Exit");
             }
+            /* bold via the default item — the same mechanism TightVNC uses
+             * for its "Properties...": SetMenuDefaultItem marks the item the
+             * double-click would run, and the system paints it bold (a Win95
+             * user32 export; no owner-draw needed). */
+            SetMenuDefaultItem(hMenu, IDT_OPEN, FALSE);
             /* the documented three-step dance (§9.7) */
             blog("rbuttonup -> menu at %ld,%ld",
                  (unsigned long)pt.x, (unsigned long)pt.y);
@@ -1165,13 +1161,6 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
                            WS_POPUP, 0, 0, 0, 0, NULL, NULL, hinst, NULL);
     if (!hwnd)
         return 1;
-
-    {
-        LOGFONTA lf;
-        GetObjectA(GetStockObject(DEFAULT_GUI_FONT), sizeof(lf), &lf);
-        lf.lfWeight = FW_BOLD;
-        g_fontMenuBold = CreateFontIndirectA(&lf);
-    }
 
     g_icon_live = LoadImageA(GetModuleHandleA(NULL),
                              MAKEINTRESOURCEA(IDI_TRAY_LIVE),
