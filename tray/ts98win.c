@@ -39,6 +39,7 @@
 #define IDT_IP        4
 #define IDT_EXIT      1
 #define IDT_OPEN      5
+#define IDT_ABOUTMENU 6   /* tray menu "About ts98" */
 #define IDM_ABOUT     201   /* main-window Help menu */
 
 #include "../gui/version.h"   /* the single source of the shipped version/build */
@@ -296,50 +297,280 @@ static void set_state(HWND hwnd, int state)
     Shell_NotifyIconA(0 /* NIM_ADD */, &nid);
 }
 
-/* The main window (g98#69, rules.md §13): tray and window are one process, the
- * window is disposable — Close HIDES, the tray menu's Exit is what really goes.
- * Phase-zero content: a status line plus the version hello; the real node list
- * comes with the data phase. About is a placeholder until the About page. */
+/* ---- node list data (g98#71) ---------------------------------------------
+ * The daemon serves /nodes as a flat line protocol (see trayapi9x.go):
+ *   tag \t name \t ip \t online \t lastSeen \t exitOpt \t exitSel \t os
+ * Parsed with plain string walking — no JSON in C on purpose. The list is
+ * refetched on a timer while the window is visible; selection is kept by NAME
+ * across refetches because netmap order can shift. */
+
+typedef struct {
+    int  is_self;
+    char name[64];
+    char ip[46];
+    char osname[16];
+    char lastSeen[32];
+    int  online;
+    int  exit_opt;
+    int  exit_sel;
+} node_ent;
+
+#define MAX_NODES   64
+#define NODES_TIMER 1
+#define NODES_MS    5000
+
+static node_ent g_nodes[MAX_NODES];
+static int      g_nNodes = 0;
+static char     g_nodesBuf[16384];
+static HWND     g_hList   = NULL;
+static HWND     g_hDetail = NULL;
+
+static int fetch_nodes(void)
+{
+    SOCKET s;
+    struct sockaddr_in sa;
+    int total = 0, n;
+    DWORD to = 2000;
+
+    s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return -1;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, sizeof(to));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (char *)&to, sizeof(to));
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(API_PORT);
+    sa.sin_addr.s_addr = inet_addr(API_ADDR);
+    if (connect(s, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+        closesocket(s);
+        return -1;
+    }
+    {
+        const char *req = "GET /nodes HTTP/1.0\r\n\r\n";
+        if (send(s, req, (int)strlen(req), 0) <= 0) { closesocket(s); return -1; }
+    }
+    while (total < (int)sizeof(g_nodesBuf) - 1) {
+        n = recv(s, g_nodesBuf + total, (int)sizeof(g_nodesBuf) - 1 - total, 0);
+        if (n <= 0) break;
+        total += n;
+    }
+    closesocket(s);
+    g_nodesBuf[total] = 0;
+    return total;
+}
+
+static void update_detail(int idx)
+{
+    CHAR txt[1024];
+    node_ent *e;
+    if (!g_hDetail) return;
+    if (idx < 0 || idx >= g_nNodes) { SetWindowTextA(g_hDetail, ""); return; }
+    e = &g_nodes[idx];
+    wsprintfA(txt,
+              "Name:      %s\r\n"
+              "Address:   %s\r\n"
+              "OS:        %s\r\n"
+              "Status:    %s\r\n"
+              "Last seen: %s\r\n"
+              "Exit node: %s\r\n"
+              "%s",
+              e->name, e->ip, e->osname,
+              e->online ? "online" : "offline",
+              strcmp(e->lastSeen, "-") ? e->lastSeen : "-",
+              e->exit_sel ? "in use (this node routes through it)"
+                          : (e->exit_opt ? "available" : "not offered"),
+              e->is_self ? "(this node)" : "");
+    SetWindowTextA(g_hDetail, txt);
+}
+
+static void refresh_nodes(void)
+{
+    int n, i, nf;
+    CHAR *p, *line;
+    CHAR keepName[64];
+    int  have_keep = 0;
+    int  sel = -1;
+
+    if (!g_hList) return;
+    n = fetch_nodes();
+    if (n <= 0) return;   /* daemon busy/restarting: keep the old list */
+
+    sel = (int)SendMessageA(g_hList, LB_GETCURSEL, 0, 0);
+    if (sel != LB_ERR && sel < g_nNodes) {
+        lstrcpynA(keepName, g_nodes[sel].name, sizeof(keepName));
+        have_keep = 1;
+    }
+
+    SendMessageA(g_hList, LB_RESETCONTENT, 0, 0);
+    g_nNodes = 0;
+
+    p = strstr(g_nodesBuf, "\r\n\r\n");
+    p = p ? p + 4 : g_nodesBuf;
+    line = p;
+    while (*line && g_nNodes < MAX_NODES) {
+        CHAR *nl = strchr(line, '\n');
+        CHAR *f[8];
+        node_ent *e;
+        CHAR *t;
+        if (nl) *nl = 0;
+        e = &g_nodes[g_nNodes];
+        nf = 0; t = line;
+        while (nf < 8) {
+            f[nf++] = t;
+            t = strchr(t, '\t');
+            if (!t) break;
+            *t = 0; t++;
+        }
+        if (nf == 8) {
+            CHAR label[160];
+            e->is_self = (strcmp(f[0], "self") == 0);
+            lstrcpynA(e->name, f[1], sizeof(e->name));
+            lstrcpynA(e->ip, f[2], sizeof(e->ip));
+            lstrcpynA(e->osname, f[7], sizeof(e->osname));
+            lstrcpynA(e->lastSeen, f[4], sizeof(e->lastSeen));
+            e->online   = (strcmp(f[3], "true") == 0);
+            e->exit_opt = (strcmp(f[5], "true") == 0);
+            e->exit_sel = (strcmp(f[6], "true") == 0);
+            if (e->is_self)
+                wsprintfA(label, "* %s (%s) [%s]",
+                          e->name, e->ip, e->online ? "up" : "down");
+            else
+                wsprintfA(label, "  %s (%s) [%s]%s",
+                          e->name, e->ip, e->online ? "up" : "down",
+                          e->exit_opt ? "  exit" : "");
+            SendMessageA(g_hList, LB_ADDSTRING, 0, (LPARAM)label);
+            g_nNodes++;
+        }
+        if (!nl) break;
+        line = nl + 1;
+    }
+
+    /* restore the selection by name; fall back to the first row */
+    sel = LB_ERR;
+    if (have_keep) {
+        for (i = 0; i < g_nNodes; i++)
+            if (strcmp(g_nodes[i].name, keepName) == 0) { sel = i; break; }
+    }
+    if (sel == LB_ERR && g_nNodes > 0) sel = 0;
+    if (sel != LB_ERR) {
+        SendMessageA(g_hList, LB_SETCURSEL, sel, 0);
+        update_detail(sel);
+    } else {
+        SetWindowTextA(g_hDetail, "");
+    }
+}
+
+/* ---- About window (g98#71): shared by the window's Help menu and the tray's
+ * "About ts98". A real window (not MessageBox) so it can grow into the
+ * Settings page's About tab later; Close/OK destroy it. */
+
+static HWND g_hAbout = NULL;
+
+static LRESULT CALLBACK about_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDOK) { DestroyWindow(hwnd); return 0; }
+        break;
+    case WM_CLOSE:
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        g_hAbout = NULL;
+        return 0;
+    }
+    return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+static void show_about(void)
+{
+    WNDCLASSA wc;
+    HWND hwnd, edit, ok;
+    CHAR txt[2048];
+    HFONT f;
+
+    if (g_hAbout && IsWindow(g_hAbout)) {
+        ShowWindow(g_hAbout, SW_SHOWNORMAL);
+        SetForegroundWindow(g_hAbout);
+        return;
+    }
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc   = about_wndproc;
+    wc.hInstance     = GetModuleHandleA(NULL);
+    wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    wc.lpszClassName = "Ts98About";
+    RegisterClassA(&wc);   /* duplicate registration is harmless (1410) */
+
+    wsprintfA(txt,
+              "TS98\r\n"
+              "Version %s, build %s\r\n"
+              "\r\n"
+              "Tailscale for Windows 95/98/ME.\r\n"
+              "\r\n"
+              "Upstream: Tailscale %s (pinned)\r\n"
+              "Source:   %s\r\n"
+              "\r\n"
+              "%s\r\n"
+              "Vibe-coded locally using open-weight Apache 2.0 models on\r\n"
+              "Apple Silicon Macs.\r\n"
+              "\r\n"
+              "Notes\r\n"
+              "-----\r\n"
+              "TS98 builds on Tailscale (BSD 3-Clause, (c) 2020 Tailscale\r\n"
+              "Inc & contributors) and uses wireguard-go (MIT). This project\r\n"
+              "is not affiliated with or endorsed by Tailscale Inc.\r\n"
+              "\"Tailscale\" is a trademark of Tailscale Inc. \"WireGuard\"\r\n"
+              "is a trademark of Jason A. Donenfeld.\r\n",
+              TS98_VERSION, TS98_BUILD, TS98_UPSTREAM, TS98_SOURCE_URL,
+              TS98_AUTHOR);
+
+    hwnd = CreateWindowExA(WS_EX_DLGMODALFRAME, "Ts98About", "About TS98",
+                           WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                           CW_USEDEFAULT, CW_USEDEFAULT, 420, 380,
+                           NULL, NULL, GetModuleHandleA(NULL), NULL);
+    if (!hwnd) { blog("about create failed err=%lu", (unsigned long)GetLastError()); return; }
+    f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    edit = CreateWindowExA(0, "EDIT", txt,
+                           WS_CHILD | WS_VISIBLE | WS_VSCROLL |
+                           ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | ES_NOHIDESEL,
+                           12, 12, 392, 300, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+    SendMessageA(edit, WM_SETFONT, (WPARAM)f, TRUE);
+    ok = CreateWindowExA(0, "BUTTON", "OK",
+                         WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+                         170, 322, 80, 24, hwnd, (HMENU)IDOK,
+                         GetModuleHandleA(NULL), NULL);
+    SendMessageA(ok, WM_SETFONT, (WPARAM)f, TRUE);
+    g_hAbout = hwnd;
+}
+
+/* The main window (g98#69/#71, rules.md §13): tray and window are one process,
+ * the window is disposable — Close HIDES, the tray menu's Exit is what really
+ * goes. Two columns: node list (left) + detail (right), refetched on a timer
+ * while visible. */
 static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_COMMAND:
         if (LOWORD(wp) == IDM_ABOUT) {
-            CHAR text[256];
-            wsprintfA(text,
-                      "TS98\r\n"
-                      "Version %s, build %s\r\n"
-                      "\r\n"
-                      "Tailscale for Windows 95/98/ME.\r\n",
-                      TS98_VERSION, TS98_BUILD);
-            MessageBoxA(hwnd, text, "About TS98", MB_OK | MB_ICONINFORMATION);
+            show_about();
+            return 0;
+        }
+        if (HIWORD(wp) == LBN_SELCHANGE || LOWORD(wp) == LBN_SELCHANGE) {
+            update_detail((int)SendMessageA(g_hList, LB_GETCURSEL, 0, 0));
             return 0;
         }
         break;
-    case WM_PAINT: {
-        PAINTSTRUCT ps;
-        HDC hdc = BeginPaint(hwnd, &ps);
-        HFONT font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
-        HFONT old = (HFONT)SelectObject(hdc, font);
-        CHAR line[160];
-        int y = 16;
-        SetBkMode(hdc, TRANSPARENT);
-        if (g_state == 1 && g_tailnet[0])
-            wsprintfA(line, "Status: connected -- %s", g_tailnet);
-        else
-            wsprintfA(line, "Status: %s", (g_state == 0) ? "disconnected" : "unknown");
-        TextOutA(hdc, 16, y, line, (int)lstrlenA(line));
-        y += 20;
-        if (g_ip[0]) {
-            wsprintfA(line, "This node: %s", g_ip);
-            TextOutA(hdc, 16, y, line, (int)lstrlenA(line));
-            y += 20;
-        }
-        wsprintfA(line, "ts98 %s build %s -- hello, world.",
-                  TS98_VERSION, TS98_BUILD);
-        TextOutA(hdc, 16, y, line, (int)lstrlenA(line));
-        SelectObject(hdc, old);
-        EndPaint(hwnd, &ps);
+    case WM_TIMER:
+        if (wp == NODES_TIMER && IsWindowVisible(hwnd))
+            refresh_nodes();
+        return 0;
+    case WM_SIZE: {
+        int w = LOWORD(lp), h = HIWORD(lp);
+        int lw;
+        if (!g_hList || w <= 0 || h <= 0) break;
+        lw = w * 2 / 5;
+        MoveWindow(g_hList,   8,    8, lw - 16,  h - 16, TRUE);
+        MoveWindow(g_hDetail, lw,   8, w - lw - 16, h - 16, TRUE);
         return 0;
     }
     case WM_CLOSE:
@@ -352,21 +583,37 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 static void open_main_window(void)
 {
+    HMODULE hm = GetModuleHandleA(NULL);
     if (!g_hMain || !IsWindow(g_hMain)) {
         HMENU menu = CreateMenu();
         HMENU help = CreatePopupMenu();
+        HFONT f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
         AppendMenuA(help, MF_STRING, IDM_ABOUT, "About TS98...");
         AppendMenuA(menu, MF_POPUP, (UINT_PTR)help, "Help");
         g_hMain = CreateWindowExA(0, "Ts98Main", "TS98", WS_OVERLAPPEDWINDOW,
-                                  CW_USEDEFAULT, CW_USEDEFAULT, 480, 320,
-                                  NULL, menu, GetModuleHandleA(NULL), NULL);
+                                  CW_USEDEFAULT, CW_USEDEFAULT, 560, 380,
+                                  NULL, menu, hm, NULL);
         if (!g_hMain) {
             blog("main window create failed err=%lu", (unsigned long)GetLastError());
             return;
         }
+        /* two columns (g98#71): listbox left, read-only detail right */
+        g_hList = CreateWindowExA(WS_EX_CLIENTEDGE, "LISTBOX", NULL,
+                                  WS_CHILD | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT |
+                                  WS_VSCROLL,
+                                  0, 0, 0, 0, g_hMain, NULL, hm, NULL);
+        g_hDetail = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", NULL,
+                                    WS_CHILD | WS_VSCROLL | ES_MULTILINE |
+                                    ES_AUTOVSCROLL | ES_READONLY | ES_NOHIDESEL,
+                                    0, 0, 0, 0, g_hMain, NULL, hm, NULL);
+        if (g_hList)   SendMessageA(g_hList, WM_SETFONT, (WPARAM)f, TRUE);
+        if (g_hDetail) SendMessageA(g_hDetail, WM_SETFONT, (WPARAM)f, TRUE);
     }
     ShowWindow(g_hMain, SW_SHOWNORMAL);
     SetForegroundWindow(g_hMain);
+    if (!g_hList) return;
+    SetTimer(g_hMain, NODES_TIMER, NODES_MS, NULL);
+    refresh_nodes();
     blog("main window shown");
 }
 
@@ -417,6 +664,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         (g_state == 1 || (g_pending && g_hNode))
                             ? "Disconnect" : "Connect");
             AppendMenuA(hMenu, MF_STRING, IDT_OPEN, "Open TS98");
+            AppendMenuA(hMenu, MF_STRING, IDT_ABOUTMENU, "About ts98");
             AppendMenuA(hMenu, MF_STRING, IDT_EXIT, "Exit");
             /* the documented three-step dance (§9.7) */
             blog("rbuttonup -> menu at %ld,%ld",
@@ -451,6 +699,10 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (LOWORD(wp) == IDT_OPEN) {
             open_main_window();   /* g98#69: in-process window (§13) */
+            return 0;
+        }
+        if (LOWORD(wp) == IDT_ABOUTMENU) {
+            show_about();         /* g98#71: same About window the app uses */
             return 0;
         }
         if (LOWORD(wp) == IDT_EXIT) {

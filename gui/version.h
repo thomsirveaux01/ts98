@@ -13,4 +13,12 @@
 #define TS98_VERSION "0.1.0"
 #define TS98_BUILD   "02"
 
+/* The upstream Tailscale release this fork is pinned to (cmd/WIN9X.md in
+ * tailscale-98 is authoritative). Update by hand when the pin moves. */
+#define TS98_UPSTREAM "v1.106.4"
+
+/* Shown in the About page. */
+#define TS98_SOURCE_URL "https://github.com/thomsirveaux01/ts98"
+#define TS98_AUTHOR     "Andrew Cunningham, 2026"
+
 #endif /* TS98_VERSION_H */
