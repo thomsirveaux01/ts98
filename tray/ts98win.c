@@ -44,6 +44,7 @@
 #include "../gui/version.h"   /* the single source of the shipped version/build */
 #define IDI_TRAY_LIVE 100
 #define IDI_TRAY_OFF  101
+#define IDI_APP_32    102   /* the main window's icon (title bar / taskbar) */
 #define WM_TRAYCB     (WM_APP + 1)
 #define POLL_MS       5000
 #define API_ADDR      "127.0.0.1"
@@ -90,6 +91,7 @@ typedef char tray_struct_is_88_bytes[(sizeof(NOTIFYICONDATA_V1) == 88) ? 1 : -1]
 __declspec(dllimport) int WINAPI Shell_NotifyIconA(unsigned long, void *);
 
 static HICON g_icon_live, g_icon_off;
+static HICON g_hIconApp = NULL;   /* main window icon, loaded in WinMain */
 static int   g_state = -1;   /* -1 unknown, 0 offline, 1 live */
 static char  g_tailnet[80] = "";
 static char  g_ip[46] = "";   /* the node's tailnet IPv4, from self.ips */
@@ -527,6 +529,11 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     wc.lpfnWndProc   = main_wndproc;
     wc.hInstance     = hinst;
     wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
+    /* the app icon (human-supplied 32x32, g98#69 art): title bar + taskbar */
+    g_hIconApp = LoadImageA(GetModuleHandleA(NULL),
+                            MAKEINTRESOURCEA(IDI_APP_32),
+                            IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
+    wc.hIcon         = g_hIconApp;
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     wc.lpszClassName = "Ts98Main";
     RegisterClassA(&wc);
