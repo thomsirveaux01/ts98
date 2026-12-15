@@ -813,6 +813,24 @@ static void open_main_window(void)
         HMENU menu = CreateMenu();
         HMENU help = CreatePopupMenu();
         HFONT f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        /* Row metrics BEFORE the listbox exists: a LBS_OWNERDRAWFIXED list
+         * asks WM_MEASUREITEM exactly once, and on ts98-dev (build 05)
+         * that question arrived during its own CreateWindowExA -- with
+         * g_lineH still 0 the row height froze at the control default and
+         * the second line was clipped away forever. */
+        {
+            LOGFONTA lf;
+            HDC dc = GetDC(NULL);
+            TEXTMETRICA tm;
+            HGDIOBJ ob = SelectObject(dc, f);
+            GetTextMetricsA(dc, &tm);
+            SelectObject(dc, ob);
+            ReleaseDC(NULL, dc);
+            g_lineH = tm.tmHeight;
+            GetObjectA(f, sizeof(lf), &lf);
+            lf.lfWeight = FW_BOLD;
+            g_fontBold = CreateFontIndirectA(&lf);
+        }
         AppendMenuA(help, MF_STRING, IDM_ABOUT, "About TS98...");
         AppendMenuA(menu, MF_POPUP, (UINT_PTR)help, "Help");
         g_hMain = CreateWindowExA(0, "Ts98Main", "TS98", WS_OVERLAPPEDWINDOW,
@@ -842,23 +860,6 @@ static void open_main_window(void)
                                     0, 0, 0, 0, g_hMain, NULL, hm, NULL);
         if (g_hList)   SendMessageA(g_hList, WM_SETFONT, (WPARAM)f, TRUE);
         if (g_hDetail) SendMessageA(g_hDetail, WM_SETFONT, (WPARAM)f, TRUE);
-        /* bold header font + one-line height for the owner-draw rows */
-        if (g_hList) {
-            LOGFONTA lf;
-            HFONT base = (HFONT)SendMessageA(g_hList, WM_GETFONT, 0, 0);
-            HDC dc = GetDC(g_hList);
-            if (base && dc) {
-                TEXTMETRICA tm;
-                HGDIOBJ ob = SelectObject(dc, base);
-                GetTextMetricsA(dc, &tm);
-                SelectObject(dc, ob);
-                ReleaseDC(g_hList, dc);
-                g_lineH = tm.tmHeight;
-                GetObjectA(base, sizeof(lf), &lf);
-                lf.lfWeight = FW_BOLD;
-                g_fontBold = CreateFontIndirectA(&lf);
-            }
-        }
         /* MEASURED 2026-12-15: the parent's WM_SIZE fires DURING
          * CreateWindowExA — before the children exist — so the panes would
          * stay at 0,0,0,0 forever. Lay them out once, here. Flush to the
