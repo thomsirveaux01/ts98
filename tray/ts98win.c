@@ -1322,10 +1322,13 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
                 AppendMenuA(hMenu, MF_STRING, IDT_OPEN, "Open TS98");
                 AppendMenuA(hMenu, MF_STRING, IDT_ABOUTMENU, "About ts98");
-                /* Exit node flyout (g98#80): only meaningful while
-                 * connected, and only when something is selectable — or a
-                 * selection exists to clear. */
-                if (g_state == 1 && fetch_exit_nodes() >= 0 &&
+                /* Exit node flyout (g98#80): shown whenever the daemon
+                 * answers — NOT only while connected. Gating it on the
+                 * connection hid the one control that clears a selection
+                 * after a bad exit choice took the node down (measured
+                 * 2026-12-15: chicken-and-egg). fetch fails (-1) when no
+                 * daemon is up, which hides it then. */
+                if (fetch_exit_nodes() >= 0 &&
                     (g_nExitEnts > 0 || g_exit)) {
                     HMENU hExit = CreatePopupMenu();
                     int i, anySel = 0;
