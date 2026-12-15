@@ -599,12 +599,13 @@ static void open_main_window(void)
         }
         /* two columns (g98#71): listbox left, read-only detail right */
         g_hList = CreateWindowExA(WS_EX_CLIENTEDGE, "LISTBOX", NULL,
-                                  WS_CHILD | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT |
-                                  WS_VSCROLL,
+                                  WS_CHILD | WS_VISIBLE | LBS_NOTIFY |
+                                  LBS_NOINTEGRALHEIGHT | WS_VSCROLL,
                                   0, 0, 0, 0, g_hMain, NULL, hm, NULL);
         g_hDetail = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", NULL,
-                                    WS_CHILD | WS_VSCROLL | ES_MULTILINE |
-                                    ES_AUTOVSCROLL | ES_READONLY | ES_NOHIDESEL,
+                                    WS_CHILD | WS_VISIBLE | WS_VSCROLL |
+                                    ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY |
+                                    ES_NOHIDESEL,
                                     0, 0, 0, 0, g_hMain, NULL, hm, NULL);
         if (g_hList)   SendMessageA(g_hList, WM_SETFONT, (WPARAM)f, TRUE);
         if (g_hDetail) SendMessageA(g_hDetail, WM_SETFONT, (WPARAM)f, TRUE);
