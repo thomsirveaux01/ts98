@@ -300,10 +300,16 @@ static void set_state(HWND hwnd, int state)
 
 /* ---- node list data (g98#71) ---------------------------------------------
  * The daemon serves /nodes as a flat line protocol (see trayapi9x.go):
- *   tag \t name \t ip \t online \t lastSeen \t exitOpt \t exitSel \t os
+ *   tag \t name \t ip \t online \t lastSeen \t exitOpt \t exitSel \t os \t user
  * Parsed with plain string walking — no JSON in C on purpose. The list is
- * refetched on a timer while the window is visible; selection is kept by NAME
- * across refetches because netmap order can shift. */
+ * refetched on a timer while the window is visible.
+ *
+ * Ordering and selection (human 2026-12-15, "like the real Tailscale app"):
+ * entries are grouped by USER with a "-- user --" header row, sorted
+ * deterministically (user, then self-first, then name) so a refresh can
+ * never reorder the list; the selected node is tracked by NAME and restored
+ * after any rebuild; when only statuses changed, labels are updated IN PLACE
+ * so the selection and scroll never move at all. */
 
 typedef struct {
     int  is_self;
@@ -311,12 +317,14 @@ typedef struct {
     char ip[46];
     char osname[16];
     char lastSeen[32];
+    char user[48];
     int  online;
     int  exit_opt;
     int  exit_sel;
 } node_ent;
 
 #define MAX_NODES   64
+#define MAX_ROWS    (MAX_NODES + 8)   /* nodes plus user-group headers */
 #define NODES_TIMER 1
 #define NODES_MS    5000
 
@@ -325,6 +333,68 @@ static int      g_nNodes = 0;
 static char     g_nodesBuf[16384];
 static HWND     g_hList   = NULL;
 static HWND     g_hDetail = NULL;
+
+/* List-row mapping: a row is either a user-group header (g_rowEnt = -1) or a
+ * node (index into g_nodes). */
+static CHAR g_rowLab[MAX_ROWS][160];
+static int  g_rowEnt[MAX_ROWS];
+static int  g_nRows = 0;
+
+/* scratch: the next row set is computed fully before it touches the list */
+static node_ent g_tmpNodes[MAX_NODES];
+static int      g_tmpN = 0;
+static CHAR     g_tmpLab[MAX_ROWS][160];
+static int      g_tmpEnt[MAX_ROWS];
+static int      g_tmpRows = 0;
+
+static int ci_cmp(const CHAR *a, const CHAR *b)
+{
+    unsigned char ca, cb;
+    for (;;) {
+        ca = (unsigned char)*a; if (ca >= 'a' && ca <= 'z') ca -= 32;
+        cb = (unsigned char)*b; if (cb >= 'a' && cb <= 'z') cb -= 32;
+        if (ca != cb) return (int)ca - (int)cb;
+        if (ca == 0)  return 0;
+        a++; b++;
+    }
+}
+
+/* group order: user, then self-first within the group, then name */
+static int node_less(const node_ent *a, const node_ent *b)
+{
+    int c = strcmp(a->user, b->user);
+    if (c != 0) return c < 0;
+    if (a->is_self != b->is_self) return a->is_self;
+    return ci_cmp(a->name, b->name) < 0;
+}
+
+static int build_rows(const node_ent *src, int n,
+                      CHAR labs[MAX_ROWS][160], int ents[MAX_ROWS])
+{
+    int i, rows = 0;
+    CHAR curUser[48];
+    curUser[0] = 0;
+    for (i = 0; i < n; i++) {
+        const node_ent *e = &src[i];
+        if (rows >= MAX_ROWS - 1) break;
+        if (strcmp(e->user, curUser) != 0) {
+            lstrcpynA(curUser, e->user, sizeof(curUser));
+            wsprintfA(labs[rows], "-- %s --", curUser);
+            ents[rows] = -1;
+            rows++;
+        }
+        if (e->is_self)
+            wsprintfA(labs[rows], "* %s (%s) [%s]",
+                      e->name, e->ip, e->online ? "up" : "down");
+        else
+            wsprintfA(labs[rows], "  %s (%s) [%s]%s",
+                      e->name, e->ip, e->online ? "up" : "down",
+                      e->exit_opt ? "  exit" : "");
+        ents[rows] = i;
+        rows++;
+    }
+    return rows;
+}
 
 static int fetch_nodes(void)
 {
@@ -370,11 +440,12 @@ static void update_detail(int idx)
               "Name:      %s\r\n"
               "Address:   %s\r\n"
               "OS:        %s\r\n"
+              "User:      %s\r\n"
               "Status:    %s\r\n"
               "Last seen: %s\r\n"
               "Exit node: %s\r\n"
               "%s",
-              e->name, e->ip, e->osname,
+              e->name, e->ip, e->osname, e->user,
               e->online ? "online" : "offline",
               strcmp(e->lastSeen, "-") ? e->lastSeen : "-",
               e->exit_sel ? "in use (this node routes through it)"
@@ -387,77 +458,141 @@ static void refresh_nodes(void)
 {
     int n, i, nf;
     CHAR *p, *line;
-    CHAR keepName[64];
-    int  have_keep = 0;
-    int  sel = -1;
+    CHAR selName[64];
+    int  have_sel = 0, top, newSel = LB_ERR;
+    int  sameMap = 1, anyDiff = 0;
 
     if (!g_hList) return;
     n = fetch_nodes();
     if (n <= 0) return;   /* daemon busy/restarting: keep the old list */
 
-    sel = (int)SendMessageA(g_hList, LB_GETCURSEL, 0, 0);
-    if (sel != LB_ERR && sel < g_nNodes) {
-        lstrcpynA(keepName, g_nodes[sel].name, sizeof(keepName));
-        have_keep = 1;
-    }
-
-    SendMessageA(g_hList, LB_RESETCONTENT, 0, 0);
-    g_nNodes = 0;
-
+    /* parse into scratch */
+    g_tmpN = 0;
     p = strstr(g_nodesBuf, "\r\n\r\n");
     p = p ? p + 4 : g_nodesBuf;
     line = p;
-    while (*line && g_nNodes < MAX_NODES) {
+    while (*line && g_tmpN < MAX_NODES) {
         CHAR *nl = strchr(line, '\n');
-        CHAR *f[8];
+        CHAR *f[9];
         node_ent *e;
         CHAR *t;
         if (nl) *nl = 0;
-        e = &g_nodes[g_nNodes];
+        e = &g_tmpNodes[g_tmpN];
         nf = 0; t = line;
-        while (nf < 8) {
+        while (nf < 9) {
             f[nf++] = t;
             t = strchr(t, '\t');
             if (!t) break;
             *t = 0; t++;
         }
-        if (nf == 8) {
-            CHAR label[160];
+        if (nf >= 8) {
             e->is_self = (strcmp(f[0], "self") == 0);
             lstrcpynA(e->name, f[1], sizeof(e->name));
             lstrcpynA(e->ip, f[2], sizeof(e->ip));
             lstrcpynA(e->osname, f[7], sizeof(e->osname));
             lstrcpynA(e->lastSeen, f[4], sizeof(e->lastSeen));
+            lstrcpynA(e->user, nf >= 9 ? f[8] : "-", sizeof(e->user));
             e->online   = (strcmp(f[3], "true") == 0);
             e->exit_opt = (strcmp(f[5], "true") == 0);
             e->exit_sel = (strcmp(f[6], "true") == 0);
-            if (e->is_self)
-                wsprintfA(label, "* %s (%s) [%s]",
-                          e->name, e->ip, e->online ? "up" : "down");
-            else
-                wsprintfA(label, "  %s (%s) [%s]%s",
-                          e->name, e->ip, e->online ? "up" : "down",
-                          e->exit_opt ? "  exit" : "");
-            SendMessageA(g_hList, LB_ADDSTRING, 0, (LPARAM)label);
-            g_nNodes++;
+            g_tmpN++;
         }
         if (!nl) break;
         line = nl + 1;
     }
+    if (g_tmpN == 0) return;
 
-    /* restore the selection by name; fall back to the first row */
-    sel = LB_ERR;
-    if (have_keep) {
-        for (i = 0; i < g_nNodes; i++)
-            if (strcmp(g_nodes[i].name, keepName) == 0) { sel = i; break; }
+    /* deterministic order: user, self-first, name (insertion sort in place) */
+    {
+        int a, b;
+        node_ent tmp;
+        for (a = 1; a < g_tmpN; a++) {
+            tmp = g_tmpNodes[a];
+            b = a - 1;
+            while (b >= 0 && node_less(&tmp, &g_tmpNodes[b])) {
+                g_tmpNodes[b + 1] = g_tmpNodes[b];
+                b--;
+            }
+            g_tmpNodes[b + 1] = tmp;
+        }
     }
-    if (sel == LB_ERR && g_nNodes > 0) sel = 0;
-    if (sel != LB_ERR) {
-        SendMessageA(g_hList, LB_SETCURSEL, sel, 0);
-        update_detail(sel);
+
+    /* current UI state: scroll position + selected node's NAME */
+    top = (int)SendMessageA(g_hList, LB_GETTOPINDEX, 0, 0);
+    {
+        int sel = (int)SendMessageA(g_hList, LB_GETCURSEL, 0, 0);
+        if (sel != LB_ERR && sel < g_nRows && g_rowEnt[sel] >= 0) {
+            lstrcpynA(selName, g_nodes[g_rowEnt[sel]].name, sizeof(selName));
+            have_sel = 1;
+        }
+    }
+
+    g_tmpRows = build_rows(g_tmpNodes, g_tmpN, g_tmpLab, g_tmpEnt);
+
+    if (g_tmpRows == g_nRows) {
+        for (i = 0; i < g_tmpRows; i++) {
+            int oi = g_rowEnt[i], ni = g_tmpEnt[i];
+            int mapSame = (oi < 0 && ni < 0) ||
+                          (oi >= 0 && ni >= 0 &&
+                           strcmp(g_nodes[oi].name, g_tmpNodes[ni].name) == 0);
+            if (!mapSame) { sameMap = 0; break; }
+            if (strcmp(g_rowLab[i], g_tmpLab[i]) != 0) anyDiff = 1;
+        }
+        if (sameMap && !anyDiff) return;   /* nothing changed */
+    } else {
+        sameMap = 0;
+    }
+
+    if (sameMap && anyDiff) {
+        /* in-place: only changed rows move; delete+insert at the same index
+         * keeps the selection where the user left it */
+        for (i = 0; i < g_tmpRows; i++) {
+            if (strcmp(g_rowLab[i], g_tmpLab[i]) != 0) {
+                SendMessageA(g_hList, LB_DELETESTRING, i, 0);
+                SendMessageA(g_hList, LB_INSERTSTRING, i, (LPARAM)g_tmpLab[i]);
+                lstrcpynA(g_rowLab[i], g_tmpLab[i], 160);
+            }
+        }
+        memcpy(g_nodes, g_tmpNodes, sizeof(node_ent) * g_tmpN);
+        g_nNodes = g_tmpN;
+        g_nRows  = g_tmpRows;
+        memcpy(g_rowEnt, g_tmpEnt, sizeof(int) * g_tmpRows);
+        {
+            int sel = (int)SendMessageA(g_hList, LB_GETCURSEL, 0, 0);
+            if (sel != LB_ERR && sel < g_nRows && g_rowEnt[sel] >= 0)
+                update_detail(g_rowEnt[sel]);
+        }
+        return;
+    }
+
+    /* full rebuild (membership or grouping changed) */
+    SendMessageA(g_hList, LB_RESETCONTENT, 0, 0);
+    for (i = 0; i < g_tmpRows; i++) {
+        SendMessageA(g_hList, LB_ADDSTRING, 0, (LPARAM)g_tmpLab[i]);
+        lstrcpynA(g_rowLab[i], g_tmpLab[i], 160);
+        g_rowEnt[i] = g_tmpEnt[i];
+    }
+    g_nRows  = g_tmpRows;
+    memcpy(g_nodes, g_tmpNodes, sizeof(node_ent) * g_tmpN);
+    g_nNodes = g_tmpN;
+
+    /* restore the selection by NAME; then the scroll */
+    if (have_sel) {
+        for (i = 0; i < g_nRows; i++)
+            if (g_rowEnt[i] >= 0 &&
+                strcmp(g_nodes[g_rowEnt[i]].name, selName) == 0) { newSel = i; break; }
+    }
+    if (newSel == LB_ERR) {
+        for (i = 0; i < g_nRows; i++)
+            if (g_rowEnt[i] >= 0) { newSel = i; break; }
+    }
+    if (newSel != LB_ERR) {
+        SendMessageA(g_hList, LB_SETCURSEL, newSel, 0);
+        update_detail(g_rowEnt[newSel]);
     } else {
         SetWindowTextA(g_hDetail, "");
     }
+    if (top > 0) SendMessageA(g_hList, LB_SETTOPINDEX, top, 0);
 }
 
 /* ---- About window (g98#71): shared by the window's Help menu and the tray's
@@ -556,8 +691,11 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             show_about();
             return 0;
         }
-        if (HIWORD(wp) == LBN_SELCHANGE || LOWORD(wp) == LBN_SELCHANGE) {
-            update_detail((int)SendMessageA(g_hList, LB_GETCURSEL, 0, 0));
+        if (LOWORD(wp) == LBN_SELCHANGE) {
+            /* header rows (g_rowEnt < 0) don't change the detail pane */
+            int row = (int)SendMessageA(g_hList, LB_GETCURSEL, 0, 0);
+            if (row != LB_ERR && row < g_nRows && g_rowEnt[row] >= 0)
+                update_detail(g_rowEnt[row]);
             return 0;
         }
         break;
@@ -598,6 +736,11 @@ static void open_main_window(void)
             blog("main window create failed err=%lu", (unsigned long)GetLastError());
             return;
         }
+        /* native 16x16 in the title bar / taskbar button */
+        if (g_hIconSm)
+            SendMessageA(g_hMain, WM_SETICON, ICON_SMALL, (LPARAM)g_hIconSm);
+        if (g_hIconApp)
+            SendMessageA(g_hMain, WM_SETICON, ICON_BIG, (LPARAM)g_hIconApp);
         /* two columns (g98#71): listbox left, read-only detail right */
         g_hList = CreateWindowExA(WS_EX_CLIENTEDGE, "LISTBOX", NULL,
                                   WS_CHILD | WS_VISIBLE | LBS_NOTIFY |
@@ -797,9 +940,10 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     wc.lpfnWndProc   = main_wndproc;
     wc.hInstance     = hinst;
     wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
-    /* the app icons: 32x32 for Alt+Tab/taskbar (hIcon), and the NATIVE 16x16
-     * for the title bar/taskbar button (hIconSm) — without hIconSm the shell
-     * just downscales the 32. */
+    /* the app icons: 32x32 as the class hIcon (Alt+Tab); the NATIVE 16x16
+     * goes on the window per-window via WM_SETICON(ICON_SMALL) at creation —
+     * the WINVER 0x410 header strips hIconSm from WNDCLASS, but the message
+     * is 4.0-era and does the same job. */
     g_hIconApp = LoadImageA(GetModuleHandleA(NULL),
                             MAKEINTRESOURCEA(IDI_APP_32),
                             IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
@@ -807,7 +951,6 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
                            MAKEINTRESOURCEA(IDI_TRAY_LIVE),
                            IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
     wc.hIcon         = g_hIconApp;
-    wc.hIconSm       = g_hIconSm;
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     wc.lpszClassName = "Ts98Main";
     RegisterClassA(&wc);
