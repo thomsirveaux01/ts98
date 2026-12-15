@@ -708,8 +708,8 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         int lw;
         if (!g_hList || w <= 0 || h <= 0) break;
         lw = w * 2 / 5;
-        MoveWindow(g_hList,   8,    8, lw - 16,  h - 16, TRUE);
-        MoveWindow(g_hDetail, lw,   8, w - lw - 16, h - 16, TRUE);
+        MoveWindow(g_hList,   0, 0, lw,     h, TRUE);
+        MoveWindow(g_hDetail, lw, 0, w - lw, h, TRUE);
         return 0;
     }
     case WM_CLOSE:
@@ -755,7 +755,9 @@ static void open_main_window(void)
         if (g_hDetail) SendMessageA(g_hDetail, WM_SETFONT, (WPARAM)f, TRUE);
         /* MEASURED 2026-12-15: the parent's WM_SIZE fires DURING
          * CreateWindowExA — before the children exist — so the panes would
-         * stay at 0,0,0,0 forever. Lay them out once, here. */
+         * stay at 0,0,0,0 forever. Lay them out once, here. Flush to the
+         * chrome (human 2026-12-15: no inset border — Notepad-style, the
+         * panes' scrollbars sit right against the window edge). */
         {
             RECT rc;
             int w, h, lw;
@@ -763,8 +765,8 @@ static void open_main_window(void)
             w = rc.right; h = rc.bottom;
             if (w > 0 && h > 0 && g_hList && g_hDetail) {
                 lw = w * 2 / 5;
-                MoveWindow(g_hList,   8, 8, lw - 16, h - 16, TRUE);
-                MoveWindow(g_hDetail, lw, 8, w - lw - 16, h - 16, TRUE);
+                MoveWindow(g_hList,   0, 0, lw,   h, TRUE);
+                MoveWindow(g_hDetail, lw, 0, w - lw, h, TRUE);
             }
         }
     }
