@@ -92,7 +92,8 @@ typedef char tray_struct_is_88_bytes[(sizeof(NOTIFYICONDATA_V1) == 88) ? 1 : -1]
 __declspec(dllimport) int WINAPI Shell_NotifyIconA(unsigned long, void *);
 
 static HICON g_icon_live, g_icon_off;
-static HICON g_hIconApp = NULL;   /* main window icon, loaded in WinMain */
+static HICON g_hIconApp = NULL;   /* main window icon (32x32), loaded in WinMain */
+static HICON g_hIconSm  = NULL;   /* title bar / taskbar small icon (16x16) */
 static int   g_state = -1;   /* -1 unknown, 0 offline, 1 live */
 static char  g_tailnet[80] = "";
 static char  g_ip[46] = "";   /* the node's tailnet IPv4, from self.ips */
@@ -796,11 +797,17 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     wc.lpfnWndProc   = main_wndproc;
     wc.hInstance     = hinst;
     wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
-    /* the app icon (human-supplied 32x32, g98#69 art): title bar + taskbar */
+    /* the app icons: 32x32 for Alt+Tab/taskbar (hIcon), and the NATIVE 16x16
+     * for the title bar/taskbar button (hIconSm) — without hIconSm the shell
+     * just downscales the 32. */
     g_hIconApp = LoadImageA(GetModuleHandleA(NULL),
                             MAKEINTRESOURCEA(IDI_APP_32),
                             IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
+    g_hIconSm = LoadImageA(GetModuleHandleA(NULL),
+                           MAKEINTRESOURCEA(IDI_TRAY_LIVE),
+                           IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
     wc.hIcon         = g_hIconApp;
+    wc.hIconSm       = g_hIconSm;
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     wc.lpszClassName = "Ts98Main";
     RegisterClassA(&wc);
