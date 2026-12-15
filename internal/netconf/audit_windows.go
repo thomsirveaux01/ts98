@@ -285,7 +285,16 @@ func Audit() (*AuditReport, error) {
 					ad.ClassNetInst, hit.Binding, fam, len(fam)))
 			out.NoTCPIP = append(out.NoTCPIP, *ad)
 		default:
-			ad.NetTransInst = fam[hit.Binding]
+			// X2: resolve through the binding's Driver pointer, the same read
+			// Find() uses — an audit that resolved by ordinal could certify a
+			// mapping the writer no longer uses.
+			inst, perr := findNetTransForBinding(hit.Binding)
+			if perr != nil {
+				ad.NetTransInst = ""
+				out.Unresolved = append(out.Unresolved, *ad)
+				continue
+			}
+			ad.NetTransInst = inst
 			out.Resolved = append(out.Resolved, *ad)
 			targets[ad.NetTransInst] = append(targets[ad.NetTransInst], "Net\\"+ad.ClassNetInst)
 		}

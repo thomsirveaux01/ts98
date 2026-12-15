@@ -32,23 +32,19 @@
 //	(2) Enum\Root\Net\<i>        "Driver"="Net\<n>"              <- same object, enumerated
 //	                             "DeviceDesc"="ts98 Virtual Network Adapter"
 //	(3) Enum\Root\Net\<i>\Bindings  a value NAMED "MSTCP\<NNNN>" <- the transport bound to it
-//	(4) the MSTCP-family NetTrans instances, ascending, taken ordinally:
-//	    the Nth one whose Class\NetTrans\<m>\Ndi "DeviceID"="MSTCP" is the key
+//	(4) Enum\Network\MSTCP\<NNNN>  "Driver" value <- names the exact Class\NetTrans key
 //
-// Step 4 is the only step that is inferred rather than read, and it is inferred
-// from a complete data set rather than guessed: the guest has exactly four
-// MSTCP-family NetTrans instances, 0001 0002 0003 0005, so the ordinal map is
-// {0:0001, 1:0002, 2:0003, 3:0005}, and our adapter's binding names MSTCP\0003,
-// which selects 0005. That is independently corroborated: the address we wrote
-// into 0005 by hand is the address ipconfig reported ON THE ADAPTER WITH OUR MAC,
-// so 0005 demonstrably is our adapter's TCP/IP instance. Had the mapping been
-// wrong, that write would have configured some other adapter and our own would
-// have stayed at 0.0.0.0.
+// Step 4 used to be an ordinal inference (the Nth MSTCP-family NetTrans instance,
+// ascending), corroborated on one machine and wrong in the field: on a box where
+// an orphan instance shifts the list, the ordinal picks a key that is not the
+// adapter's binding (to-do X2, the APIPA-after-clean-setup failure of 2026-12-11).
+// The binding's NNNN is an instance under Enum\Network\MSTCP whose "Driver" value
+// 98 itself wrote at bind time — a read, not an inference. findNetTransForBinding
+// refuses any key that lacks DeviceVxDs (an orphan cannot be a live binding).
 //
-// WHAT IS STILL NOT PROVEN, and what the guard in Apply is for: the ordinal rule
-// is corroborated on one machine. If it ever resolves to a key that already holds
-// a different, non-zero address, that is evidence the mapping is wrong, and Apply
-// refuses to write rather than silently renumbering somebody else's adapter.
+// The guard in Apply stays regardless: a key that already holds a different,
+// non-zero address is evidence something upstream is wrong, and Apply refuses to
+// write rather than clobbering somebody else's adapter.
 //
 // ENFORCEMENT OF THE 9x RULES THIS PACKAGE RUNS UNDER
 //
@@ -345,9 +341,8 @@ type Target struct {
 func RegFrom() string { return reg.from }
 
 func (t *Target) String() string {
-	return fmt.Sprintf("Class\\NetTrans\\%s (adapter %q mac %s, Class\\Net\\%s, Enum\\Root\\Net\\%s, binding MSTCP\\%04d, ordinal %d of %v)",
-		t.NetTransInst, t.AdapterDesc, t.AdapterMAC, t.ClassNetInst, t.EnumInst,
-		t.MstcpInst, t.Ordinal, t.MstcpFamily)
+	return fmt.Sprintf("Class\\NetTrans\\%s (adapter %q mac %s, Class\\Net\\%s, Enum\\Root\\Net\\%s, binding MSTCP\\%04d via Driver pointer)",
+		t.NetTransInst, t.AdapterDesc, t.AdapterMAC, t.ClassNetInst, t.EnumInst, t.MstcpInst)
 }
 
 // ---- the walk ---------------------------------------------------------------
@@ -433,6 +428,54 @@ func findMstcpBindingAt(enumPath string) (int, error) {
 		"Bind TCP/IP to it in the Network applet", enumPath)
 }
 
+// findNetTransForBinding resolves a binding's NNNN — the suffix of the
+// "MSTCP\NNNN" value name under an adapter's Bindings — to its exact
+// Class\NetTrans instance through the Enum\Network\MSTCP\<NNNN> "Driver" value
+// (X2: a read of the mapping 98 wrote at bind time, replacing the ordinal).
+// The recorded Driver forms are a bare instance number or a path ending in one,
+// so the last four-digit group wins. A key with no DeviceVxDs is an orphan
+// instance: refused loudly rather than written through.
+func findNetTransForBinding(binding int) (string, error) {
+	p := fmt.Sprintf(`Enum\Network\MSTCP\%04d`, binding)
+	h, err := regOpen(hklm, p, keyRead)
+	if err != nil {
+		return "", fmt.Errorf("open %s: %w", p, err)
+	}
+	drv, derr := regString(h, "Driver")
+	regClose(h)
+	if derr != nil {
+		return "", fmt.Errorf("read Driver from %s: %w", p, derr)
+	}
+	inst := ""
+	for i := 0; i+4 <= len(drv); i++ {
+		g := drv[i : i+4]
+		digits := true
+		for c := 0; c < 4; c++ {
+			if g[c] < '0' || g[c] > '9' {
+				digits = false
+				break
+			}
+		}
+		if digits {
+			inst = g
+		}
+	}
+	if inst == "" {
+		return "", fmt.Errorf("%s Driver=%q names no four-digit instance", p, drv)
+	}
+	h2, err := regOpen(hklm, pathClassNetTr+`\`+inst, keyRead)
+	if err != nil {
+		return "", fmt.Errorf("%s Driver=%q points at missing %s\\%s: %w", p, drv, pathClassNetTr, inst, err)
+	}
+	dv, _ := regString(h2, "DeviceVxDs")
+	regClose(h2)
+	if strings.TrimSpace(dv) == "" {
+		return "", fmt.Errorf("%s\\%s (named by %s Driver=%q) has no DeviceVxDs — an orphan instance "+
+			"cannot be this adapter's TCP/IP binding; refusing to write through it", pathClassNetTr, inst, p, drv)
+	}
+	return inst, nil
+}
+
 // mstcpFamily lists, ascending, the Class\NetTrans instances that are TCP/IP --
 // identified by Ndi\DeviceID, which is what the transport calls itself, rather
 // than by DriverDesc, which is the same string for all of them.
@@ -488,9 +531,25 @@ func Find() (*Target, error) {
 			"the binding and the transports disagree -- rebind TCP/IP to the adapter in the Network applet",
 			mstcpInst, len(fam), fam)
 	}
+	inst, derr := findNetTransForBinding(mstcpInst)
+	if derr != nil {
+		return nil, derr
+	}
+	// The pointer and the family list must agree; disagreement means the PnP
+	// database is inconsistent and either answer could be wrong.
+	inFam := false
+	for _, f := range fam {
+		if f == inst {
+			inFam = true
+		}
+	}
+	if !inFam {
+		return nil, fmt.Errorf("binding MSTCP\\%04d points at %s\\%s, which is not in the MSTCP-family list %v -- "+
+			"refusing to guess", mstcpInst, pathClassNetTr, inst, fam)
+	}
 
 	return &Target{
-		NetTransInst: fam[mstcpInst],
+		NetTransInst: inst,
 		ClassNetInst: classNetInst,
 		EnumInst:     enumInst,
 		MstcpInst:    mstcpInst,
@@ -498,7 +557,7 @@ func Find() (*Target, error) {
 		AdapterDesc:  desc,
 		AdapterMAC:   mac,
 		MstcpFamily:  fam,
-		KeyPath:      `HKLM\` + pathClassNetTr + `\` + fam[mstcpInst],
+		KeyPath:      `HKLM\` + pathClassNetTr + `\` + inst,
 	}, nil
 }
 
@@ -538,18 +597,15 @@ func (t *Target) Read() (ip, mask string, err error) {
 // week, so the flag was already 0 there -- a machine-specific accident that let a
 // broken setup look correct for weeks.
 //
-// NECESSARY, NOT SUFFICIENT -- and the insufficiency is the expensive part.
+// NECESSARY, NOT SUFFICIENT -- and the insufficiency was the expensive part.
 // Clearing the flag on the WRONG key does nothing, and reading the value back
 // successfully does not tell you the key was wrong. On that second guest the flag
 // WAS cleared and verified and the adapter STILL came up APIPA after a clean
-// reboot, because the key netconf chose (Class\NetTrans\0004) is not the binding
-// MSTCP uses for that adapter: it is an orphan instance, the only one of five on
-// that box with no DeviceVxDs, and its mere presence in the MSTCP-family list
-// shifts every ordinal after it. Choosing the binding correctly is a separate,
-// still-open problem -- the fix is to identify it by adapter identity rather than
-// by position in a list, and to refuse outright any candidate key that has no
-// DeviceVxDs. Until that lands, a clean setup log on a fresh box does NOT prove
-// the adapter holds the address; ipconfig on the adapter's MAC does.
+// reboot, because the ordinal chain netconf then used picked Class\NetTrans\0004,
+// an orphan instance, instead of the adapter's real binding. That misidentification
+// is now fixed by reading the binding's Driver pointer (X2), but the standing rule
+// outlives the bug: a clean setup log does NOT prove the adapter holds the address;
+// ipconfig on the adapter's MAC does.
 //
 // The Dhcp* values are deliberately left alone. With EnableDHCP=0 the stack does
 // not consult them, and deleting values we do not have to delete is just extra
@@ -623,14 +679,13 @@ func (t *Target) DHCPEnabled() (enabled, exists bool, err error) {
 
 // Apply resolves the target, guards, and writes.
 //
-// The guard is the whole reason Apply exists as distinct from Set. The ordinal
-// rule in step 4 is corroborated on one machine and nowhere else, so before
-// writing, Apply looks at what is already in the key. An empty or 0.0.0.0 key is
-// what a fresh or unconfigured instance looks like and is safe to write. A key
-// that already holds some OTHER address is evidence the mapping picked the wrong
-// instance, and clobbering a working adapter's static address is a much worse
-// outcome than not configuring ours. Force overrides the guard; nothing else
-// does.
+// The guard is the whole reason Apply exists as distinct from Set. Before
+// writing, Apply looks at what is already in the key: an empty or 0.0.0.0 key is
+// what a fresh or unconfigured instance looks like and is safe to write; a key
+// that already holds some OTHER address is evidence the chain resolved wrong (or
+// the key was configured by hand), and clobbering a working adapter's static
+// address is a much worse outcome than not configuring ours. Force overrides the
+// guard; nothing else does.
 func Apply(ip, mask string, force bool, logf func(string, ...interface{})) (*Target, error) {
 	log := func(f string, a ...interface{}) {
 		if logf != nil {
