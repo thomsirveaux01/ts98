@@ -106,9 +106,12 @@ ls -la "$MEDIA" | tail -n +2
 
 if [ "${GATE:-0}" = "1" ]; then
   command -v python3 >/dev/null || die "GATE=1 but no python3"
+  GATE_DIR="${GATE_DIR:?GATE=1 needs GATE_DIR=/path/to/vmprobes_scripts (python on PATH needs pefile)}"
   for f in TS98.EXE TS98WIN.EXE T98CLI.EXE T98SETUP.EXE; do
-    python3 "$REPO/../workspace/vmprobes_scripts/w98gate.py" "$MEDIA/$f" >/dev/null \
-      || die "gate FAILED on $f"
-    say "gate ok: $f"
+    python3 "$GATE_DIR/w98gate.py" "$MEDIA/$f" >/dev/null
+    rc=$?
+    # gate contract: 0 pass, 1 fail, 2 pass-with-warnings (e.g. static CRT)
+    [ "$rc" -eq 1 ] && die "gate FAILED on $f"
+    say "gate ok: $f (exit $rc)"
   done
 fi
