@@ -52,6 +52,7 @@
 #define IDM_VIEWLOG   202   /* main-window View menu -> TS98 Log */
 /* About/Settings window child IDs (g98#84; Apply g98#85) */
 #define IDA_TAB       301
+#define IDA_PING      307   /* detail-pane Ping button (g98#87) */
 #define IDA_AUTO      302
 #define IDA_RECV      303
 #define IDA_DIR       304
@@ -261,15 +262,25 @@ static void post_cmd(const char *path, const char *what)
 /* Minimal HTTP/1.0 exchange with the daemon API. method_path is e.g.
  * "GET /settings" or "PUT /settings"; body may be NULL. On HTTP 200 the
  * response body is copied into out and 1 is returned; 0 otherwise. */
+static int api_http_t(const char *method_path, const char *body, char *out, int outsz, DWORD to_ms);
+
 static int api_http(const char *method_path, const char *body, char *out, int outsz)
+{
+    return api_http_t(method_path, body, out, outsz, 2000);
+}
+
+/* the same exchange with an explicit receive timeout — the ping worker needs
+ * ~10 s (g98#87) */
+static int api_http_t(const char *method_path, const char *body, char *out, int outsz, DWORD to_ms)
 {
     SOCKET s;
     struct sockaddr_in sa;
-    static char buf[2048];
+    char buf[2048];   /* local, not static: the ping worker calls this from
+                       * its own thread while the UI thread may be mid-call */
     char req[640];
     int total = 0, n, rlen;
     char *p;
-    DWORD to = 2000;
+    DWORD to = to_ms;
     if (outsz < 1) return 0;
     out[0] = 0;
     s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -287,11 +298,31 @@ static int api_http(const char *method_path, const char *body, char *out, int ou
     else
         rlen = snprintf(req, sizeof(req), "%s HTTP/1.0\r\n\r\n", method_path);
     if (send(s, req, rlen, 0) <= 0) { closesocket(s); blog("api %s: send failed err=%lu", method_path, (unsigned long)WSAGetLastError()); return 0; }
-    while (total < (int)sizeof(buf) - 1) {
-        n = recv(s, buf + total, (int)sizeof(buf) - 1 - total, 0);
-        if (n <= 0) break;
-        total += n;
-        buf[total] = 0;
+    /* go98 (g98#87): SO_RCVTIMEO is set but Win98's sockets do NOT enforce it
+     * (measured 2026-12-15: a daemon that never answered left recv blocked for
+     * minutes with no timeout). Enforce the deadline ourselves with select(),
+     * which 98 does support. */
+    {
+        DWORD deadline = GetTickCount() + to_ms;
+        for (;;) {
+            int left = (int)(deadline - GetTickCount());
+            fd_set rs;
+            struct timeval tv;
+            int sr;
+            if (total >= (int)sizeof(buf) - 1) break;
+            if (left <= 0) { blog("api %s: recv deadline (%lu)", method_path, (unsigned long)WSAGetLastError()); closesocket(s); return 0; }
+            FD_ZERO(&rs);
+            FD_SET(s, &rs);
+            tv.tv_sec  = left / 1000;
+            tv.tv_usec = (left % 1000) * 1000;
+            sr = select(0, &rs, NULL, NULL, &tv);
+            if (sr == 0) { blog("api %s: recv timeout", method_path); closesocket(s); return 0; }
+            if (sr < 0)  { blog("api %s: select failed err=%lu", method_path, (unsigned long)WSAGetLastError()); closesocket(s); return 0; }
+            n = recv(s, buf + total, (int)sizeof(buf) - 1 - total, 0);
+            if (n <= 0) break;
+            total += n;
+            buf[total] = 0;
+        }
     }
     closesocket(s);
     /* g98#86: name the failure instead of a bare 0 — the field PUTs that
@@ -697,6 +728,101 @@ static void det_etch(HDC dc, int x, int y, int w)
     DeleteObject(o);
 }
 
+/* ---- Ping (g98#87): the daemon measures it. Raw ICMP from the guest CANNOT
+ * work — the tailnet stack is gvisor netstack, which does not process echo
+ * for raw sockets (measured 2026-12-15: 0 of 4 to a node that answers pings
+ * from everywhere else, and 0 of 4 to our own IP). Instead the button asks
+ * the daemon's /ping endpoint, which runs LocalBackend.Ping(PingPeerAPI) —
+ * the same machinery as the macOS app's "Ping device". The HTTP call runs on
+ * its own thread (up to ~10 s) so the UI never freezes; the result comes
+ * back as WM_PING_DONE with a heap string in wParam. ------------------------ */
+#define WM_PING_DONE (WM_APP + 2)
+static CHAR  g_pingResult[80] = "";
+static int   g_pingActive = 0;
+static int   g_pingIdx = -1;   /* the node the in-flight ping belongs to */
+static CHAR  g_pingIP[64];
+static HWND  g_hPing = NULL;
+
+static void json_unescape_str(const char **pp, char *out, size_t outsz); /* defined with the settings JSON parsing below */
+
+static void ping_set_text(const CHAR *s)
+{
+    lstrcpynA(g_pingResult, s, sizeof(g_pingResult));
+    if (g_hDetail) InvalidateRect(g_hDetail, NULL, TRUE);
+}
+
+/* The worker thread: one HTTP round trip to the daemon's /ping (which runs
+ * LocalBackend.Ping(PingPeerAPI)), formatted into a heap string, posted back
+ * to the detail pane as WM_PING_DONE. Never touches the UI directly. */
+static DWORD WINAPI ping_worker(LPVOID pv)
+{
+    CHAR path[128], resp[256], out[80];
+    const CHAR *q;
+    CHAR *heap;
+    (void)pv;
+    wsprintfA(path, "GET /ping?ip=%s", g_pingIP);
+    if (!api_http_t(path, NULL, resp, sizeof(resp), 10000)) {
+        blog("ping worker: api call failed");
+        heap = (CHAR *)LocalAlloc(LMEM_FIXED, 32);
+        if (heap) lstrcpynA(heap, "ping failed (daemon)", 32);
+    } else {
+        /* err FIRST: when the peerapi probe fails, LocalBackend.Ping still
+         * returns a PingResult (Err set, latency 0, NodeName empty) with a
+         * nil error — the daemon then encodes {"latencyMs":0,"node":"",
+         * "err":"<reason>"}, so checking latency first displayed a bogus
+         * "0 ms" instead of the reason (guest-measured 2026-12-15). */
+        CHAR errtxt[64] = "";
+        q = strstr(resp, "\"err\":\"");
+        if (q) {
+            q += 6;   /* onto the value's opening quote ("err":" is 7 chars;
+                       * the value quote is the 7th, index 6) */
+            json_unescape_str(&q, errtxt, sizeof(errtxt));
+        }
+        if (errtxt[0]) {
+            lstrcpynA(out, errtxt, sizeof(out));
+        } else {
+            q = strstr(resp, "\"latencyMs\":");
+            if (q) {
+                CHAR node[64] = "";
+                const CHAR *np = strstr(resp, "\"node\":\"");
+                q += 12;
+                if (np) {
+                    np += 7;   /* onto the value's opening quote — += 8 skipped it
+                                * and json_unescape_str bailed with an empty name */
+                    json_unescape_str(&np, node, sizeof(node));
+                }
+                if (node[0]) wsprintfA(out, "%ld ms to %s", strtol(q, NULL, 10), node);
+                else         wsprintfA(out, "%ld ms", strtol(q, NULL, 10));
+            } else {
+                lstrcpynA(out, "no reply", sizeof(out));
+            }
+        }
+        heap = (CHAR *)LocalAlloc(LMEM_FIXED, 80);
+        if (heap) lstrcpynA(heap, out, 80);
+    }
+    if (heap && g_hDetail)
+        PostMessageA(g_hDetail, WM_PING_DONE, (WPARAM)heap, 0);
+    else if (heap)
+        LocalFree(heap);
+    return 0;
+}
+
+static void start_ping(void)
+{
+    node_ent *e;
+    if (g_pingActive) return;
+    if (g_detIdx < 0 || g_detIdx >= g_nNodes) return;
+    e = &g_nodes[g_detIdx];
+    if (!e->online) { ping_set_text("node is offline"); return; }
+    lstrcpynA(g_pingIP, e->ip, sizeof(g_pingIP));
+    g_pingActive = 1;
+    g_pingIdx = g_detIdx;
+    if (g_hPing) EnableWindow(g_hPing, FALSE);
+    ping_set_text("pinging...");
+    blog("ping: start %s", g_pingIP);
+    CreateThread(NULL, 32768, ping_worker, NULL, 0, NULL);
+}
+
 static void detail_paint(HWND hwnd)
 {
     PAINTSTRUCT ps;
@@ -805,6 +931,15 @@ static void detail_paint(HWND hwnd)
         }
     }
 
+    /* --- ping result line (g98#87): below the Ping button, which is a
+     * child window fixed at pane y 292, 24 tall — painting the result at the
+     * flow position put it UNDER the button (caught on the guest) --------- */
+    if (g_pingResult[0]) {
+        y = 326;
+        SetTextColor(dc, COLOR_WINDOWTEXT);
+        TextOutA(dc, x0, y, g_pingResult, lstrlenA(g_pingResult));
+    }
+
     SetTextColor(dc, oc);
     SelectObject(dc, def);
     EndPaint(hwnd, &ps);
@@ -817,6 +952,25 @@ static LRESULT CALLBACK detail_wndproc(HWND hwnd, UINT msg,
     case WM_PAINT:
         detail_paint(hwnd);
         return 0;
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDA_PING) {
+            start_ping();
+            return 0;
+        }
+        break;
+    case WM_PING_DONE:
+        /* worker finished: wParam is a LocalAlloc'd result string. Show it
+         * only if the detail pane still shows the node it was measuring; the
+         * node index check lives in update_detail/start_ping instead. */
+        blog("ping done: det=%d inflight=%d txt='%s'",
+             g_detIdx, g_pingIdx, wp ? (CHAR *)wp : "(null)");
+        if ((CHAR *)wp && g_detIdx == g_pingIdx)
+            ping_set_text((CHAR *)wp);
+        if (wp) LocalFree((HLOCAL)wp);
+        g_pingActive = 0;
+        g_pingIdx = -1;
+        if (g_hPing) EnableWindow(g_hPing, TRUE);
+        return 0;
     }
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
@@ -824,6 +978,12 @@ static LRESULT CALLBACK detail_wndproc(HWND hwnd, UINT msg,
 static void update_detail(int idx)
 {
     if (!g_hDetail) return;
+    if (idx != g_detIdx) {
+        /* a different node: its ping result (if any) is not this node's.
+         * An in-flight ping is retired by g_pingIdx no longer matching in
+         * WM_PING_DONE — the worker's late result just gets freed. */
+        g_pingResult[0] = 0;
+    }
     g_detIdx = (idx >= 0 && idx < g_nNodes) ? idx : -1;
     InvalidateRect(g_hDetail, NULL, TRUE);
 }
@@ -1070,12 +1230,24 @@ static void list_draw(LPDRAWITEMSTRUCT di)
 
     if ((UINT)row >= (UINT)g_nRows) return;
     sel = (int)SendMessageA(g_hList, LB_GETCURSEL, 0, 0);
-    bg = GetSysColor(row == sel ? COLOR_HIGHLIGHT : COLOR_WINDOW);
+    /* g98#87: the selection paints hot ONLY while the listbox has focus —
+     * 98's own listboxes grey it out when they don't, and painting it hot
+     * unconditionally left clicked rows looking selected for seconds after
+     * focus moved away (the 5 s poller's repaint was the only thing that
+     * ever corrected it). */
+    if (row == sel && GetFocus() == g_hList) {
+        bg = GetSysColor(COLOR_HIGHLIGHT);
+        SetTextColor(di->hDC, GetSysColor(COLOR_HIGHLIGHTTEXT));
+    } else if (row == sel) {
+        bg = GetSysColor(COLOR_GRAYTEXT);
+        SetTextColor(di->hDC, GetSysColor(COLOR_HIGHLIGHTTEXT));
+    } else {
+        bg = GetSysColor(COLOR_WINDOW);
+        SetTextColor(di->hDC, GetSysColor(COLOR_WINDOWTEXT));
+    }
     hb = CreateSolidBrush(bg);
     FillRect(di->hDC, &di->rcItem, hb);
     DeleteObject(hb);
-    SetTextColor(di->hDC, GetSysColor(row == sel ? COLOR_HIGHLIGHTTEXT
-                                                  : COLOR_WINDOWTEXT));
     SetBkColor(di->hDC, bg);
 
     if (g_rowEnt[row] < 0) {   /* user-group header, bold */
@@ -1670,6 +1842,14 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == NODES_TIMER && IsWindowVisible(hwnd))
             refresh_nodes();
         return 0;
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS:
+        /* g98#87: focus moving in or out re-renders the list so the
+         * selection's hot/grey state follows GetFocus() immediately
+         * instead of waiting for the next poll */
+        DefWindowProcA(hwnd, msg, wp, lp);
+        if (g_hList) InvalidateRect(g_hList, NULL, TRUE);
+        return 0;
     case WM_SIZE: {
         int w = LOWORD(lp), h = HIWORD(lp);
         int lw;
@@ -1744,7 +1924,13 @@ static void open_main_window(void)
         g_hDetail = CreateWindowExA(WS_EX_CLIENTEDGE, "Ts98Detail", NULL,
                                     WS_CHILD | WS_VISIBLE,
                                     0, 0, 0, 0, g_hMain, NULL, hm, NULL);
+        /* the Ping button (g98#87): a child of the detail pane at the fixed
+         * y where the painted DETAILS block ends */
+        g_hPing = CreateWindowExA(0, "BUTTON", "Ping", WS_CHILD | WS_VISIBLE,
+                                  16, 292, 84, 24, g_hDetail, (HMENU)IDA_PING,
+                                  hm, NULL);
         if (g_hList)   SendMessageA(g_hList, WM_SETFONT, (WPARAM)f, TRUE);
+        if (g_hPing)   SendMessageA(g_hPing, WM_SETFONT, (WPARAM)f, TRUE);
         /* MEASURED 2026-12-15: the parent's WM_SIZE fires DURING
          * CreateWindowExA — before the children exist — so the panes would
          * stay at 0,0,0,0 forever. Lay them out once, here. Flush to the
