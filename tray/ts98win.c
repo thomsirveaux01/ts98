@@ -986,7 +986,7 @@ static void detail_paint(HWND hwnd)
     node_ent *e = NULL;
     CHAR dns[128];
     SIZE ts;
-    int x0, y, hw;
+    int x0, y;
 
     GetClientRect(hwnd, &rc);
     FillRect(dc, &rc, (HBRUSH)(COLOR_BTNFACE + 1));
@@ -999,23 +999,31 @@ static void detail_paint(HWND hwnd)
     x0 = 16;
     y = 12;
 
-    /* --- header: name (larger bold) + "this node" badge ------------------ */
+/* --- header: the node name, H2/H3-ish bold (human 2026-12-16) -------- */
     SelectObject(dc, g_fontHead ? g_fontHead : def);
     TextOutA(dc, x0, y, e->name, lstrlenA(e->name));
-    GetTextExtentPoint32(dc, e->name, lstrlenA(e->name), &ts);
-    hw = ts.cx;
     SelectObject(dc, def);
-    if (e->is_self) {
-        RECT br = { x0 + hw + 10, y + 4, x0 + hw + 10 + 62, y + 4 + 16 };
-        DrawEdge(dc, &br, EDGE_SUNKEN, BF_RECT | BF_ADJUST);
-        TextOutA(dc, br.left + 5, br.top + 2, "this node", 9);
-    }
-    y += 26;
+    y += 24;
 
-    /* --- status line: dot + Connected/Disconnected ------------------------ */
-    det_dot(dc, x0 + 5, y + 6, 5, e->online);
-    TextOutA(dc, x0 + 18, y, e->online ? "Connected" : "Disconnected", 
-             e->online ? 9 : 12);
+    /* --- status line: dot + Connected/Disconnected, and the "this node"
+     * badge on the SAME line to the right of the status (human 2026-12-16;
+     * it used to ride the name line) ------------------------------------- */
+    {
+        const CHAR *stxt = e->online ? "Connected" : "Disconnected";
+        det_dot(dc, x0 + 5, y + 6, 5, e->online);
+        TextOutA(dc, x0 + 18, y, stxt, lstrlenA(stxt));
+        if (e->is_self) {
+            SIZE sts;
+            RECT br;
+            GetTextExtentPoint32(dc, stxt, lstrlenA(stxt), &sts);
+            br.left   = x0 + 18 + sts.cx + 14;
+            br.top    = y + 1;
+            br.right  = br.left + 62;
+            br.bottom = br.top + 16;
+            DrawEdge(dc, &br, EDGE_SUNKEN, BF_RECT | BF_ADJUST);
+            TextOutA(dc, br.left + 5, br.top + 2, "this node", 9);
+        }
+    }
     y += 28;
 
     /* --- Tailscale Addresses: a real 98 group box (human 2026-12-16, the
@@ -1086,16 +1094,27 @@ static void detail_paint(HWND hwnd)
             TextOutA(dc, vx, y, vals[i], lstrlenA(vals[i]));
             y += 18;   /* no etched rules between rows (human 2026-12-16) */
         }
-        y = gy + 92 + 6;
+        /* the Ping row: 12px under the box — the same padding as between
+         * the two boxes (human 2026-12-16) */
+        y = gy + 92 + 12;
     }
 
-    /* --- ping result line (g98#87): below the Ping button, which is a
-     * child window fixed at pane y 292, 24 tall — painting the result at the
-     * flow position put it UNDER the button (caught on the guest) --------- */
+    /* --- Ping (g98#87; repositioned 2026-12-16): the button is a child
+     * window and the pane paints the layout, so the button rides the flow
+     * here (moved only when the position changes) and the result prints to
+     * its RIGHT, vertically centred on it. */
+    if (g_hPing) {
+        static int lastY = -1;
+        if (lastY != y) {
+            MoveWindow(g_hPing, 16, y, 84, 24, TRUE);
+            lastY = y;
+        }
+    }
     if (g_pingResult[0]) {
-        y = 326;
+        GetTextExtentPoint32(dc, g_pingResult, lstrlenA(g_pingResult), &ts);
         SetTextColor(dc, COLOR_WINDOWTEXT);
-        TextOutA(dc, x0, y, g_pingResult, lstrlenA(g_pingResult));
+        TextOutA(dc, 16 + 84 + 12, y + (24 - ts.cy) / 2,
+                 g_pingResult, lstrlenA(g_pingResult));
     }
 
     SetTextColor(dc, oc);
