@@ -127,19 +127,50 @@ static int   g_daemon = 0;    /* the status endpoint answered recently: the
                                * daemon process is up (maybe not Running) */
 static UINT  g_msgTaskbar = 0; /* RegisterWindowMessageA("TaskbarCreated") */
 
+/* Drain a connected socket into buf (caller must have buf[0]=0) under a real
+ * deadline. Win98 sockets do NOT enforce SO_RCVTIMEO (measured 2026-12-15),
+ * so every reader enforces its budget here with select(). Returns bytes read;
+ * *timedout is set when the deadline expired before the socket went quiet —
+ * callers decide whether partial data is usable. HTTP/1.0 servers close after
+ * the response, so the normal exit is recv <= 0, well inside the budget. */
+static int sock_read(SOCKET s, CHAR *buf, int cap, DWORD ms, int *timedout)
+{
+    int total = 0;
+    DWORD deadline = GetTickCount() + ms;
+    if (timedout) *timedout = 0;
+    for (;;) {
+        int left = (int)(deadline - GetTickCount());
+        fd_set rs;
+        struct timeval tv;
+        int sr, n;
+        if (total >= cap - 1) break;
+        if (left <= 0) { if (timedout) *timedout = 1; break; }
+        FD_ZERO(&rs);
+        FD_SET(s, &rs);
+        tv.tv_sec  = left / 1000;
+        tv.tv_usec = (left % 1000) * 1000;
+        sr = select(0, &rs, NULL, NULL, &tv);
+        if (sr == 0) { if (timedout) *timedout = 1; break; }
+        if (sr < 0)  break;   /* select error: hand back what arrived */
+        n = recv(s, buf + total, cap - 1 - total, 0);
+        if (n <= 0) break;
+        total += n;
+        buf[total] = 0;
+    }
+    return total;
+}
+
 static int poll_status(void)
 {
     SOCKET s;
     struct sockaddr_in sa;
     static char buf[9216];
-    int total = 0, n, result = 0;
+    int result = 0, timedout = 0, total;
     char *self, *on;
-    DWORD to = 2000;
 
+    buf[0] = 0;
     s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) { blog("poll: socket failed"); return -1; }
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, sizeof(to));
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (char *)&to, sizeof(to));
 
     memset(&sa, 0, sizeof(sa));
     sa.sin_family = AF_INET;
@@ -160,14 +191,7 @@ static int poll_status(void)
     /* accumulate: the headers and the JSON body can arrive in separate
      * TCP segments — a single recv once saw headers only and missed the
      * body (measured on ts98-dev, node up, tray stuck at state=0) */
-    while (total < (int)sizeof(buf) - 1) {
-        n = recv(s, buf + total, (int)sizeof(buf) - 1 - total, 0);
-        if (n <= 0) break;
-        total += n;
-        buf[total] = 0;
-        if (strstr(buf, "\r\n\r\n") && strstr(buf, "\"peers\""))
-            break;   /* headers seen and the JSON is complete enough */
-    }
+    total = sock_read(s, buf, (int)sizeof(buf), 2000, &timedout);
     closesocket(s);
     if (total <= 0) return 0;
     buf[total] = 0;
@@ -228,12 +252,10 @@ static void post_cmd(const char *path, const char *what)
     struct sockaddr_in sa;
     char buf[256];
     char req[128];
-    int n;
-    DWORD to = 2000;
+    int timedout = 0, n;
+    buf[0] = 0;
     s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, sizeof(to));
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (char *)&to, sizeof(to));
     memset(&sa, 0, sizeof(sa));
     sa.sin_family = AF_INET;
     sa.sin_port = htons(API_PORT);
@@ -241,8 +263,12 @@ static void post_cmd(const char *path, const char *what)
     if (connect(s, (struct sockaddr *)&sa, sizeof(sa)) == 0) {
         snprintf(req, sizeof(req), "POST %s HTTP/1.0\r\nContent-Length: 0\r\n\r\n", path);
         send(s, req, (int)strlen(req), 0);
-        n = recv(s, buf, sizeof(buf) - 1, 0);
+        /* the deadline here is load-bearing, not hygiene: post_cmd runs on
+         * the UI thread AND inside WM_QUERYENDSESSION, where a daemon that
+         * accepts and then stalls used to be able to hold the whole shutdown */
+        n = sock_read(s, buf, sizeof(buf), 2000, &timedout);
         if (n > 0) { buf[n] = 0; blog("%s ack: %.40s", what, buf); }
+        else if (timedout) blog("%s: no ack within 2s", what);
     } else {
         blog("%s: daemon not reachable", what);
         g_daemon = 0;
@@ -280,13 +306,10 @@ static int api_http_t(const char *method_path, const char *body, char *out, int 
     char req[640];
     int total = 0, n, rlen;
     char *p;
-    DWORD to = to_ms;
     if (outsz < 1) return 0;
     out[0] = 0;
     s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) { blog("api %s: socket failed err=%lu", method_path, (unsigned long)WSAGetLastError()); return 0; }
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, sizeof(to));
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (char *)&to, sizeof(to));
     memset(&sa, 0, sizeof(sa));
     sa.sin_family = AF_INET;
     sa.sin_port = htons(API_PORT);
@@ -298,31 +321,13 @@ static int api_http_t(const char *method_path, const char *body, char *out, int 
     else
         rlen = snprintf(req, sizeof(req), "%s HTTP/1.0\r\n\r\n", method_path);
     if (send(s, req, rlen, 0) <= 0) { closesocket(s); blog("api %s: send failed err=%lu", method_path, (unsigned long)WSAGetLastError()); return 0; }
-    /* go98 (g98#87): SO_RCVTIMEO is set but Win98's sockets do NOT enforce it
-     * (measured 2026-12-15: a daemon that never answered left recv blocked for
-     * minutes with no timeout). Enforce the deadline ourselves with select(),
-     * which 98 does support. */
+    /* Win98 does NOT enforce SO_RCVTIMEO (measured 2026-12-15: a daemon that
+     * never answered left recv blocked for minutes), so the to_ms budget is
+     * enforced in sock_read via select(). */
     {
-        DWORD deadline = GetTickCount() + to_ms;
-        for (;;) {
-            int left = (int)(deadline - GetTickCount());
-            fd_set rs;
-            struct timeval tv;
-            int sr;
-            if (total >= (int)sizeof(buf) - 1) break;
-            if (left <= 0) { blog("api %s: recv deadline (%lu)", method_path, (unsigned long)WSAGetLastError()); closesocket(s); return 0; }
-            FD_ZERO(&rs);
-            FD_SET(s, &rs);
-            tv.tv_sec  = left / 1000;
-            tv.tv_usec = (left % 1000) * 1000;
-            sr = select(0, &rs, NULL, NULL, &tv);
-            if (sr == 0) { blog("api %s: recv timeout", method_path); closesocket(s); return 0; }
-            if (sr < 0)  { blog("api %s: select failed err=%lu", method_path, (unsigned long)WSAGetLastError()); closesocket(s); return 0; }
-            n = recv(s, buf + total, (int)sizeof(buf) - 1 - total, 0);
-            if (n <= 0) break;
-            total += n;
-            buf[total] = 0;
-        }
+        int timedout = 0;
+        total = sock_read(s, buf, (int)sizeof(buf), to_ms, &timedout);
+        if (timedout) { blog("api %s: recv deadline after %lu ms", method_path, (unsigned long)to_ms); closesocket(s); return 0; }
     }
     closesocket(s);
     /* g98#86: name the failure instead of a bare 0 — the field PUTs that
@@ -664,13 +669,11 @@ static int fetch_nodes(void)
 {
     SOCKET s;
     struct sockaddr_in sa;
-    int total = 0, n;
-    DWORD to = 2000;
+    int total, timedout = 0;
 
+    g_nodesBuf[0] = 0;
     s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return -1;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, sizeof(to));
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (char *)&to, sizeof(to));
     memset(&sa, 0, sizeof(sa));
     sa.sin_family = AF_INET;
     sa.sin_port = htons(API_PORT);
@@ -683,13 +686,12 @@ static int fetch_nodes(void)
         const char *req = "GET /nodes HTTP/1.0\r\n\r\n";
         if (send(s, req, (int)strlen(req), 0) <= 0) { closesocket(s); return -1; }
     }
-    while (total < (int)sizeof(g_nodesBuf) - 1) {
-        n = recv(s, g_nodesBuf + total, (int)sizeof(g_nodesBuf) - 1 - total, 0);
-        if (n <= 0) break;
-        total += n;
-    }
+    total = sock_read(s, g_nodesBuf, (int)sizeof(g_nodesBuf), 2000, &timedout);
     closesocket(s);
     g_nodesBuf[total] = 0;
+    /* a timed-out read may be missing its last lines — keep the old list
+     * rather than parse a truncated protocol */
+    if (timedout) return -1;
     return total;
 }
 
@@ -1154,14 +1156,12 @@ static int fetch_exit_nodes(void)
     static CHAR buf[8192];
     SOCKET s;
     struct sockaddr_in sa;
-    int total = 0, n;
+    int total, timedout = 0;
     CHAR *p, *line;
-    DWORD to = 2000;
 
+    buf[0] = 0;
     s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return -1;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, sizeof(to));
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (char *)&to, sizeof(to));
     memset(&sa, 0, sizeof(sa));
     sa.sin_family = AF_INET;
     sa.sin_port = htons(API_PORT);
@@ -1174,13 +1174,10 @@ static int fetch_exit_nodes(void)
         const char *req = "GET /nodes HTTP/1.0\r\n\r\n";
         if (send(s, req, (int)strlen(req), 0) <= 0) { closesocket(s); return -1; }
     }
-    while (total < (int)sizeof(buf) - 1) {
-        n = recv(s, buf + total, (int)sizeof(buf) - 1 - total, 0);
-        if (n <= 0) break;
-        total += n;
-    }
+    total = sock_read(s, buf, (int)sizeof(buf), 2000, &timedout);
     closesocket(s);
     buf[total] = 0;
+    if (timedout) return -1;   /* same reasoning as fetch_nodes */
 
     g_nExitEnts = 0;
     p = strstr(buf, "\r\n\r\n");
