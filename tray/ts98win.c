@@ -1219,21 +1219,22 @@ static void refresh_nodes(void)
     }
 
     if (sameMap && anyDiff) {
-        /* in-place: only changed rows move; delete+insert at the same index
-         * keeps the selection where the user left it */
-        for (i = 0; i < g_tmpRows; i++) {
-            if (strcmp(g_rowLab[i], g_tmpLab[i]) != 0) {
-                SendMessageA(g_hList, LB_DELETESTRING, i, 0);
+        /* in-place: overwrite the changed labels and repaint — no list
+         * messages at all. The listbox was created WITHOUT LBS_HASSTRINGS,
+         * so it never owned the text: it holds the g_rowLab pointers from
+         * LB_ADDSTRING and list_draw paints from them, so a label is live
+         * the moment the array is written. (The old delete+re-insert here
+         * reset scroll and selection on 9x — measured 2026-12-16: a peer
+         * flipping status below the fold yanked the sidebar to the top.) */
+        for (i = 0; i < g_tmpRows; i++)
+            if (strcmp(g_rowLab[i], g_tmpLab[i]) != 0)
                 lstrcpynA(g_rowLab[i], g_tmpLab[i], 160);
-                /* the list stores the string pointer, never frees it — pass
-                 * the persistent g_rowLab copy, not the scratch buffer */
-                SendMessageA(g_hList, LB_INSERTSTRING, i, (LPARAM)g_rowLab[i]);
-            }
-        }
         memcpy(g_nodes, g_tmpNodes, sizeof(node_ent) * g_tmpN);
         g_nNodes = g_tmpN;
         g_nRows  = g_tmpRows;
         memcpy(g_rowEnt, g_tmpEnt, sizeof(int) * g_tmpRows);
+        blog("nodes refresh: in-place");
+        InvalidateRect(g_hList, NULL, TRUE);
         {
             int sel = (int)SendMessageA(g_hList, LB_GETCURSEL, 0, 0);
             if (sel != LB_ERR && sel < g_nRows && g_rowEnt[sel] >= 0)
@@ -1243,6 +1244,8 @@ static void refresh_nodes(void)
     }
 
     /* full rebuild (membership or grouping changed) */
+    blog("nodes refresh: full rebuild, rows %d -> %d, scroll %d",
+         g_nRows, g_tmpRows, top);
     SendMessageA(g_hList, LB_RESETCONTENT, 0, 0);
     for (i = 0; i < g_tmpRows; i++) {
         lstrcpynA(g_rowLab[i], g_tmpLab[i], 160);
