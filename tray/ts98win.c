@@ -524,6 +524,10 @@ static int      g_nNodes = 0;
 static char     g_nodesBuf[16384];
 static HWND     g_hList   = NULL;
 static HWND     g_hDetail = NULL;
+/* g98#87: the detail pane is owner-drawn; g_detIdx is the node it shows and
+ * g_fontHead the larger bold header font (created beside g_fontBold). */
+static int      g_detIdx = -1;
+static HFONT    g_fontHead = NULL;
 
 /* Owner-draw (g98#73): a stock listbox cannot paint a bold user header, a
  * status dot, or a two-row node, so rows are drawn by us. g_lineH is one
@@ -658,29 +662,170 @@ static int fetch_nodes(void)
     return total;
 }
 
+/* ---- Detail pane (g98#87): the selected node, drawn after the macOS app's
+ * device pane, in 98's visual language: name header + "this node" badge,
+ * status line with the same green/gray dot as the list, and two captioned
+ * sections (addresses stacked caption-over-value, details label-left /
+ * value-right with etched row separators). All drawing, no child controls. */
+
+static void det_dot(HDC dc, int cx, int cy, int r, int live)
+{
+    HBRUSH b = CreateSolidBrush(live ? RGB(0, 150, 0) : RGB(140, 140, 140));
+    HPEN p = CreatePen(PS_SOLID, 1, live ? RGB(0, 90, 0) : RGB(90, 90, 90));
+    HBRUSH ob = SelectObject(dc, b);
+    HPEN op = SelectObject(dc, p);
+    Ellipse(dc, cx - r, cy - r, cx + r, cy + r);
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    DeleteObject(b);
+    DeleteObject(p);
+}
+
+/* the 98 etched divider: grey line over a white one */
+static void det_etch(HDC dc, int x, int y, int w)
+{
+    HPEN g = CreatePen(PS_SOLID, 1, RGB(130, 130, 130));
+    HPEN o = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
+    HPEN op = SelectObject(dc, g);
+    MoveToEx(dc, x, y, NULL);
+    LineTo(dc, x + w, y);
+    SelectObject(dc, o);
+    MoveToEx(dc, x, y + 1, NULL);
+    LineTo(dc, x + w, y + 1);
+    SelectObject(dc, op);
+    DeleteObject(g);
+    DeleteObject(o);
+}
+
+static void detail_paint(HWND hwnd)
+{
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps);
+    RECT rc;
+    HFONT def;
+    COLORREF oc;
+    node_ent *e = NULL;
+    CHAR dns[128];
+    SIZE ts;
+    int x0, y, hw;
+
+    GetClientRect(hwnd, &rc);
+    FillRect(dc, &rc, (HBRUSH)(COLOR_BTNFACE + 1));
+    SetBkMode(dc, TRANSPARENT);
+    def = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    oc = SetTextColor(dc, COLOR_WINDOWTEXT);
+    if (g_detIdx >= 0 && g_detIdx < g_nNodes) e = &g_nodes[g_detIdx];
+    if (!e) { EndPaint(hwnd, &ps); return; }
+
+    x0 = 16;
+    y = 12;
+
+    /* --- header: name (larger bold) + "this node" badge ------------------ */
+    SelectObject(dc, g_fontHead ? g_fontHead : def);
+    TextOutA(dc, x0, y, e->name, lstrlenA(e->name));
+    GetTextExtentPoint32(dc, e->name, lstrlenA(e->name), &ts);
+    hw = ts.cx;
+    SelectObject(dc, def);
+    if (e->is_self) {
+        RECT br = { x0 + hw + 10, y + 2, x0 + hw + 10 + 62, y + 2 + 16 };
+        DrawEdge(dc, &br, EDGE_SUNKEN, BF_RECT | BF_ADJUST);
+        TextOutA(dc, br.left + 5, br.top + 2, "this node", 9);
+    }
+    y += 22;
+
+    /* --- status line: dot + Connected/Disconnected ------------------------ */
+    det_dot(dc, x0 + 5, y + 6, 5, e->online);
+    TextOutA(dc, x0 + 18, y, e->online ? "Connected" : "Disconnected", 
+             e->online ? 9 : 12);
+    y += 24;
+    det_etch(dc, x0, y, rc.right - x0 - 16);
+    y += 10;
+
+    /* --- ADDRESSES: caption over value, Mac-row style -------------------- */
+    SetTextColor(dc, COLOR_GRAYTEXT);
+    TextOutA(dc, x0, y, "TAILSCALE ADDRESSES", 18);
+    SetTextColor(dc, COLOR_WINDOWTEXT);
+    y += 20;
+
+    if (strchr(e->name, '.')) lstrcpynA(dns, e->name, sizeof(dns));
+    else if (g_tailnet[0])    wsprintfA(dns, "%s.%s", e->name, g_tailnet);
+    else                      lstrcpynA(dns, e->name, sizeof(dns));
+    SetTextColor(dc, COLOR_GRAYTEXT);
+    TextOutA(dc, x0, y, "MagicDNS", 8);
+    SetTextColor(dc, COLOR_WINDOWTEXT);
+    y += 13;
+    TextOutA(dc, x0, y, dns, lstrlenA(dns));
+    y += 21;
+    SetTextColor(dc, COLOR_GRAYTEXT);
+    TextOutA(dc, x0, y, "IPv4", 4);
+    SetTextColor(dc, COLOR_WINDOWTEXT);
+    y += 13;
+    TextOutA(dc, x0, y, e->ip, lstrlenA(e->ip));
+    y += 26;
+    det_etch(dc, x0, y, rc.right - x0 - 16);
+    y += 10;
+
+    /* --- DETAILS: label left, value right, etched between rows ------------ */
+    SetTextColor(dc, COLOR_GRAYTEXT);
+    TextOutA(dc, x0, y, "DETAILS", 7);
+    SetTextColor(dc, COLOR_WINDOWTEXT);
+    y += 22;
+    {
+        static const CHAR *labels[4] = { "OS", "User", "Last seen", "Exit node" };
+        const CHAR *vals[4];
+        CHAR exitv[48];
+        int i, vx, vx_col = 0;
+        vals[0] = e->osname[0] ? e->osname : "-";
+        vals[1] = e->user[0] ? e->user : "-";
+        vals[2] = strcmp(e->lastSeen, "-") ? e->lastSeen : "-";
+        if (e->exit_sel)      lstrcpynA(exitv, "In use", sizeof(exitv));
+        else if (e->exit_opt) lstrcpynA(exitv, "Available", sizeof(exitv));
+        else                  lstrcpynA(exitv, "Not offered", sizeof(exitv));
+        vals[3] = exitv;
+        /* one fixed value column, past the widest label ("Last seen") */
+        {
+            int j, vmax = 0;
+            for (j = 0; j < 4; j++) {
+                GetTextExtentPoint32(dc, labels[j], lstrlenA(labels[j]), &ts);
+                if (ts.cx > vmax) vmax = ts.cx;
+            }
+            vx_col = x0 + 16 + vmax;
+        }
+        for (i = 0; i < 4; i++) {
+            SetTextColor(dc, COLOR_GRAYTEXT);
+            TextOutA(dc, x0, y, labels[i], lstrlenA(labels[i]));
+            SetTextColor(dc, COLOR_WINDOWTEXT);
+            vx = vx_col;
+            if (i == 3 && e->exit_sel)
+                det_dot(dc, vx + 5, y + 6, 4, 1), vx += 14;
+            TextOutA(dc, vx, y, vals[i], lstrlenA(vals[i]));
+            y += 15;
+            if (i < 3) det_etch(dc, x0, y, rc.right - x0 - 16);
+            y += 7;
+        }
+    }
+
+    SetTextColor(dc, oc);
+    SelectObject(dc, def);
+    EndPaint(hwnd, &ps);
+}
+
+static LRESULT CALLBACK detail_wndproc(HWND hwnd, UINT msg,
+                                       WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_PAINT:
+        detail_paint(hwnd);
+        return 0;
+    }
+    return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
 static void update_detail(int idx)
 {
-    CHAR txt[1024];
-    node_ent *e;
     if (!g_hDetail) return;
-    if (idx < 0 || idx >= g_nNodes) { SetWindowTextA(g_hDetail, ""); return; }
-    e = &g_nodes[idx];
-    wsprintfA(txt,
-              "Name:      %s\r\n"
-              "Address:   %s\r\n"
-              "OS:        %s\r\n"
-              "User:      %s\r\n"
-              "Status:    %s\r\n"
-              "Last seen: %s\r\n"
-              "Exit node: %s\r\n"
-              "%s",
-              e->name, e->ip, e->osname, e->user,
-              e->online ? "online" : "offline",
-              strcmp(e->lastSeen, "-") ? e->lastSeen : "-",
-              e->exit_sel ? "in use (this node routes through it)"
-                          : (e->exit_opt ? "available" : "not offered"),
-              e->is_self ? "(this node)" : "");
-    SetWindowTextA(g_hDetail, txt);
+    g_detIdx = (idx >= 0 && idx < g_nNodes) ? idx : -1;
+    InvalidateRect(g_hDetail, NULL, TRUE);
 }
 
 static void refresh_nodes(void)
@@ -1498,7 +1643,11 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             show_log();
             return 0;
         }
-        if (LOWORD(wp) == LBN_SELCHANGE) {
+        /* g98#87 fix: the notification code lives in HIWORD, not LOWORD —
+         * LOWORD is the control ID (the listbox has none), so this branch
+         * NEVER fired and the pane only followed clicks via the 5 s poller
+         * (measured 2026-12-15: agrippa's pane appeared up to 5 s late). */
+        if (HIWORD(wp) == LBN_SELCHANGE) {
             /* header rows (g_rowEnt < 0) don't change the detail pane */
             int row = (int)SendMessageA(g_hList, LB_GETCURSEL, 0, 0);
             if (row != LB_ERR && row < g_nRows && g_rowEnt[row] >= 0)
@@ -1563,6 +1712,8 @@ static void open_main_window(void)
             GetObjectA(f, sizeof(lf), &lf);
             lf.lfWeight = FW_BOLD;
             g_fontBold = CreateFontIndirectA(&lf);
+            lf.lfHeight = 15;   /* the detail pane's name header (g98#87) */
+            g_fontHead = CreateFontIndirectA(&lf);
         }
         AppendMenuA(view, MF_STRING, IDM_VIEWLOG, "TS98 Log...");
         AppendMenuA(help, MF_STRING, IDM_ABOUT, "About TS98...");
@@ -1588,15 +1739,12 @@ static void open_main_window(void)
                                   LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT |
                                   WS_VSCROLL,
                                   0, 0, 0, 0, g_hMain, NULL, hm, NULL);
-        /* no scrollbar on the detail pane: its content is short by design
-         * (human 2026-12-16); the node list keeps its own */
-        g_hDetail = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", NULL,
-                                    WS_CHILD | WS_VISIBLE |
-                                    ES_MULTILINE | ES_READONLY |
-                                    ES_NOHIDESEL,
+        /* the detail pane is owner-drawn since g98#87 (no font message);
+         * the node list keeps its scrollbar, the pane needs none */
+        g_hDetail = CreateWindowExA(WS_EX_CLIENTEDGE, "Ts98Detail", NULL,
+                                    WS_CHILD | WS_VISIBLE,
                                     0, 0, 0, 0, g_hMain, NULL, hm, NULL);
         if (g_hList)   SendMessageA(g_hList, WM_SETFONT, (WPARAM)f, TRUE);
-        if (g_hDetail) SendMessageA(g_hDetail, WM_SETFONT, (WPARAM)f, TRUE);
         /* MEASURED 2026-12-15: the parent's WM_SIZE fires DURING
          * CreateWindowExA — before the children exist — so the panes would
          * stay at 0,0,0,0 forever. Lay them out once, here. Flush to the
@@ -1943,6 +2091,12 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     wc.hIcon         = g_hIconApp;
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     wc.lpszClassName = "Ts98Main";
+    RegisterClassA(&wc);
+
+    /* the detail pane (g98#87): pure owner-draw, paints itself in WM_PAINT */
+    wc.lpfnWndProc   = detail_wndproc;
+    wc.hbrBackground = NULL;   /* detail_paint fills the whole client rect */
+    wc.lpszClassName = "Ts98Detail";
     RegisterClassA(&wc);
 
     /* hidden 0x0 popup — a real window, never shown, never HWND_MESSAGE */
