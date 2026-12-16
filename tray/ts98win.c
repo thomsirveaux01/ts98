@@ -35,6 +35,12 @@
 #include <stdarg.h>
 #include <string.h>
 #include <shlobj.h>    /* SHGetSpecialFolderLocation / SHBrowseForFolder (shell32, g98#84) */
+
+/* the 98 SDK headers this toolchain ships do not declare it; it exists on 98
+ * (WM_USER+41) and is the read-only EDIT's own background setter */
+#ifndef EM_SETBKGNDCOLOR
+#define EM_SETBKGNDCOLOR (WM_USER + 41)
+#endif
 #include <commctrl.h>  /* tab control (comctl32 v4.72 ships with 98, g98#84) */
 
 #ifndef CSIDL_PERSONAL
@@ -49,6 +55,7 @@
 #define IDT_SETTINGS  7   /* tray menu "Settings" (g98#85) */
 #define IDM_ABOUT     201   /* main-window Help menu */
 #define IDM_VIEWLOG   202   /* main-window View menu -> TS98 Log */
+#define IDA_LOGFOLDER 320   /* log window's "Open Log Folder" button */
 #define IDM_OPT_SETTINGS  203  /* main-window Options menu -> Settings tab */
 #define IDM_OPT_ACCOUNTS  204  /* main-window Options menu -> Accounts tab */
 /* About/Settings window child IDs (g98#84; Apply g98#85) */
@@ -85,10 +92,12 @@
 #define ACTIVE_F      ACCT_ROOT "\\ACTIVE"
 #define DEF_STATEDIR  "C:\\TS98\\TS98DSTATE"
 
-/* diagnostics: breadcrumb every event to a file (open-write-close, 9x-safe) */
+/* diagnostics: breadcrumb every event to a file (open-write-close, 9x-safe).
+ * All logs live in C:\TS98\Logs (g98#99; the directory is created once in
+ * WinMain before the first blog can run). */
 static void blog(const char *fmt, ...)
 {
-    FILE *f = fopen("C:\\TS98\\TS98WIN.LOG", "a");
+    FILE *f = fopen("C:\\TS98\\Logs\\TS98WIN.LOG", "a");
     va_list ap;
     if (!f) return;
     va_start(ap, fmt);
@@ -120,6 +129,9 @@ typedef char tray_struct_is_88_bytes[(sizeof(NOTIFYICONDATA_V1) == 88) ? 1 : -1]
  * contract we want; declare the export ourselves instead of un-hiding a
  * Vista-era struct. */
 __declspec(dllimport) int WINAPI Shell_NotifyIconA(unsigned long, void *);
+/* same story for the log window's folder opener (g98#99) */
+__declspec(dllimport) HINSTANCE WINAPI ShellExecuteA(HWND, LPCSTR, LPCSTR,
+                                                     LPCSTR, LPCSTR, int);
 
 static HICON g_icon_live, g_icon_off, g_icon_exit;
 static CHAR  g_menuStatus[128] = ""; /* WM_MEASUREITEM has no menu handle; the status text is kept here for sizing */
@@ -900,6 +912,20 @@ static void json_unescape_str(const char **pp, char *out, size_t outsz); /* defi
 
 static void ping_set_text(const CHAR *s)
 {
+    /* The "no peer" line is upstream daemon text ("no peer found with
+     * Tailscale IP 100.x.x.x", ipn/ipnlocal/local.go). Rewrite it in our
+     * own words here on the display side rather than patching the fork
+     * (human 2026-12-16). The prefix incl. its trailing space is 32
+     * chars, so the IP starts at s + 32. */
+    {
+        static const CHAR prefix[] = "no peer found with Tailscale IP ";
+        if (sizeof(prefix) - 1 == 32 &&
+            !strncmp(s, prefix, sizeof(prefix) - 1)) {
+            wsprintfA(g_pingResult, "No peer found at %s", s + 32);
+            if (g_hDetail) InvalidateRect(g_hDetail, NULL, TRUE);
+            return;
+        }
+    }
     lstrcpynA(g_pingResult, s, sizeof(g_pingResult));
     if (g_hDetail) InvalidateRect(g_hDetail, NULL, TRUE);
 }
@@ -1481,7 +1507,13 @@ static HWND g_hAcLbl = NULL, g_hAcList = NULL, g_hAcInfo = NULL;
 static HWND g_hAcNote = NULL, g_hAcSwitch = NULL, g_hAcLogout = NULL;
 static HWND g_hAcAdd = NULL;
 #define MAX_ACCT 16
+#define WM_ACCT_REFRESH (WM_APP + 3)  /* deferred accounts refresh (g98#99) */
 static CHAR g_acctTok[MAX_ACCT][12];  /* "DEFAULT" or "01".. — the state-dir token */
+/* g98#99: the persistent text of each owner-drawn list row, two lines
+ * split by '\n'. An LBS_OWNERDRAWFIXED list stores the LB_ADDSTRING
+ * pointer, not a copy — the row must outlive the call, so it lives here
+ * (the same reason the node list draws from its own arrays). */
+static CHAR g_acctRow[MAX_ACCT][224];
 static CHAR g_acctCurTok[12] = "";    /* the token the running daemon is on */
 static CHAR g_acctDisp[MAX_ACCT][80];
 static CHAR g_acctEmail[MAX_ACCT][96];
@@ -1566,31 +1598,78 @@ static int acct_parse(const CHAR *resp,
 static void acct_add_row(const CHAR *token, const CHAR *disp,
                          const CHAR *email, const CHAR *tail, int *curRow)
 {
-    CHAR row[224];
+    CHAR *row, *nl;
     int s = g_nAccts;
     if (s >= MAX_ACCT) return;
+    row = g_acctRow[s];
     lstrcpynA(g_acctTok[s],   token, sizeof(g_acctTok[s]));
     lstrcpynA(g_acctDisp[s],  disp,  sizeof(g_acctDisp[s]));
     lstrcpynA(g_acctEmail[s], email, sizeof(g_acctEmail[s]));
     lstrcpynA(g_acctTail[s],  tail,  sizeof(g_acctTail[s]));
     g_acctCur[s] = !strcmp(token, g_acctCurTok);
     if (g_acctCur[s]) *curRow = s;
+    /* g98#99: two lines — line 1 the identity, line 2 the tailnet /
+     * [current] tag — so the list can stay narrow */
     if (email[0] == '-') {   /* never signed in */
         if (!strcmp(token, "DEFAULT"))
-            wsprintfA(row, "Default (not signed in)%s",
-                      g_acctCur[s] ? "  [current]" : "");
+            lstrcpynA(row, "Default (not signed in)", sizeof(g_acctRow[s]));
         else
-            wsprintfA(row, "Account %s (not signed in)%s", token,
-                      g_acctCur[s] ? "  [current]" : "");
+            wsprintfA(row, "Account %s (not signed in)", token);
+        nl = strchr(row, '\0');
+        if (g_acctCur[s]) wsprintfA(nl, "\n[current]");
     } else if (tail[0] && strcmp(tail, email))
-        wsprintfA(row, "%s  (%s)%s", email, tail,
+        wsprintfA(row, "%s\n(%s)%s", email, tail,
                   g_acctCur[s] ? "  [current]" : "");
     else   /* a personal tailnet's domain IS the account email — no
             * point printing it twice */
         wsprintfA(row, "%s%s", email,
-                  g_acctCur[s] ? "  [current]" : "");
+                  g_acctCur[s] ? "\n[current]" : "");
     SendMessageA(g_hAcList, LB_ADDSTRING, 0, (LPARAM)row);
     g_nAccts++;
+}
+
+/* g98#99: paints one two-line account row from g_acctRow. The selection
+ * paints in the scheme's highlight colour, always — an earlier hand-rolled
+ * grey "inactive" variant read as a wrong colour (human 2026-12-16). */
+static void acct_draw(LPDRAWITEMSTRUCT di)
+{
+    RECT r1, r2;
+    HBRUSH hb;
+    COLORREF bg;
+    int row = (int)di->itemID, sel;
+    CHAR *rowtxt, *nl;
+
+    if ((UINT)row >= (UINT)g_nAccts) return;
+    sel = (int)SendMessageA(g_hAcList, LB_GETCURSEL, 0, 0);
+    if (row == sel) {
+        bg = GetSysColor(COLOR_HIGHLIGHT);
+        SetTextColor(di->hDC, GetSysColor(COLOR_HIGHLIGHTTEXT));
+    } else {
+        bg = GetSysColor(COLOR_WINDOW);
+        SetTextColor(di->hDC, GetSysColor(COLOR_WINDOWTEXT));
+    }
+    hb = CreateSolidBrush(bg);
+    FillRect(di->hDC, &di->rcItem, hb);
+    DeleteObject(hb);
+    SetBkColor(di->hDC, bg);
+
+    rowtxt = g_acctRow[row];
+    nl = strchr(rowtxt, '\n');
+    r1 = di->rcItem;
+    r1.left += 4;
+    r1.bottom = r1.top + (r1.bottom - r1.top) / 2;
+    DrawTextA(di->hDC, rowtxt, nl ? (int)(nl - rowtxt) : -1, &r1,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    if (nl) {
+        /* the bottom half, measured off rcItem — copying r1 here would
+         * carry its already-halved bottom and leave top == bottom (an
+         * empty rect that draws nothing; measured 2026-12-16) */
+        r2 = di->rcItem;
+        r2.left += 4;
+        r2.top = r1.bottom;
+        DrawTextA(di->hDC, nl + 1, -1, &r2,
+                  DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    }
 }
 
 static void accounts_refresh(void)
@@ -1814,7 +1893,13 @@ static void about_show_page(int which)
     ShowWindow(g_hAcSwitch,acct ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hAcLogout,acct ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hAcAdd,   acct ? SW_SHOWNORMAL : SW_HIDE);
-    if (acct) accounts_refresh();   /* fresh from the daemon each time */
+    /* g98#99: the refresh talks to the daemon over HTTP and can block for
+     * seconds; posting it lets the tab PAINT first — with the previous
+     * rows still in place — instead of popping in blank (human 2026-12-16). */
+    if (acct) {
+        if (g_hAbout) PostMessageA(g_hAbout, WM_ACCT_REFRESH, 0, 0);
+        else          accounts_refresh();
+    }
 }
 
 /* JSON-escape src into dst (backslash and quote only — folder paths carry
@@ -2034,6 +2119,32 @@ static LRESULT CALLBACK about_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         break;
     }
+    /* g98#99: the accounts list is owner-drawn (two-line rows). Measure
+     * from the control's own font, not g_lineH — that belongs to the main
+     * window's list and is still 0 if the Settings window opened first. */
+    case WM_MEASUREITEM:
+        if (((LPMEASUREITEMSTRUCT)lp)->CtlType == ODT_LISTBOX &&
+            ((LPMEASUREITEMSTRUCT)lp)->CtlID == IDA_ACCT_LIST) {
+            HGDIOBJ of = (HGDIOBJ)(INT_PTR)
+                             SendMessageA(g_hAcList, WM_GETFONT, 0, 0);
+            TEXTMETRICA tm;
+            HDC dc = GetDC(NULL);
+            if (!of) of = GetStockObject(DEFAULT_GUI_FONT);
+            SelectObject(dc, of);
+            GetTextMetricsA(dc, &tm);
+            ReleaseDC(NULL, dc);
+            ((LPMEASUREITEMSTRUCT)lp)->itemHeight = 2 * tm.tmHeight + 3;
+        }
+        return TRUE;
+    case WM_DRAWITEM:
+        if (((LPDRAWITEMSTRUCT)lp)->hwndItem == g_hAcList) {
+            acct_draw((LPDRAWITEMSTRUCT)lp);
+            return TRUE;
+        }
+        break;
+    case WM_ACCT_REFRESH:
+        accounts_refresh();
+        return 0;
     case WM_CLOSE:
         DestroyWindow(hwnd);
         return 0;
@@ -2101,7 +2212,7 @@ static void show_about(int tab)
 
     hwnd = CreateWindowExA(WS_EX_DLGMODALFRAME, "Ts98About", "TS98 Settings",
                            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-                           CW_USEDEFAULT, CW_USEDEFAULT, 460, 422,
+                           CW_USEDEFAULT, CW_USEDEFAULT, 380, 422,
                            NULL, NULL, GetModuleHandleA(NULL), NULL);
     if (!hwnd) { blog("about create failed err=%lu", (unsigned long)GetLastError()); return; }
     f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
@@ -2109,7 +2220,7 @@ static void show_about(int tab)
     /* tab strip first; page controls are plain children laid over it */
     g_hAbTab = CreateWindowExA(0, "SysTabControl32", NULL,
                                WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-                               8, 8, 444, 348, hwnd, (HMENU)IDA_TAB,
+                               8, 8, 364, 348, hwnd, (HMENU)IDA_TAB,
                                GetModuleHandleA(NULL), NULL);
     memset(&ti, 0, sizeof(ti));
     ti.mask = TCIF_TEXT;
@@ -2125,33 +2236,35 @@ static void show_about(int tab)
     g_hAbText = CreateWindowExA(0, "EDIT", txt,
                            WS_CHILD | WS_VISIBLE |
                            ES_MULTILINE | ES_READONLY | ES_NOHIDESEL,
-                           16, 36, 428, 312, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+                           16, 36, 348, 312, hwnd, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hAbText, WM_SETFONT, (WPARAM)f, TRUE);
 
     /* Settings page (hidden until the tab is chosen) */
     g_hStAuto = CreateWindowExA(0, "BUTTON", "Start TS98 when Windows starts",
                            WS_CHILD | BS_AUTOCHECKBOX,
-                           24, 48, 400, 20, hwnd, (HMENU)IDA_AUTO,
+                           24, 48, 330, 20, hwnd, (HMENU)IDA_AUTO,
                            GetModuleHandleA(NULL), NULL);
     g_hStRecv = CreateWindowExA(0, "BUTTON", "Accept files over Taildrop",
                            WS_CHILD | BS_AUTOCHECKBOX,
-                           24, 76, 400, 20, hwnd, (HMENU)IDA_RECV,
+                           24, 76, 330, 20, hwnd, (HMENU)IDA_RECV,
                            GetModuleHandleA(NULL), NULL);
     g_hStLbl = CreateWindowExA(0, "STATIC", "Taildrop folder:",
                            WS_CHILD,
                            24, 106, 200, 18, hwnd, NULL, GetModuleHandleA(NULL), NULL);
     g_hStDir = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "",
                            WS_CHILD | ES_AUTOHSCROLL,
-                           24, 126, 330, 24, hwnd, (HMENU)IDA_DIR,
+                           24, 126, 324, 24, hwnd, (HMENU)IDA_DIR,
                            GetModuleHandleA(NULL), NULL);
+    /* g98#99: Browse moves UNDER the folder field, its own row (human
+     * 2026-12-16) — it no longer eats width beside it */
     g_hStBrowse = CreateWindowExA(0, "BUTTON", "Browse...",
                            WS_CHILD,
-                           362, 125, 84, 26, hwnd, (HMENU)IDA_BROWSE,
+                           24, 158, 100, 26, hwnd, (HMENU)IDA_BROWSE,
                            GetModuleHandleA(NULL), NULL);
     g_hStNote = CreateWindowExA(0, "STATIC",
                            "Folder changes apply the next time the node starts.",
                            WS_CHILD,
-                           24, 158, 410, 16, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+                           24, 192, 330, 16, hwnd, NULL, GetModuleHandleA(NULL), NULL);
     {
         HWND hs[] = { g_hStAuto, g_hStRecv, g_hStLbl, g_hStDir, g_hStBrowse, g_hStNote };
         int i;
@@ -2164,28 +2277,35 @@ static void show_about(int tab)
     g_hAcLbl = CreateWindowExA(0, "STATIC", "Accounts on this machine:",
                            WS_CHILD,
                            24, 46, 300, 18, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+    /* g98#99: owner-drawn two-line rows (identity over tailnet) narrow the
+     * list; row height arrives via WM_MEASUREITEM in about_wndproc */
     g_hAcList = CreateWindowExA(WS_EX_CLIENTEDGE, "LISTBOX", NULL,
-                           WS_CHILD | WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_DISABLENOSCROLL,
-                           24, 68, 412, 100, hwnd, (HMENU)IDA_ACCT_LIST,
+                           WS_CHILD | WS_BORDER | WS_VSCROLL | LBS_NOTIFY |
+                           LBS_DISABLENOSCROLL |
+                           LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT,
+                           24, 68, 324, 100, hwnd, (HMENU)IDA_ACCT_LIST,
                            GetModuleHandleA(NULL), NULL);
     g_hAcInfo = CreateWindowExA(0, "EDIT", "",
                            WS_CHILD | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_NOHIDESEL,
-                           24, 178, 412, 108, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+                           24, 178, 324, 76, hwnd, NULL, GetModuleHandleA(NULL), NULL);
     g_hAcNote = CreateWindowExA(0, "STATIC",
                            "Switching accounts restarts the node on the selected tailnet.",
                            WS_CHILD,
-                           24, 294, 412, 16, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+                           24, 262, 330, 16, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+    /* g98#99: Switch + Log Out share one row (slightly shortened), Add
+     * Account gets the row below at their combined width (human
+     * 2026-12-16) */
     g_hAcSwitch = CreateWindowExA(0, "BUTTON", "Switch",
                            WS_CHILD,
-                           24, 320, 110, 26, hwnd, (HMENU)IDA_ACCT_SWITCH,
+                           24, 286, 105, 26, hwnd, (HMENU)IDA_ACCT_SWITCH,
                            GetModuleHandleA(NULL), NULL);
     g_hAcLogout = CreateWindowExA(0, "BUTTON", "Log Out...",
                            WS_CHILD,
-                           142, 320, 110, 26, hwnd, (HMENU)IDA_ACCT_LOGOUT,
+                           137, 286, 105, 26, hwnd, (HMENU)IDA_ACCT_LOGOUT,
                            GetModuleHandleA(NULL), NULL);
     g_hAcAdd = CreateWindowExA(0, "BUTTON", "Add Account...",
                            WS_CHILD,
-                           260, 320, 148, 26, hwnd, (HMENU)IDA_ACCT_ADD,
+                           24, 318, 218, 26, hwnd, (HMENU)IDA_ACCT_ADD,
                            GetModuleHandleA(NULL), NULL);
     {
         HWND hs[] = { g_hAcLbl, g_hAcList, g_hAcInfo, g_hAcNote, g_hAcSwitch, g_hAcLogout, g_hAcAdd };
@@ -2244,19 +2364,23 @@ static void show_about(int tab)
     settings_capture();   /* loaded state = baseline; Apply stays dimmed */
 
     TabCtrl_SetCurSel(g_hAbTab, tab);
+    g_hAbout = hwnd;   /* set first: about_show_page posts the refresh to it */
     about_show_page(tab);
-    g_hAbout = hwnd;
 }
 
-/* ---- Log window (g98#75) --------------------------------------------------
+/* ---- Log window (g98#75; command-prompt look g98#99) ----------------------
  * The node ships console-less and tees every runtime line to
- * C:\TS98\TS98D.LOG (4 MB cap, truncated in place when exceeded). This is a
- * tail viewer, not a full log: it seeds with the file tail at open, appends
- * new bytes on a timer, and re-seeds whenever the file shrinks (the cap's
- * truncate) or its own EDIT text passes LOG_CAP, so neither file nor window
- * can grow without bound. */
+ * C:\TS98\Logs\TS98D.LOG (4 MB cap, truncated in place when exceeded). This
+ * is a tail viewer, not a full log: it seeds with the file tail at open,
+ * appends new bytes on a timer, and re-seeds whenever the file shrinks (the
+ * cap's truncate) or its own EDIT text passes LOG_CAP, so neither file nor
+ * window can grow without bound. Styled like a command prompt (human
+ * 2026-12-16): black background, the Terminal raster font the windowed DOS
+ * prompt uses, and a bottom strip with "Open Log Folder". */
 
-#define LOG_PATH   "C:\\TS98\\TS98D.LOG"
+#define LOG_BAR 30   /* the bottom strip's height */
+
+#define LOG_PATH   "C:\\TS98\\Logs\\TS98D.LOG"
 #define LOG_TIMER  2
 #define LOG_MS     2000
 #define LOG_SEED   (32 * 1024)   /* tail shown at open/re-seed */
@@ -2265,6 +2389,8 @@ static void show_about(int tab)
 
 static HWND g_hLog = NULL;
 static HWND g_hLogEdit = NULL;
+static HWND g_hLogBtn = NULL;
+static HFONT g_logFont = NULL;
 static long g_logOff = 0;    /* bytes of the file consumed so far */
 static long g_logChars = 0;  /* chars currently in the EDIT */
 
@@ -2347,13 +2473,30 @@ static LRESULT CALLBACK log_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_TIMER:
         if (wp == LOG_TIMER) log_poll();
         return 0;
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDA_LOGFOLDER) {
+            ShellExecuteA(hwnd, "open", "C:\\TS98\\Logs", NULL, NULL,
+                          SW_SHOWNORMAL);
+            return 0;
+        }
+        break;
+    case WM_CTLCOLORSTATIC:   /* the read-only EDIT paints through this */
+    case WM_CTLCOLOREDIT:
+        /* the cmd palette's default attribute 07: light grey on black */
+        SetTextColor((HDC)wp, RGB(192, 192, 192));
+        SetBkColor((HDC)wp, RGB(0, 0, 0));
+        return (LRESULT)GetStockObject(BLACK_BRUSH);
     case WM_SIZE:
         if (g_hLogEdit)
-            MoveWindow(g_hLogEdit, 0, 0, LOWORD(lp), HIWORD(lp), TRUE);
+            MoveWindow(g_hLogEdit, 0, 0, LOWORD(lp),
+                       HIWORD(lp) - LOG_BAR, TRUE);
+        if (g_hLogBtn)
+            MoveWindow(g_hLogBtn, 8, HIWORD(lp) - 24, 130, 20, TRUE);
         return 0;
     case WM_DESTROY:
         g_hLog = NULL;
         g_hLogEdit = NULL;
+        g_hLogBtn = NULL;
         return 0;
     }
     return DefWindowProcA(hwnd, msg, wp, lp);
@@ -2377,6 +2520,31 @@ static void show_log(void)
     wc.lpszClassName = "Ts98Log";
     RegisterClassA(&wc);   /* duplicate registration is harmless (1410) */
 
+    /* the command prompt's typeface (human 2026-12-16): the windowed DOS
+     * prompt on 9x draws in the Terminal raster fonts (KB Q196280), and at
+     * the resolutions of the era the auto-chosen default is the 8x12 cell
+     * (Raymond Chen, OldNewThing 2024-10-22). Ask for Terminal; if the face
+     * does not resolve, fall back to Fixed Sys. */
+    if (!g_logFont) {
+        LOGFONTA lf;
+        memset(&lf, 0, sizeof(lf));
+        lf.lfHeight = -12;   /* a 12 px cell: the 8x12 raster */
+        lf.lfWeight = FW_NORMAL;
+        lf.lfCharSet = ANSI_CHARSET;
+        lf.lfOutPrecision = OUT_DEFAULT_PRECIS;
+        lf.lfClipPrecision = CLIP_DEFAULT_PRECIS;
+        lf.lfQuality = DEFAULT_QUALITY;
+        lf.lfPitchAndFamily = DEFAULT_PITCH;
+        lstrcpynA(lf.lfFaceName, "Terminal", LF_FACESIZE);
+        g_logFont = CreateFontIndirectA(&lf);
+        if (g_logFont && strcmp(lf.lfFaceName, "Terminal")) {
+            DeleteObject(g_logFont);
+            lstrcpynA(lf.lfFaceName, "Fixed Sys", LF_FACESIZE);
+            g_logFont = CreateFontIndirectA(&lf);
+        }
+        if (!g_logFont) g_logFont = (HFONT)GetStockObject(OEM_FIXED_FONT);
+    }
+
     g_hLog = CreateWindowExA(0, "Ts98Log", "TS98 Log",
                              WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                              CW_USEDEFAULT, CW_USEDEFAULT, 640, 420,
@@ -2390,14 +2558,25 @@ static void show_log(void)
                                  ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY |
                                  ES_NOHIDESEL,
                                  0, 0, 0, 0, g_hLog, NULL, hm, NULL);
-    SendMessageA(g_hLogEdit, WM_SETFONT,
+    SendMessageA(g_hLogEdit, WM_SETFONT, (WPARAM)g_logFont, TRUE);
+    /* belt and braces for the black background: WM_CTLCOLORSTATIC handles
+     * the paint, this sets the read-only EDIT's own background */
+    SendMessageA(g_hLogEdit, EM_SETBKGNDCOLOR, 0, (LPARAM)RGB(0, 0, 0));
+    /* the bottom strip (g98#99): "Open Log Folder" on chrome */
+    g_hLogBtn = CreateWindowExA(0, "BUTTON", "Open Log Folder",
+                                WS_CHILD | WS_VISIBLE,
+                                0, 0, 0, 0, g_hLog, (HMENU)IDA_LOGFOLDER,
+                                hm, NULL);
+    SendMessageA(g_hLogBtn, WM_SETFONT,
                  (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
     /* the same #71 lesson as the main window: the parent's WM_SIZE fired
-     * during CreateWindowExA, before this child existed, so lay it out here */
+     * during CreateWindowExA, before these children existed, so lay them
+     * out here */
     {
         RECT rc;
         GetClientRect(g_hLog, &rc);
-        MoveWindow(g_hLogEdit, 0, 0, rc.right, rc.bottom, TRUE);
+        MoveWindow(g_hLogEdit, 0, 0, rc.right, rc.bottom - LOG_BAR, TRUE);
+        MoveWindow(g_hLogBtn, 8, rc.bottom - 24, 130, 20, TRUE);
     }
     log_seed();
     SetTimer(g_hLog, LOG_TIMER, LOG_MS, NULL);
@@ -2877,6 +3056,10 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
 
     /* §9.5: the numeric value changes run to run — always register it. */
     g_msgTaskbar = RegisterWindowMessageA("TaskbarCreated");
+
+    /* g98#99: every log lives in C:\TS98\Logs — create it before the first
+     * blog()/daemon can write there (harmless if it already exists) */
+    CreateDirectoryA("C:\\TS98\\Logs", NULL);
 
     memset(&wc, 0, sizeof(wc));
     wc.lpfnWndProc = wndproc;
