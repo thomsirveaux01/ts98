@@ -256,7 +256,7 @@ func writeRunKey(r *rep) {
 		r.f("autostart: RegSetValueExA LSTATUS=%d — start the tray by hand after reboot", res)
 		return
 	}
-	r.f(`autostart: Run "TS98" = C:\Program Files\TS98\TS98WIN.EXE (starts the node hidden at logon)`)
+	r.f(`autostart: Run "TS98" = C:\PROGRA~1\TS98\TS98WIN.EXE (starts the node hidden at logon)`)
 }
 
 // ---- reboot (ExitWindowsEx: the only shutdown API 9x has) --------------------
