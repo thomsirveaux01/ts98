@@ -6,12 +6,12 @@
 // human says "deploy" — a re-deploy to install media. It never moves on
 // commit, push, or a feature landing. The number surfaces in the About page.
 //
-// Current decree: 0.1.0 build 08 (deploy order 2026-12-16).
+// Current decree: 0.1.0 build 09 (deploy order 2026-12-16).
 #ifndef TS98_VERSION_H
 #define TS98_VERSION_H
 
 #define TS98_VERSION "0.1.0"
-#define TS98_BUILD   "08"
+#define TS98_BUILD   "09"
 
 /* The upstream Tailscale release this fork is pinned to (cmd/WIN9X.md in
  * tailscale-98 is authoritative). Update by hand when the pin moves. */
