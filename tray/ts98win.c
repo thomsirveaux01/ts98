@@ -34,6 +34,12 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <string.h>
+#include <shlobj.h>    /* SHGetSpecialFolderLocation / SHBrowseForFolder (shell32, g98#84) */
+#include <commctrl.h>  /* tab control (comctl32 v4.72 ships with 98, g98#84) */
+
+#ifndef CSIDL_PERSONAL
+#define CSIDL_PERSONAL 0x0005
+#endif
 
 #define IDT_STATUS    2
 #define IDT_DISCONN   3
@@ -43,6 +49,9 @@
 #define IDT_ABOUTMENU 6   /* tray menu "About ts98" */
 #define IDM_ABOUT     201   /* main-window Help menu */
 #define IDM_VIEWLOG   202   /* main-window View menu -> TS98 Log */
+/* About/Settings window child IDs (g98#84) */
+#define IDA_TAB       301
+#define IDA_BROWSE    305
 
 #include "../gui/version.h"   /* the single source of the shipped version/build */
 #define IDI_TRAY_LIVE 100
@@ -238,6 +247,139 @@ static void post_cmd(const char *path, const char *what)
 #define post_shutdown() post_cmd("/shutdown", "shutdown")
 #define post_down()     post_cmd("/down", "down")
 #define post_up()       post_cmd("/up", "up")
+
+/* ---- g98#84: Settings plumbing ------------------------------------------
+ * One request helper for the daemon's JSON endpoints, the Run-key helpers the
+ * autostart checkbox reads/writes, and the My Documents resolver the folder
+ * field falls back to. */
+
+/* Minimal HTTP/1.0 exchange with the daemon API. method_path is e.g.
+ * "GET /settings" or "PUT /settings"; body may be NULL. On HTTP 200 the
+ * response body is copied into out and 1 is returned; 0 otherwise. */
+static int api_http(const char *method_path, const char *body, char *out, int outsz)
+{
+    SOCKET s;
+    struct sockaddr_in sa;
+    static char buf[2048];
+    char req[640];
+    int total = 0, n, rlen;
+    char *p;
+    DWORD to = 2000;
+    if (outsz < 1) return 0;
+    out[0] = 0;
+    s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return 0;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, sizeof(to));
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (char *)&to, sizeof(to));
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(API_PORT);
+    sa.sin_addr.s_addr = inet_addr(API_ADDR);
+    if (connect(s, (struct sockaddr *)&sa, sizeof(sa)) != 0) { closesocket(s); return 0; }
+    if (body)
+        rlen = snprintf(req, sizeof(req), "%s HTTP/1.0\r\nContent-Length: %d\r\n\r\n%s",
+                        method_path, (int)strlen(body), body);
+    else
+        rlen = snprintf(req, sizeof(req), "%s HTTP/1.0\r\n\r\n", method_path);
+    if (send(s, req, rlen, 0) <= 0) { closesocket(s); return 0; }
+    while (total < (int)sizeof(buf) - 1) {
+        n = recv(s, buf + total, (int)sizeof(buf) - 1 - total, 0);
+        if (n <= 0) break;
+        total += n;
+        buf[total] = 0;
+    }
+    closesocket(s);
+    if (total <= 0 || !strstr(buf, " 200 ")) return 0;
+    p = strstr(buf, "\r\n\r\n");
+    if (!p) return 0;
+    p += 4;
+    n = (int)strlen(p);
+    if (n > outsz - 1) n = outsz - 1;
+    memcpy(out, p, n);
+    out[n] = 0;
+    return 1;
+}
+
+/* The autostart setting IS the Run key t98setup writes:
+ * HKLM\Software\Microsoft\Windows\CurrentVersion\Run "TS98". */
+#define RUN_KEY_98 "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+#define RUN_VAL_98 "TS98"
+#define KEY_ALL_98 ((DWORD)0x000F003F)
+
+static int run_ts98_exists(void)
+{
+    HKEY h;
+    int exists = 0;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, RUN_KEY_98, 0, KEY_ALL_98, &h) != ERROR_SUCCESS)
+        return 0;
+    if (RegQueryValueExA(h, RUN_VAL_98, NULL, NULL, NULL, NULL) == ERROR_SUCCESS)
+        exists = 1;
+    RegCloseKey(h);
+    return exists;
+}
+
+static void run_ts98_set(void)
+{
+    HKEY h;
+    DWORD disp;
+    const CHAR val[] = "C:\\TS98\\TS98WIN.EXE";   /* with the NUL */
+    if (RegCreateKeyExA(HKEY_LOCAL_MACHINE, RUN_KEY_98, 0, NULL, 0,
+                        KEY_ALL_98, NULL, &h, &disp) != ERROR_SUCCESS)
+        return;
+    RegSetValueExA(h, RUN_VAL_98, 0, REG_SZ, (const BYTE *)val, (DWORD)sizeof(val));
+    RegCloseKey(h);
+    blog("settings: autostart ON (Run key TS98)");
+}
+
+static void run_ts98_del(void)
+{
+    HKEY h;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, RUN_KEY_98, 0, KEY_ALL_98, &h) != ERROR_SUCCESS)
+        return;
+    RegDeleteValueA(h, RUN_VAL_98);
+    RegCloseKey(h);
+    blog("settings: autostart OFF (Run key TS98 removed)");
+}
+
+/* My Documents on 98 is C:\My Documents for the common single-user install
+ * (KB Q195110), but the shell folder API is the reliable way to ask. The
+ * result gets "\\Taildrop" appended; 1 on success. */
+static int mydocs_taildrop_path(char *out, int outsz)
+{
+    LPITEMIDLIST pidl = NULL;
+    CHAR path[260];
+    /* the WINVER 0x410 headers declare this one without an A suffix */
+    if (SHGetSpecialFolderLocation(NULL, CSIDL_PERSONAL, &pidl) != 0 || !pidl)
+        return 0;
+    if (!SHGetPathFromIDListA(pidl, path))
+        return 0;
+    if ((int)strlen(path) + 9 >= outsz)
+        return 0;
+    snprintf(out, outsz, "%s\\Taildrop", path);
+    return 1;
+}
+
+/* Folder picker (shell32). The returned PIDL is shell-allocated and 98 has
+ * no CoTaskMemFree in reach; one leak per Browse click is the accepted cost. */
+static int browse_folder(HWND owner, const CHAR *initial, char *out, int outsz)
+{
+    BROWSEINFOA bi;
+    LPITEMIDLIST pidl;
+    CHAR path[260];
+    memset(&bi, 0, sizeof(bi));
+    bi.hwndOwner = owner;
+    bi.ulFlags = BIF_RETURNONLYFSDIRS;
+    if (initial && initial[0]) {
+        strncpy(path, initial, sizeof(path) - 1);
+        path[sizeof(path) - 1] = 0;
+        bi.lParam = (LPARAM)path;
+    }
+    pidl = SHBrowseForFolderA(&bi);
+    if (!pidl) return 0;
+    if (!SHGetPathFromIDListA(pidl, path)) return 0;
+    snprintf(out, outsz, "%s", path);
+    return 1;
+}
 
 /* Launch the node with no window. Caller must have checked the node is not
  * already running or coming up (g_pending). */
@@ -815,23 +957,129 @@ static void list_draw(LPDRAWITEMSTRUCT di)
     DrawTextA(di->hDC, line, -1, &r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
-/* ---- About window (g98#71): shared by the window's Help menu and the tray's
- * "About ts98". A real window (not MessageBox) so it can grow into the
- * Settings page's About tab later; Close/OK destroy it. */
+/* ---- About/Settings window (g98#71; tabbed in g98#84): shared by the
+ * window's Help menu and the tray's "About ts98". Two tabs — About (the
+ * original text) and Settings (autostart, Taildrop receive switch and
+ * folder). Cancel/Close discard; OK applies and closes. */
 
 static HWND g_hAbout = NULL;
+static HWND g_hAbTab = NULL, g_hAbText = NULL;
+static HWND g_hStAuto = NULL, g_hStRecv = NULL, g_hStLbl = NULL;
+static HWND g_hStDir = NULL, g_hStBrowse = NULL, g_hStNote = NULL;
+
+/* Show one tab's controls: 0 = About, 1 = Settings. The controls are plain
+ * children of the window laid over the tab control's display area — no page
+ * windows, which keeps the z-order and repaints trivial on 98. */
+static void about_show_page(int which)
+{
+    int set = (which == 1);
+    ShowWindow(g_hAbText,  set ? SW_HIDE : SW_SHOWNORMAL);
+    ShowWindow(g_hStAuto,  set ? SW_SHOWNORMAL : SW_HIDE);
+    ShowWindow(g_hStRecv,  set ? SW_SHOWNORMAL : SW_HIDE);
+    ShowWindow(g_hStLbl,   set ? SW_SHOWNORMAL : SW_HIDE);
+    ShowWindow(g_hStDir,   set ? SW_SHOWNORMAL : SW_HIDE);
+    ShowWindow(g_hStBrowse,set ? SW_SHOWNORMAL : SW_HIDE);
+    ShowWindow(g_hStNote,  set ? SW_SHOWNORMAL : SW_HIDE);
+}
+
+/* JSON-escape src into dst (backslash and quote only — folder paths carry
+ * neither control chars nor unicode on 98). */
+static void json_escape_dir(char *dst, size_t dstsz, const char *src)
+{
+    size_t d = 0;
+    for (; *src && d + 2 < dstsz; src++) {
+        if (*src == '\\' || *src == '"') dst[d++] = '\\';
+        dst[d++] = *src;
+    }
+    dst[d] = 0;
+}
+
+/* Un-escape one JSON string value from resp starting at *pp (positioned on
+ * the opening quote) into out; advances *pp past the closing quote. */
+static void json_unescape_str(const char **pp, char *out, size_t outsz)
+{
+    size_t d = 0;
+    const char *p = *pp;
+    if (*p != '"') { out[0] = 0; return; }
+    p++;
+    while (*p && d + 1 < outsz) {
+        if (*p == '"') { p++; break; }
+        if (*p == '\\' && p[1]) p++;
+        out[d++] = *p++;
+    }
+    out[d] = 0;
+    *pp = p;
+}
+
+/* OK: write the Run key to match the checkbox, then PUT the Taildrop settings
+ * to the daemon. A daemon that is not answering simply does not record the
+ * Taildrop half — the blog says so. */
+static void settings_apply(void)
+{
+    CHAR body[640], esc[520], resp[256], dir[260];
+    int autoOn, recvOn, el = 0;
+    const CHAR *src;
+    GetWindowTextA(g_hStDir, dir, sizeof(dir));
+    autoOn = (SendMessageA(g_hStAuto, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    recvOn = (SendMessageA(g_hStRecv, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    if (autoOn && !run_ts98_exists()) run_ts98_set();
+    else if (!autoOn && run_ts98_exists()) run_ts98_del();
+    body[el++] = '{';
+    src = "\"recvFiles\":";
+    for (; *src; ) body[el++] = *src++;
+    if (recvOn) { body[el++] = 't'; body[el++] = 'r'; body[el++] = 'u'; body[el++] = 'e'; }
+    else        { body[el++] = 'f'; body[el++] = 'a'; body[el++] = 'l'; body[el++] = 's'; }
+    src = ",\"taildropDir\":\"";
+    for (; *src; ) body[el++] = *src++;
+    json_escape_dir(esc, sizeof(esc), dir);
+    src = esc;
+    for (; *src; ) body[el++] = *src++;
+    body[el++] = '"';
+    body[el++] = '}';
+    body[el] = 0;
+    if (api_http("PUT /settings", body, resp, sizeof(resp)))
+        blog("settings: PUT ok: %s", resp);
+    else
+        blog("settings: daemon did not record Taildrop settings");
+}
 
 static LRESULT CALLBACK about_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_COMMAND:
-        if (LOWORD(wp) == IDOK) { DestroyWindow(hwnd); return 0; }
+        switch (LOWORD(wp)) {
+        case IDOK:
+            settings_apply();
+            DestroyWindow(hwnd);
+            return 0;
+        case IDCANCEL:
+            DestroyWindow(hwnd);
+            return 0;
+        case IDA_BROWSE: {
+            CHAR cur[260], pick[260];
+            GetWindowTextA(g_hStDir, cur, sizeof(cur));
+            if (browse_folder(hwnd, cur, pick, sizeof(pick)))
+                SetWindowTextA(g_hStDir, pick);
+            return 0;
+        }
+        }
         break;
+    case WM_NOTIFY: {
+        LPNMHDR nm = (LPNMHDR)lp;
+        if (nm && nm->hwndFrom == g_hAbTab && nm->code == TCN_SELCHANGE) {
+            about_show_page(TabCtrl_GetCurSel(g_hAbTab));
+            return 0;
+        }
+        break;
+    }
     case WM_CLOSE:
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY:
         g_hAbout = NULL;
+        g_hAbTab = g_hAbText = NULL;
+        g_hStAuto = g_hStRecv = g_hStLbl = NULL;
+        g_hStDir = g_hStBrowse = g_hStNote = NULL;
         return 0;
     }
     return DefWindowProcA(hwnd, msg, wp, lp);
@@ -840,9 +1088,12 @@ static LRESULT CALLBACK about_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 static void show_about(void)
 {
     WNDCLASSA wc;
-    HWND hwnd, edit, ok;
+    HWND hwnd, ok, cancel;
     CHAR txt[2048];
+    CHAR resp[512], dir[260];
+    CHAR *p;
     HFONT f;
+    TCITEMA ti;
 
     if (g_hAbout && IsWindow(g_hAbout)) {
         ShowWindow(g_hAbout, SW_SHOWNORMAL);
@@ -882,20 +1133,84 @@ static void show_about(void)
 
     hwnd = CreateWindowExA(WS_EX_DLGMODALFRAME, "Ts98About", "About TS98",
                            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-                           CW_USEDEFAULT, CW_USEDEFAULT, 420, 380,
+                           CW_USEDEFAULT, CW_USEDEFAULT, 460, 468,
                            NULL, NULL, GetModuleHandleA(NULL), NULL);
     if (!hwnd) { blog("about create failed err=%lu", (unsigned long)GetLastError()); return; }
     f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
-    edit = CreateWindowExA(0, "EDIT", txt,
+
+    /* tab strip first; page controls are plain children laid over it */
+    g_hAbTab = CreateWindowExA(0, "SysTabControl32", NULL,
+                               WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                               8, 8, 444, 392, hwnd, (HMENU)IDA_TAB,
+                               GetModuleHandleA(NULL), NULL);
+    memset(&ti, 0, sizeof(ti));
+    ti.mask = TCIF_TEXT;
+    ti.pszText = "About";
+    TabCtrl_InsertItem(g_hAbTab, 0, &ti);
+    ti.pszText = "Settings";
+    TabCtrl_InsertItem(g_hAbTab, 1, &ti);
+
+    /* About page: the original read-only text */
+    g_hAbText = CreateWindowExA(0, "EDIT", txt,
                            WS_CHILD | WS_VISIBLE | WS_VSCROLL |
                            ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | ES_NOHIDESEL,
-                           12, 12, 392, 300, hwnd, NULL, GetModuleHandleA(NULL), NULL);
-    SendMessageA(edit, WM_SETFONT, (WPARAM)f, TRUE);
+                           16, 36, 428, 356, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+    SendMessageA(g_hAbText, WM_SETFONT, (WPARAM)f, TRUE);
+
+    /* Settings page (hidden until the tab is chosen) */
+    g_hStAuto = CreateWindowExA(0, "BUTTON", "Start TS98 when Windows starts",
+                           WS_CHILD | BS_AUTOCHECKBOX,
+                           24, 48, 400, 20, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+    g_hStRecv = CreateWindowExA(0, "BUTTON", "Accept files over Taildrop",
+                           WS_CHILD | BS_AUTOCHECKBOX,
+                           24, 76, 400, 20, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+    g_hStLbl = CreateWindowExA(0, "STATIC", "Taildrop folder:",
+                           WS_CHILD,
+                           24, 106, 200, 18, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+    g_hStDir = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "",
+                           WS_CHILD | ES_AUTOHSCROLL,
+                           24, 126, 330, 24, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+    g_hStBrowse = CreateWindowExA(0, "BUTTON", "Browse...",
+                           WS_CHILD,
+                           362, 125, 84, 26, hwnd, (HMENU)IDA_BROWSE,
+                           GetModuleHandleA(NULL), NULL);
+    g_hStNote = CreateWindowExA(0, "STATIC",
+                           "Folder changes apply the next time the node starts.",
+                           WS_CHILD,
+                           24, 158, 410, 16, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+    {
+        HWND hs[] = { g_hStAuto, g_hStRecv, g_hStLbl, g_hStDir, g_hStBrowse, g_hStNote };
+        int i;
+        for (i = 0; i < 6; i++) SendMessageA(hs[i], WM_SETFONT, (WPARAM)f, TRUE);
+    }
+
+    /* reflect current state: autostart from the Run key, Taildrop from the
+     * daemon; the folder field falls back to My Documents\Taildrop. */
+    SendMessageA(g_hStAuto, BM_SETCHECK,
+                 run_ts98_exists() ? BST_CHECKED : BST_UNCHECKED, 0);
+    dir[0] = 0;
+    if (api_http("GET /settings", NULL, resp, sizeof(resp))) {
+        p = strstr(resp, "\"recvFiles\":");
+        SendMessageA(g_hStRecv, BM_SETCHECK,
+                     (p && strncmp(p + 13, "true", 4) == 0) ? BST_CHECKED : BST_UNCHECKED, 0);
+        p = strstr(resp, "\"taildropDir\":\"");
+        if (p) json_unescape_str((const CHAR **)&p, dir, sizeof(dir));
+    }
+    if (!dir[0]) mydocs_taildrop_path(dir, sizeof(dir));
+    SetWindowTextA(g_hStDir, dir);
+
     ok = CreateWindowExA(0, "BUTTON", "OK",
                          WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-                         170, 322, 80, 24, hwnd, (HMENU)IDOK,
+                         150, 410, 80, 26, hwnd, (HMENU)IDOK,
+                         GetModuleHandleA(NULL), NULL);
+    cancel = CreateWindowExA(0, "BUTTON", "Cancel",
+                         WS_CHILD | WS_VISIBLE,
+                         238, 410, 80, 26, hwnd, (HMENU)IDCANCEL,
                          GetModuleHandleA(NULL), NULL);
     SendMessageA(ok, WM_SETFONT, (WPARAM)f, TRUE);
+    SendMessageA(cancel, WM_SETFONT, (WPARAM)f, TRUE);
+
+    about_show_page(0);
     g_hAbout = hwnd;
 }
 
@@ -1473,6 +1788,10 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
         MessageBoxA(NULL, "WSAStartup failed", "ts98tray", MB_OK | MB_ICONERROR);
         return 1;
     }
+
+    /* g98#84: register the common control classes (SysTabControl32) before
+     * any window that uses them is created. */
+    InitCommonControls();
 
     /* §9.5: the numeric value changes run to run — always register it. */
     g_msgTaskbar = RegisterWindowMessageA("TaskbarCreated");
