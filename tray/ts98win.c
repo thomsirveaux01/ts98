@@ -2101,7 +2101,7 @@ static void show_about(int tab)
 
     hwnd = CreateWindowExA(WS_EX_DLGMODALFRAME, "Ts98About", "TS98 Settings",
                            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-                           CW_USEDEFAULT, CW_USEDEFAULT, 460, 468,
+                           CW_USEDEFAULT, CW_USEDEFAULT, 460, 422,
                            NULL, NULL, GetModuleHandleA(NULL), NULL);
     if (!hwnd) { blog("about create failed err=%lu", (unsigned long)GetLastError()); return; }
     f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
@@ -2109,7 +2109,7 @@ static void show_about(int tab)
     /* tab strip first; page controls are plain children laid over it */
     g_hAbTab = CreateWindowExA(0, "SysTabControl32", NULL,
                                WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-                               8, 8, 444, 392, hwnd, (HMENU)IDA_TAB,
+                               8, 8, 444, 348, hwnd, (HMENU)IDA_TAB,
                                GetModuleHandleA(NULL), NULL);
     memset(&ti, 0, sizeof(ti));
     ti.mask = TCIF_TEXT;
@@ -2125,7 +2125,7 @@ static void show_about(int tab)
     g_hAbText = CreateWindowExA(0, "EDIT", txt,
                            WS_CHILD | WS_VISIBLE |
                            ES_MULTILINE | ES_READONLY | ES_NOHIDESEL,
-                           16, 36, 428, 356, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+                           16, 36, 428, 312, hwnd, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hAbText, WM_SETFONT, (WPARAM)f, TRUE);
 
     /* Settings page (hidden until the tab is chosen) */
@@ -2224,16 +2224,16 @@ static void show_about(int tab)
         x0 = (rc.right - (bw * 3 + gap * 2)) / 2;
         ok = CreateWindowExA(0, "BUTTON", "OK",
                          WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-                         x0, 410, bw, 26, hwnd, (HMENU)IDOK,
+                         x0, 364, bw, 26, hwnd, (HMENU)IDOK,
                          GetModuleHandleA(NULL), NULL);
         cancel = CreateWindowExA(0, "BUTTON", "Cancel",
                          WS_CHILD | WS_VISIBLE,
-                         x0 + bw + gap, 410, bw, 26, hwnd, (HMENU)IDCANCEL,
+                         x0 + bw + gap, 364, bw, 26, hwnd, (HMENU)IDCANCEL,
                          GetModuleHandleA(NULL), NULL);
         /* Apply: applies without closing; dimmed until a setting changes (g98#85) */
         g_hStApply = CreateWindowExA(0, "BUTTON", "Apply",
                          WS_CHILD | WS_VISIBLE,
-                         x0 + 2 * (bw + gap), 410, bw, 26, hwnd, (HMENU)IDA_APPLY,
+                         x0 + 2 * (bw + gap), 364, bw, 26, hwnd, (HMENU)IDA_APPLY,
                          GetModuleHandleA(NULL), NULL);
     }
     EnableWindow(g_hStApply, FALSE);
