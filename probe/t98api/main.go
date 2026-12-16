@@ -36,6 +36,12 @@ func main() {
 	method, path := "GET", "/status"
 	switch cmd {
 	case "status":
+	case "get": // g98#91: any tray-API path, for reading new endpoints
+		if len(os.Args) < 3 {
+			fmt.Println("usage: t98api get <path>")
+			os.Exit(2)
+		}
+		path = os.Args[2]
 	case "down":
 		method, path = "POST", "/down"
 	case "up":
@@ -60,7 +66,7 @@ func main() {
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	body := strings.TrimSpace(string(b))
-	if len(body) > 400 {
+	if len(body) > 400 && cmd != "get" {
 		body = body[:400] + "..."
 	}
 	fmt.Println("status-code:", resp.StatusCode)

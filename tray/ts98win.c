@@ -53,6 +53,9 @@
 /* About/Settings window child IDs (g98#84; Apply g98#85) */
 #define IDA_TAB       301
 #define IDA_PING      307   /* detail-pane Ping button (g98#87) */
+#define IDA_ACCT_LIST   310 /* Accounts tab controls (g98#91) */
+#define IDA_ACCT_SWITCH 311
+#define IDA_ACCT_LOGOUT 312
 #define IDA_AUTO      302
 #define IDA_RECV      303
 #define IDA_DIR       304
@@ -1284,9 +1287,10 @@ static void list_draw(LPDRAWITEMSTRUCT di)
 }
 
 /* ---- About/Settings window (g98#71; tabbed in g98#84): shared by the
- * window's Help menu and the tray's "About ts98" / "Settings". Two tabs —
+ * window's Help menu and the tray's "About ts98" / "Settings". Three tabs —
  * Settings (first/default, human 2026-12-15: autostart, Taildrop receive
- * switch and folder) and About (the original text). Cancel/Close discard;
+ * switch and folder), Accounts (g98#91: profile list, switch, log out), and
+ * About (the original text). Cancel/Close discard;
  * OK applies and closes; Apply applies WITHOUT closing and is enabled only
  * while a control differs from the last loaded/applied state (g98#85). */
 
@@ -1295,24 +1299,169 @@ static HWND g_hAbTab = NULL, g_hAbText = NULL;
 static HWND g_hStAuto = NULL, g_hStRecv = NULL, g_hStLbl = NULL;
 static HWND g_hStDir = NULL, g_hStBrowse = NULL, g_hStNote = NULL;
 static HWND g_hStApply = NULL;
+/* Accounts tab (g98#91): the profile list from the daemon's /accounts line
+ * protocol, the detail block for the selected row, and the two actions. */
+static HWND g_hAcLbl = NULL, g_hAcList = NULL, g_hAcInfo = NULL;
+static HWND g_hAcNote = NULL, g_hAcSwitch = NULL, g_hAcLogout = NULL;
+#define MAX_ACCT 16
+static CHAR g_acctID[MAX_ACCT][24];
+static CHAR g_acctDisp[MAX_ACCT][80];
+static CHAR g_acctEmail[MAX_ACCT][96];
+static CHAR g_acctTail[MAX_ACCT][64];
+static int  g_acctCur[MAX_ACCT];   /* 1 = the profile the node is running on */
+static int  g_nAccts = 0;
+static int  g_acctLoggedIn = 0;
+static CHAR g_acctState[24] = "";
 /* last loaded/applied values — the dirty check compares against these
  * (g98#85) */
 static int  g_stBaseAuto = 0, g_stBaseRecv = 0;
 static CHAR g_stBaseDir[260];
 
-/* Show one tab's controls: 0 = Settings, 1 = About. The controls are plain
- * children of the window laid over the tab control's display area — no page
+static void accounts_info(void);
+
+/* ---- Accounts tab data (g98#91) -----------------------------------------
+ * The daemon's /accounts answers in the same tab-separated line protocol as
+ * /nodes
+ * ("state\t<state>\t<haveKey>" then one "acct\t<id>\t<display>\t<email>
+ * <tailnet>\t<+|->\t<name>" per profile) — parsed with in-place tab
+ * splitting, no JSON scanner. */
+static void accounts_refresh(void)
+{
+    CHAR resp[2048], line[512], *p, *nl;
+    int j, curRow = -1;
+    if (!g_hAcList) return;
+    SendMessageA(g_hAcList, LB_RESETCONTENT, 0, 0);
+    g_nAccts = 0;
+    g_acctLoggedIn = 0;
+    g_acctState[0] = 0;
+    if (!api_http("GET /accounts", NULL, resp, sizeof(resp))) {
+        SetWindowTextA(g_hAcInfo,
+            "TS98 could not reach the node daemon.\r\n"
+            "Start the node and open this tab again.");
+        return;
+    }
+    p = resp;
+    while (*p && g_nAccts < MAX_ACCT) {
+        int len;
+        nl = strchr(p, '\n');
+        len = nl ? (int)(nl - p) : (int)strlen(p);
+        if (len > (int)sizeof(line) - 1) len = (int)sizeof(line) - 1;
+        memcpy(line, p, (size_t)len);
+        line[len] = 0;
+        for (j = 0; j < len; j++) if (line[j] == '\r') line[j] = ' ';
+        if (!strncmp(line, "state\t", 6)) {
+            CHAR *f = line + 6, *tab;
+            j = 0;
+            while (f[j] && f[j] != '\t' && j < (int)sizeof(g_acctState) - 1) {
+                g_acctState[j] = f[j];
+                j++;
+            }
+            g_acctState[j] = 0;
+            tab = strchr(f, '\t');
+            g_acctLoggedIn = (tab && !strncmp(tab + 1, "true", 4));
+        } else if (!strncmp(line, "acct\t", 5)) {
+            CHAR *f[6], *q;
+            int nf = 0;
+            CHAR row[224];
+            q = line + 5;
+            f[nf++] = q;
+            while (nf < 6) {           /* name is the last field: may be partial */
+                q = strchr(q, '\t');
+                if (!q) break;
+                *q = 0;
+                q = q + 1;             /* advance BEFORE searching again: strchr
+                                        * on the zeroed tab read an empty string
+                                        * and the loop ended after two fields,
+                                        * leaving the rest uninitialized
+                                        * (measured 2026-12-16) */
+                f[nf++] = q;
+            }
+            lstrcpynA(g_acctID[g_nAccts],    f[0], sizeof(g_acctID[0]));
+            lstrcpynA(g_acctDisp[g_nAccts],  f[1][0] ? f[1] : f[0], sizeof(g_acctDisp[0]));
+            lstrcpynA(g_acctEmail[g_nAccts], f[2], sizeof(g_acctEmail[0]));
+            lstrcpynA(g_acctTail[g_nAccts],  f[3][0] ? f[3] : "-",  sizeof(g_acctTail[0]));
+            g_acctCur[g_nAccts] = (nf > 4 && f[4][0] == '+');
+            if (g_acctCur[g_nAccts]) curRow = g_nAccts;
+            if (g_acctTail[g_nAccts][0] &&
+                strcmp(g_acctTail[g_nAccts], g_acctEmail[g_nAccts]))
+                wsprintfA(row, "%s  (%s)%s", g_acctEmail[g_nAccts],
+                          g_acctTail[g_nAccts],
+                          g_acctCur[g_nAccts] ? "  [current]" : "");
+            else   /* a personal tailnet's domain IS the account email — no
+                    * point printing it twice */
+                wsprintfA(row, "%s%s", g_acctEmail[g_nAccts],
+                          g_acctCur[g_nAccts] ? "  [current]" : "");
+            SendMessageA(g_hAcList, LB_ADDSTRING, 0, (LPARAM)row);
+            g_nAccts++;
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    if (g_nAccts == 0) {
+        SetWindowTextA(g_hAcInfo, "No accounts are configured on this machine.");
+        return;
+    }
+    SendMessageA(g_hAcList, LB_SETCURSEL,
+                 (WPARAM)(curRow >= 0 ? curRow : 0), 0);
+    accounts_info();
+}
+
+/* The detail block under the list: who the selected account is, and — for
+ * the profile the node actually runs on — whether it is logged in. After a
+ * logout the honest instruction on 98 is the setup executable: the node sits
+ * in NeedsLogin and TS98SETUP.EXE owns the auth-URL flow. */
+static void accounts_info(void)
+{
+    CHAR txt[512], *t;
+    int sel, i;
+    if (!g_hAcInfo) return;
+    sel = (int)SendMessageA(g_hAcList, LB_GETCURSEL, 0, 0);
+    if (sel < 0 || sel >= g_nAccts) { SetWindowTextA(g_hAcInfo, ""); return; }
+    t = txt;
+    #define ACCT_ADD(s) do { \
+        for (i = 0; (s)[i]; i++) *t++ = (s)[i]; \
+        *t++ = '\r'; *t++ = '\n'; } while (0)
+    ACCT_ADD(g_acctDisp[sel]);
+    if (g_acctEmail[sel][0]) ACCT_ADD(g_acctEmail[sel]);
+    if (g_acctTail[sel][0] && strcmp(g_acctTail[sel], g_acctEmail[sel])) {
+        wsprintfA(t, "Tailnet: %s\r\n", g_acctTail[sel]);
+        t += (int)strlen(t);
+    }
+    if (g_acctCur[sel]) {
+        if (g_acctLoggedIn)
+            ACCT_ADD("Status: Logged in");
+        else if (!strcmp(g_acctState, "NeedsLogin"))
+            ACCT_ADD("Status: Logged out - run TS98SETUP.EXE to sign in.");
+        else
+            ACCT_ADD("Status: Not logged in");
+    } else {
+        ACCT_ADD("Status: Not in use");
+    }
+    #undef ACCT_ADD
+    SetWindowTextA(g_hAcInfo, txt);
+}
+
+/* Show one tab's controls: 0 = Settings, 1 = Accounts, 2 = About. The
+ * controls are plain children of the window laid over the tab control's
+ * display area — no page
  * windows, which keeps the z-order and repaints trivial on 98. */
 static void about_show_page(int which)
 {
-    int set = (which == 0);
-    ShowWindow(g_hAbText,  set ? SW_HIDE : SW_SHOWNORMAL);
+    int set = (which == 0), acct = (which == 1);
+    ShowWindow(g_hAbText,  (set || acct) ? SW_HIDE : SW_SHOWNORMAL);
     ShowWindow(g_hStAuto,  set ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hStRecv,  set ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hStLbl,   set ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hStDir,   set ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hStBrowse,set ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hStNote,  set ? SW_SHOWNORMAL : SW_HIDE);
+    ShowWindow(g_hAcLbl,   acct ? SW_SHOWNORMAL : SW_HIDE);
+    ShowWindow(g_hAcList,  acct ? SW_SHOWNORMAL : SW_HIDE);
+    ShowWindow(g_hAcInfo,  acct ? SW_SHOWNORMAL : SW_HIDE);
+    ShowWindow(g_hAcNote,  acct ? SW_SHOWNORMAL : SW_HIDE);
+    ShowWindow(g_hAcSwitch,acct ? SW_SHOWNORMAL : SW_HIDE);
+    ShowWindow(g_hAcLogout,acct ? SW_SHOWNORMAL : SW_HIDE);
+    if (acct) accounts_refresh();   /* fresh from the daemon each time */
 }
 
 /* JSON-escape src into dst (backslash and quote only — folder paths carry
@@ -1457,6 +1606,43 @@ static LRESULT CALLBACK about_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case IDA_APPLY:
             settings_apply();   /* stays open; settings_capture dimmed it */
             return 0;
+        case IDA_ACCT_LIST:    /* g98#91 */
+            if (HIWORD(wp) == LBN_SELCHANGE)
+                accounts_info();
+            return 0;
+        case IDA_ACCT_SWITCH: {
+            int sel = (int)SendMessageA(g_hAcList, LB_GETCURSEL, 0, 0);
+            CHAR path[96], resp[128];
+            if (sel < 0 || sel >= g_nAccts) return 0;
+            if (g_acctCur[sel]) {
+                blog("accounts: already on %s", g_acctID[sel]);
+                return 0;
+            }
+            wsprintfA(path, "POST /switchaccount?id=%s", g_acctID[sel]);
+            if (api_http(path, NULL, resp, sizeof(resp)))
+                blog("accounts: switched to %s", g_acctID[sel]);
+            else
+                blog("accounts: switch to %s failed", g_acctID[sel]);
+            /* the backend restarted on another profile; the node state the
+             * tray shows refreshes on the next poll tick */
+            accounts_refresh();
+            return 0;
+        }
+        case IDA_ACCT_LOGOUT: {
+            CHAR resp[128];
+            if (MessageBoxA(hwnd,
+                    "Log out of the current account?\r\n\r\n"
+                    "The node goes offline and must sign in again\r\n"
+                    "(TS98SETUP.EXE) before it reconnects.",
+                    "TS98", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
+                return 0;
+            if (api_http("POST /logout", NULL, resp, sizeof(resp)))
+                blog("accounts: logged out");
+            else
+                blog("accounts: logout failed");
+            accounts_refresh();
+            return 0;
+        }
         }
         break;
     case WM_NOTIFY: {
@@ -1476,6 +1662,8 @@ static LRESULT CALLBACK about_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_hStAuto = g_hStRecv = g_hStLbl = NULL;
         g_hStDir = g_hStBrowse = g_hStNote = NULL;
         g_hStApply = NULL;
+        g_hAcLbl = g_hAcList = g_hAcInfo = NULL;
+        g_hAcNote = g_hAcSwitch = g_hAcLogout = NULL;
         return 0;
     }
     return DefWindowProcA(hwnd, msg, wp, lp);
@@ -1545,8 +1733,10 @@ static void show_about(int tab)
     ti.mask = TCIF_TEXT;
     ti.pszText = "Settings";          /* first tab = default (g98#85) */
     TabCtrl_InsertItem(g_hAbTab, 0, &ti);
-    ti.pszText = "About";
+    ti.pszText = "Accounts";          /* g98#91: between Settings and About */
     TabCtrl_InsertItem(g_hAbTab, 1, &ti);
+    ti.pszText = "About";
+    TabCtrl_InsertItem(g_hAbTab, 2, &ti);
 
     /* About page: the original read-only text */
     /* no scrollbar: the About text is fixed and fits (human 2026-12-16) */
@@ -1582,6 +1772,37 @@ static void show_about(int tab)
                            24, 158, 410, 16, hwnd, NULL, GetModuleHandleA(NULL), NULL);
     {
         HWND hs[] = { g_hStAuto, g_hStRecv, g_hStLbl, g_hStDir, g_hStBrowse, g_hStNote };
+        int i;
+        for (i = 0; i < 6; i++) SendMessageA(hs[i], WM_SETFONT, (WPARAM)f, TRUE);
+    }
+
+    /* Accounts page (g98#91), hidden until the tab is chosen: the profile
+     * list, a plain-text detail block, and the two actions. No art, no color:
+     * listbox + static text + two buttons is the 98 grammar for this. */
+    g_hAcLbl = CreateWindowExA(0, "STATIC", "Accounts on this machine:",
+                           WS_CHILD,
+                           24, 46, 300, 18, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+    g_hAcList = CreateWindowExA(WS_EX_CLIENTEDGE, "LISTBOX", NULL,
+                           WS_CHILD | WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_DISABLENOSCROLL,
+                           24, 68, 412, 100, hwnd, (HMENU)IDA_ACCT_LIST,
+                           GetModuleHandleA(NULL), NULL);
+    g_hAcInfo = CreateWindowExA(0, "EDIT", "",
+                           WS_CHILD | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_NOHIDESEL,
+                           24, 178, 412, 108, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+    g_hAcNote = CreateWindowExA(0, "STATIC",
+                           "Switching accounts restarts the node on the selected tailnet.",
+                           WS_CHILD,
+                           24, 294, 412, 16, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+    g_hAcSwitch = CreateWindowExA(0, "BUTTON", "Switch",
+                           WS_CHILD,
+                           24, 320, 110, 26, hwnd, (HMENU)IDA_ACCT_SWITCH,
+                           GetModuleHandleA(NULL), NULL);
+    g_hAcLogout = CreateWindowExA(0, "BUTTON", "Log Out...",
+                           WS_CHILD,
+                           142, 320, 110, 26, hwnd, (HMENU)IDA_ACCT_LOGOUT,
+                           GetModuleHandleA(NULL), NULL);
+    {
+        HWND hs[] = { g_hAcLbl, g_hAcList, g_hAcInfo, g_hAcNote, g_hAcSwitch, g_hAcLogout };
         int i;
         for (i = 0; i < 6; i++) SendMessageA(hs[i], WM_SETFONT, (WPARAM)f, TRUE);
     }
@@ -1805,7 +2026,7 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     switch (msg) {
     case WM_COMMAND:
         if (LOWORD(wp) == IDM_ABOUT) {
-            show_about(1);
+            show_about(2);
             return 0;
         }
         if (LOWORD(wp) == IDM_VIEWLOG) {
@@ -2162,7 +2383,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (LOWORD(wp) == IDT_ABOUTMENU) {
-            show_about(1);        /* g98#71: same window; About tab */
+            show_about(2);        /* g98#71: same window; About tab (g98#91: index 2) */
             return 0;
         }
         /* Exit node flyout (g98#80): 300 = clear, 301+i = peer i. The ids
