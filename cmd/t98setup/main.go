@@ -224,9 +224,12 @@ func writeRunKey(r *rep) {
 	}
 	path, _ := syscall.BytePtrFromString(`Software\Microsoft\Windows\CurrentVersion\Run`)
 	name, _ := syscall.BytePtrFromString("TS98")
-	// Quoted: the Run value's path contains a space, and an unquoted Run value
-	// would execute "C:\Program" with the rest as arguments.
-	val := append([]byte(`"C:\Program Files\TS98\TS98WIN.EXE"`), 0) // REG_SZ: one terminating NUL
+	// 8.3 SHORT path, unquoted — measured on ts98-dev 2026-12-16: 98's Run-key
+	// handler does NOT take a quoted value (it failed the logon launch with
+	// "Error Starting Program ... appears to be corrupt"), and an unquoted
+	// spaced path splits at the space. PROGRA~1 is the system-drive name for
+	// C:\Program Files; the guest's volume generates 8.3 names (verified).
+	val := append([]byte(`C:\PROGRA~1\TS98\TS98WIN.EXE`), 0) // REG_SZ: one terminating NUL
 	var h uintptr
 	// RegCreateKeyExA, not RegOpenKeyExA: the Run key need not exist on a
 	// fresh install, and create-when-missing is exactly the semantics wanted.

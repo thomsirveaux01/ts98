@@ -397,9 +397,11 @@ static void run_ts98_set(void)
 {
     HKEY h;
     DWORD disp;
-    /* Quoted: the path contains a space; an unquoted Run value would execute
-     * "C:\Program" with the rest as arguments. */
-    const CHAR val[] = "\"C:\\Program Files\\TS98\\TS98WIN.EXE\""; /* with the NUL */
+    /* 8.3 SHORT path, unquoted — measured on ts98-dev 2026-12-16: 98's
+     * Run-key handler does NOT take a quoted value (logon launch failed with
+     * "Error Starting Program ... appears to be corrupt"), and an unquoted
+     * spaced path splits at the space. PROGRA~1 = C:\Program Files. */
+    const CHAR val[] = "C:\\PROGRA~1\\TS98\\TS98WIN.EXE"; /* with the NUL */
     if (RegCreateKeyExA(HKEY_LOCAL_MACHINE, RUN_KEY_98, 0, NULL, 0,
                         KEY_ALL_98, NULL, &h, &disp) != ERROR_SUCCESS)
         return;
