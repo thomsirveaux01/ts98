@@ -2042,6 +2042,13 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int row = (int)SendMessageA(g_hList, LB_GETCURSEL, 0, 0);
             if (row != LB_ERR && row < g_nRows && g_rowEnt[row] >= 0)
                 update_detail(g_rowEnt[row]);
+            /* 98 does NOT repaint the previously selected row when the
+             * selection moves in an owner-drawn list: quick clicking left
+             * every visited row painted teal until the 5 s poller corrected
+             * them (human screenshot 2026-12-16). Repaint the whole list on
+             * every selection change — same medicine as the focus fix above,
+             * and cheap at this row count. */
+            InvalidateRect(g_hList, NULL, TRUE);
             return 0;
         }
         break;
