@@ -2516,7 +2516,9 @@ static void show_log(void)
     wc.lpfnWndProc   = log_wndproc;
     wc.hInstance     = hm;
     wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
-    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    /* the bottom strip's background is the system BUTTON FACE, not the
+     * window white (human 2026-12-16) */
+    wc.hbrBackground = GetSysColorBrush(COLOR_3DFACE);
     wc.lpszClassName = "Ts98Log";
     RegisterClassA(&wc);   /* duplicate registration is harmless (1410) */
 
@@ -2530,19 +2532,34 @@ static void show_log(void)
         memset(&lf, 0, sizeof(lf));
         lf.lfHeight = -12;   /* a 12 px cell: the 8x12 raster */
         lf.lfWeight = FW_NORMAL;
-        lf.lfCharSet = ANSI_CHARSET;
         lf.lfOutPrecision = OUT_DEFAULT_PRECIS;
         lf.lfClipPrecision = CLIP_DEFAULT_PRECIS;
         lf.lfQuality = DEFAULT_QUALITY;
         lf.lfPitchAndFamily = DEFAULT_PITCH;
         lstrcpynA(lf.lfFaceName, "Terminal", LF_FACESIZE);
+        /* two charset attempts: the console's Terminal rasters enumerate
+         * under OEM_CHARSET (g98#99 — the first build's window did not read
+         * right, human 2026-12-16; the resolved face is logged either way) */
+        lf.lfCharSet = OEM_CHARSET;
         g_logFont = CreateFontIndirectA(&lf);
         if (g_logFont && strcmp(lf.lfFaceName, "Terminal")) {
             DeleteObject(g_logFont);
+            lf.lfCharSet = ANSI_CHARSET;
+            g_logFont = CreateFontIndirectA(&lf);
+        }
+        if (!g_logFont || strcmp(lf.lfFaceName, "Terminal")) {
+            if (g_logFont) DeleteObject(g_logFont);
             lstrcpynA(lf.lfFaceName, "Fixed Sys", LF_FACESIZE);
             g_logFont = CreateFontIndirectA(&lf);
         }
         if (!g_logFont) g_logFont = (HFONT)GetStockObject(OEM_FIXED_FONT);
+        {   /* the face GDI actually resolved (lfFaceName is rewritten) */
+            LOGFONTA got;
+            memset(&got, 0, sizeof(got));
+            GetObjectA(g_logFont, sizeof(got), &got);
+            blog("log window font: face='%s' h=%ld w=%ld",
+                 got.lfFaceName, (long)got.lfHeight, (long)got.lfWidth);
+        }
     }
 
     g_hLog = CreateWindowExA(0, "Ts98Log", "TS98 Log",
