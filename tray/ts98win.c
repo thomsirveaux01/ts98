@@ -1190,11 +1190,16 @@ static void show_about(void)
                  run_ts98_exists() ? BST_CHECKED : BST_UNCHECKED, 0);
     dir[0] = 0;
     if (api_http("GET /settings", NULL, resp, sizeof(resp))) {
+        /* \"recvFiles\": is 12 bytes — the value starts right after the colon */
         p = strstr(resp, "\"recvFiles\":");
         SendMessageA(g_hStRecv, BM_SETCHECK,
-                     (p && strncmp(p + 13, "true", 4) == 0) ? BST_CHECKED : BST_UNCHECKED, 0);
+                     (p && strncmp(p + 12, "true", 4) == 0) ? BST_CHECKED : BST_UNCHECKED, 0);
+        /* land on the VALUE's opening quote, not the key's */
         p = strstr(resp, "\"taildropDir\":\"");
-        if (p) json_unescape_str((const CHAR **)&p, dir, sizeof(dir));
+        if (p) {
+            p += 15;
+            json_unescape_str((const CHAR **)&p, dir, sizeof(dir));
+        }
     }
     if (!dir[0]) mydocs_taildrop_path(dir, sizeof(dir));
     SetWindowTextA(g_hStDir, dir);
