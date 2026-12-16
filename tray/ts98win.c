@@ -2939,10 +2939,12 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     AppendMenuA(hMenu, MF_POPUP, (UINT_PTR)hExit, "Exit node");
                 }
                 AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
-                /* Disconnect stops the node, Connect relaunches it hidden
-                 * (human ruling 2026-12-13). */
+                /* the label must match what the click DOES: Disconnect only
+                 * when live, or when a spawn is genuinely still coming up
+                 * (no listener — that click cancels it); a paused daemon
+                 * answers "Connect", because that click unpauses it */
                 AppendMenuA(hMenu, MF_STRING, IDT_DISCONN,
-                            (g_state == 1 || (g_pending && g_hNode))
+                            (g_state == 1 || (g_pending && g_hNode && !g_daemon))
                                 ? "Disconnect" : "Connect");
                 AppendMenuA(hMenu, MF_STRING, IDT_EXIT, "Exit");
             }
@@ -2968,14 +2970,22 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (g_state == 1) {
                 post_down();       /* node offline, daemon stays up; the poll
                                     * flips the icon within 5 s */
+            } else if (g_daemon) {
+                /* ANY responding daemon means the process is up: unpause it
+                 * (WantRunning=true) instead of killing it. The old order
+                 * checked the pending-spawn branch first, and a daemon that
+                 * came up PAUSED (Disconnect persists WantRunning=false; a
+                 * respawn then loads those prefs and never reaches state 1,
+                 * so g_pending stays 1) was terminated on every click — the
+                 * node became unreachable from the tray (the "toggle trap",
+                 * hit and root-caused 2026-12-16). */
+                post_up();
             } else if (g_pending && g_hNode) {
-                /* still coming up: stop it rather than double-spawn */
+                /* spawned but nothing listening yet: still coming up — stop
+                 * it rather than double-spawn */
                 TerminateProcess(g_hNode, 0);
                 g_pending = 0;
                 blog("pending: node terminated");
-            } else if (g_daemon) {
-                /* daemon up, node Stopped (a Disconnect happened earlier) */
-                post_up();
             } else if (!g_pending) {
                 g_pending = 1;
                 spawn_node();
