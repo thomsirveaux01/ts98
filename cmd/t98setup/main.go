@@ -104,7 +104,6 @@ func getStatus() (st *apiStatus, ok bool) {
 // is the honest source anyway.
 
 func spawnDaemon(r *rep) error {
-	os.Setenv("TS_DISABLE_FEATURE", "syspolicy") // parity with earlier launch scripts
 	c := &spawn.Cmd{
 		Path:    daemonExe,
 		Args:    []string{"--statedir=C:\\TS98\\TS98DSTATE", "--tun=ts98", "-verbose=2"},

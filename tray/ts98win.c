@@ -83,8 +83,6 @@
 #define ACCT_ROOT     "C:\\TS98\\TS98ACCT"
 #define ACTIVE_F      ACCT_ROOT "\\ACTIVE"
 #define DEF_STATEDIR  "C:\\TS98\\TS98DSTATE"
-#define ENV_DISABLE_SYSPLAN "TS_DISABLE_FEATURE"
-#define ENV_SYSPLAN_VAL      "syspolicy"
 
 /* diagnostics: breadcrumb every event to a file (open-write-close, 9x-safe) */
 static void blog(const char *fmt, ...)
@@ -456,9 +454,6 @@ static void spawn_node_in(const CHAR *statedir)
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
     memset(&pi, 0, sizeof(pi));
-    /* the syspolicy env var earlier launch scripts always set (redundant
-     * since the g98#46 guard, kept for parity with existing installs) */
-    SetEnvironmentVariableA(ENV_DISABLE_SYSPLAN, ENV_SYSPLAN_VAL);
     wsprintfA(args,
               "C:\\TS98\\TS98.EXE --statedir=%s --tun=ts98 -verbose=2",
               statedir);
@@ -773,7 +768,12 @@ static int node_less(const node_ent *a, const node_ent *b)
     int c = strcmp(a->user, b->user);
     if (c != 0) return c < 0;
     if (a->is_self != b->is_self) return a->is_self;
-    return ci_cmp(a->name, b->name) < 0;
+    c = ci_cmp(a->name, b->name);
+    if (c != 0) return c < 0;
+    /* tie-break on IP: two nodes sharing a name (measured: a tailnet with
+     * two 'localhost's) otherwise sort equal and swap places whenever the
+     * daemon's response order shifts, churning the list every poll */
+    return strcmp(a->ip, b->ip) < 0;
 }
 
 static int build_rows(const node_ent *src, int n,
