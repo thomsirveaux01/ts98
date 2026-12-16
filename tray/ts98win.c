@@ -861,22 +861,6 @@ static void det_dot(HDC dc, int cx, int cy, int r, int live)
     DeleteObject(p);
 }
 
-/* the 98 etched divider: grey line over a white one */
-static void det_etch(HDC dc, int x, int y, int w)
-{
-    HPEN g = CreatePen(PS_SOLID, 1, RGB(130, 130, 130));
-    HPEN o = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
-    HPEN op = SelectObject(dc, g);
-    MoveToEx(dc, x, y, NULL);
-    LineTo(dc, x + w, y);
-    SelectObject(dc, o);
-    MoveToEx(dc, x, y + 1, NULL);
-    LineTo(dc, x + w, y + 1);
-    SelectObject(dc, op);
-    DeleteObject(g);
-    DeleteObject(o);
-}
-
 /* The period group box (human 2026-12-16, the Win98 Folder Options look):
  * an etched rectangle with the label sitting ON the top border. Painted by
  * hand because the detail pane is fully owner-drawn; the border hole is
@@ -1022,11 +1006,11 @@ static void detail_paint(HWND hwnd)
     hw = ts.cx;
     SelectObject(dc, def);
     if (e->is_self) {
-        RECT br = { x0 + hw + 10, y + 2, x0 + hw + 10 + 62, y + 2 + 16 };
+        RECT br = { x0 + hw + 10, y + 4, x0 + hw + 10 + 62, y + 4 + 16 };
         DrawEdge(dc, &br, EDGE_SUNKEN, BF_RECT | BF_ADJUST);
         TextOutA(dc, br.left + 5, br.top + 2, "this node", 9);
     }
-    y += 22;
+    y += 26;
 
     /* --- status line: dot + Connected/Disconnected ------------------------ */
     det_dot(dc, x0 + 5, y + 6, 5, e->online);
@@ -1040,26 +1024,30 @@ static void detail_paint(HWND hwnd)
     {
         int gw = rc.right - 2 * x0 - 6;
         int gy = y, iy;
-        det_group(dc, x0, gy, gw, 84, "Tailscale Addresses");
+        det_group(dc, x0, gy, gw, 86, "Tailscale Addresses");
         if (strchr(e->name, '.')) lstrcpynA(dns, e->name, sizeof(dns));
         else if (g_tailnet[0])    wsprintfA(dns, "%s.%s", e->name, g_tailnet);
         else                      lstrcpynA(dns, e->name, sizeof(dns));
         iy = gy + 10;
         SetTextColor(dc, COLOR_GRAYTEXT);
+        SelectObject(dc, g_fontBold);
         TextOutA(dc, x0 + 10, iy, "MagicDNS", 8);
+        SelectObject(dc, def);
         SetTextColor(dc, COLOR_WINDOWTEXT);
-        iy += 13;
+        iy += 14;
         TextOutA(dc, x0 + 10, iy, dns, lstrlenA(dns));
         iy += 22;
         SetTextColor(dc, COLOR_GRAYTEXT);
+        SelectObject(dc, g_fontBold);
         TextOutA(dc, x0 + 10, iy, "IPv4", 4);
+        SelectObject(dc, def);
         SetTextColor(dc, COLOR_WINDOWTEXT);
-        iy += 13;
+        iy += 14;
         TextOutA(dc, x0 + 10, iy, e->ip, lstrlenA(e->ip));
-        y = gy + 84 + 12;
+        y = gy + 86 + 12;
     }
 
-    /* --- Node details: group box, label left, value right, etched rows ---- */
+    /* --- Node details: group box, bold label left, value right ----------- */
     {
         static const CHAR *labels[4] = { "OS", "User", "Last seen", "Exit node" };
         const CHAR *vals[4];
@@ -1072,30 +1060,33 @@ static void detail_paint(HWND hwnd)
         else if (e->exit_opt) lstrcpynA(exitv, "Available", sizeof(exitv));
         else                  lstrcpynA(exitv, "Not offered", sizeof(exitv));
         vals[3] = exitv;
-        /* one fixed value column, past the widest label ("Last seen") */
+        /* one fixed value column, past the widest label ("Last seen"),
+         * measured in the BOLD face the labels now draw with */
         {
             int j, vmax = 0;
+            HGDIOBJ ob = SelectObject(dc, g_fontBold);
             for (j = 0; j < 4; j++) {
                 GetTextExtentPoint32(dc, labels[j], lstrlenA(labels[j]), &ts);
                 if (ts.cx > vmax) vmax = ts.cx;
             }
+            SelectObject(dc, ob);
             vx_col = x0 + 26 + vmax;
         }
-        det_group(dc, x0, gy, gw, 101, "Node details");
+        det_group(dc, x0, gy, gw, 92, "Node details");
         y = gy + 12;
         for (i = 0; i < 4; i++) {
             SetTextColor(dc, COLOR_GRAYTEXT);
+            SelectObject(dc, g_fontBold);
             TextOutA(dc, x0 + 10, y, labels[i], lstrlenA(labels[i]));
+            SelectObject(dc, def);
             SetTextColor(dc, COLOR_WINDOWTEXT);
             vx = vx_col;
             if (i == 3 && e->exit_sel)
                 det_dot(dc, vx + 5, y + 6, 4, 1), vx += 14;
             TextOutA(dc, vx, y, vals[i], lstrlenA(vals[i]));
-            y += 15;
-            if (i < 3) det_etch(dc, x0 + 10, y, gw - 20);
-            y += 7;
+            y += 18;   /* no etched rules between rows (human 2026-12-16) */
         }
-        y = gy + 101 + 6;
+        y = gy + 92 + 6;
     }
 
     /* --- ping result line (g98#87): below the Ping button, which is a
@@ -2501,7 +2492,8 @@ static void open_main_window(void)
             GetObjectA(f, sizeof(lf), &lf);
             lf.lfWeight = FW_BOLD;
             g_fontBold = CreateFontIndirectA(&lf);
-            lf.lfHeight = 15;   /* the detail pane's name header (g98#87) */
+            lf.lfHeight = 18;   /* the detail pane's name header — H2/H3-ish
+                                 * (human 2026-12-16; was 15, g98#87) */
             g_fontHead = CreateFontIndirectA(&lf);
         }
         AppendMenuA(view, MF_STRING, IDM_VIEWLOG, "TS98 Log...");
