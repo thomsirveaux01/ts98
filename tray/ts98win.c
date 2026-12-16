@@ -1292,19 +1292,29 @@ static void show_about(int tab)
     if (!dir[0]) mydocs_taildrop_path(dir, sizeof(dir));
     SetWindowTextA(g_hStDir, dir);
 
-    ok = CreateWindowExA(0, "BUTTON", "OK",
+    /* Button row: Cancel in the exact middle, OK and Apply the same distance
+     * from it on either side (human 2026-12-15) — computed from the client
+     * rect, not hard-coded, so the row stays centred if the window ever
+     * resizes. */
+    {
+        RECT rc;
+        int bw = 80, gap = 8, x0;
+        GetClientRect(hwnd, &rc);
+        x0 = (rc.right - (bw * 3 + gap * 2)) / 2;
+        ok = CreateWindowExA(0, "BUTTON", "OK",
                          WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-                         84, 410, 80, 26, hwnd, (HMENU)IDOK,
+                         x0, 410, bw, 26, hwnd, (HMENU)IDOK,
                          GetModuleHandleA(NULL), NULL);
-    cancel = CreateWindowExA(0, "BUTTON", "Cancel",
+        cancel = CreateWindowExA(0, "BUTTON", "Cancel",
                          WS_CHILD | WS_VISIBLE,
-                         172, 410, 80, 26, hwnd, (HMENU)IDCANCEL,
+                         x0 + bw + gap, 410, bw, 26, hwnd, (HMENU)IDCANCEL,
                          GetModuleHandleA(NULL), NULL);
-    /* Apply: applies without closing; dimmed until a setting changes (g98#85) */
-    g_hStApply = CreateWindowExA(0, "BUTTON", "Apply",
+        /* Apply: applies without closing; dimmed until a setting changes (g98#85) */
+        g_hStApply = CreateWindowExA(0, "BUTTON", "Apply",
                          WS_CHILD | WS_VISIBLE,
-                         260, 410, 80, 26, hwnd, (HMENU)IDA_APPLY,
+                         x0 + 2 * (bw + gap), 410, bw, 26, hwnd, (HMENU)IDA_APPLY,
                          GetModuleHandleA(NULL), NULL);
+    }
     EnableWindow(g_hStApply, FALSE);
     SendMessageA(ok, WM_SETFONT, (WPARAM)f, TRUE);
     SendMessageA(cancel, WM_SETFONT, (WPARAM)f, TRUE);
