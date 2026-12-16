@@ -47,11 +47,16 @@
 #define IDT_EXIT      1
 #define IDT_OPEN      5
 #define IDT_ABOUTMENU 6   /* tray menu "About ts98" */
+#define IDT_SETTINGS  7   /* tray menu "Settings" (g98#85) */
 #define IDM_ABOUT     201   /* main-window Help menu */
 #define IDM_VIEWLOG   202   /* main-window View menu -> TS98 Log */
-/* About/Settings window child IDs (g98#84) */
+/* About/Settings window child IDs (g98#84; Apply g98#85) */
 #define IDA_TAB       301
+#define IDA_AUTO      302
+#define IDA_RECV      303
+#define IDA_DIR       304
 #define IDA_BROWSE    305
+#define IDA_APPLY     306
 
 #include "../gui/version.h"   /* the single source of the shipped version/build */
 #define IDI_TRAY_LIVE 100
@@ -268,20 +273,20 @@ static int api_http(const char *method_path, const char *body, char *out, int ou
     if (outsz < 1) return 0;
     out[0] = 0;
     s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) return 0;
+    if (s == INVALID_SOCKET) { blog("api %s: socket failed err=%lu", method_path, (unsigned long)WSAGetLastError()); return 0; }
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&to, sizeof(to));
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (char *)&to, sizeof(to));
     memset(&sa, 0, sizeof(sa));
     sa.sin_family = AF_INET;
     sa.sin_port = htons(API_PORT);
     sa.sin_addr.s_addr = inet_addr(API_ADDR);
-    if (connect(s, (struct sockaddr *)&sa, sizeof(sa)) != 0) { closesocket(s); return 0; }
+    if (connect(s, (struct sockaddr *)&sa, sizeof(sa)) != 0) { closesocket(s); blog("api %s: connect failed err=%lu", method_path, (unsigned long)WSAGetLastError()); return 0; }
     if (body)
         rlen = snprintf(req, sizeof(req), "%s HTTP/1.0\r\nContent-Length: %d\r\n\r\n%s",
                         method_path, (int)strlen(body), body);
     else
         rlen = snprintf(req, sizeof(req), "%s HTTP/1.0\r\n\r\n", method_path);
-    if (send(s, req, rlen, 0) <= 0) { closesocket(s); return 0; }
+    if (send(s, req, rlen, 0) <= 0) { closesocket(s); blog("api %s: send failed err=%lu", method_path, (unsigned long)WSAGetLastError()); return 0; }
     while (total < (int)sizeof(buf) - 1) {
         n = recv(s, buf + total, (int)sizeof(buf) - 1 - total, 0);
         if (n <= 0) break;
@@ -289,7 +294,14 @@ static int api_http(const char *method_path, const char *body, char *out, int ou
         buf[total] = 0;
     }
     closesocket(s);
-    if (total <= 0 || !strstr(buf, " 200 ")) return 0;
+    /* g98#86: name the failure instead of a bare 0 — the field PUTs that
+     * silently "did not record" needed the actual status/errno to debug. */
+    if (total <= 0) { blog("api %s: no response (err=%lu, %d bytes)", method_path, (unsigned long)WSAGetLastError(), total); return 0; }
+    if (!strstr(buf, " 200 ")) {
+        char *rb = strstr(buf, "\r\n\r\n");
+        blog("api %s: non-200: %.40s | body: %s", method_path, buf, rb ? rb + 4 : "");
+        return 0;
+    }
     p = strstr(buf, "\r\n\r\n");
     if (!p) return 0;
     p += 4;
@@ -958,21 +970,28 @@ static void list_draw(LPDRAWITEMSTRUCT di)
 }
 
 /* ---- About/Settings window (g98#71; tabbed in g98#84): shared by the
- * window's Help menu and the tray's "About ts98". Two tabs — About (the
- * original text) and Settings (autostart, Taildrop receive switch and
- * folder). Cancel/Close discard; OK applies and closes. */
+ * window's Help menu and the tray's "About ts98" / "Settings". Two tabs —
+ * Settings (first/default, human 2026-12-15: autostart, Taildrop receive
+ * switch and folder) and About (the original text). Cancel/Close discard;
+ * OK applies and closes; Apply applies WITHOUT closing and is enabled only
+ * while a control differs from the last loaded/applied state (g98#85). */
 
 static HWND g_hAbout = NULL;
 static HWND g_hAbTab = NULL, g_hAbText = NULL;
 static HWND g_hStAuto = NULL, g_hStRecv = NULL, g_hStLbl = NULL;
 static HWND g_hStDir = NULL, g_hStBrowse = NULL, g_hStNote = NULL;
+static HWND g_hStApply = NULL;
+/* last loaded/applied values — the dirty check compares against these
+ * (g98#85) */
+static int  g_stBaseAuto = 0, g_stBaseRecv = 0;
+static CHAR g_stBaseDir[260];
 
-/* Show one tab's controls: 0 = About, 1 = Settings. The controls are plain
+/* Show one tab's controls: 0 = Settings, 1 = About. The controls are plain
  * children of the window laid over the tab control's display area — no page
  * windows, which keeps the z-order and repaints trivial on 98. */
 static void about_show_page(int which)
 {
-    int set = (which == 1);
+    int set = (which == 0);
     ShowWindow(g_hAbText,  set ? SW_HIDE : SW_SHOWNORMAL);
     ShowWindow(g_hStAuto,  set ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hStRecv,  set ? SW_SHOWNORMAL : SW_HIDE);
@@ -1011,9 +1030,55 @@ static void json_unescape_str(const char **pp, char *out, size_t outsz)
     *pp = p;
 }
 
-/* OK: write the Run key to match the checkbox, then PUT the Taildrop settings
- * to the daemon. A daemon that is not answering simply does not record the
- * Taildrop half — the blog says so. */
+/* Case-insensitive compare of the folder field against the baseline: 98
+ * paths differ in case depending on who typed them, and a case-only edit is
+ * not a change worth lighting Apply for (g98#85). */
+static int st_dir_same(void)
+{
+    CHAR cur[260];
+    const CHAR *a, *b;
+    GetWindowTextA(g_hStDir, cur, sizeof(cur));
+    a = (const CHAR *)cur; b = (const CHAR *)g_stBaseDir;
+    while (*a && *b) {
+        char ca = *a, cb = *b;
+        if (ca >= 'a' && ca <= 'z') ca -= 32;
+        if (cb >= 'a' && cb <= 'z') cb -= 32;
+        if (ca != cb) return 0;
+        a++; b++;
+    }
+    return *a == 0 && *b == 0;
+}
+
+/* Any control differs from the baseline? (g98#85) */
+static int settings_dirty(void)
+{
+    return ((int)SendMessageA(g_hStAuto, BM_GETCHECK, 0, 0) != g_stBaseAuto)
+        || ((int)SendMessageA(g_hStRecv, BM_GETCHECK, 0, 0) != g_stBaseRecv)
+        || !st_dir_same();
+}
+
+/* Apply lights up only while something changed (human 2026-12-15). Safe to
+ * call before the button exists; programmatic BM_SETCHECK/SetWindowText fire
+ * no notifications, so loading the page never trips it. */
+static void settings_update_apply(void)
+{
+    if (g_hStApply)
+        EnableWindow(g_hStApply, settings_dirty());
+}
+
+/* Snapshot the current control values as the new baseline and dim Apply. */
+static void settings_capture(void)
+{
+    g_stBaseAuto = (int)SendMessageA(g_hStAuto, BM_GETCHECK, 0, 0);
+    g_stBaseRecv = (int)SendMessageA(g_hStRecv, BM_GETCHECK, 0, 0);
+    GetWindowTextA(g_hStDir, g_stBaseDir, sizeof(g_stBaseDir));
+    if (g_hStApply) EnableWindow(g_hStApply, FALSE);
+}
+
+/* Apply (button or OK): write the Run key to match the checkbox, then PUT
+ * the Taildrop settings to the daemon. A daemon that is not answering simply
+ * does not record the Taildrop half — the blog says so. Either way the new
+ * values become the baseline, so Apply dims itself afterwards (g98#85). */
 static void settings_apply(void)
 {
     CHAR body[640], esc[520], resp[256], dir[260];
@@ -1028,7 +1093,10 @@ static void settings_apply(void)
     src = "\"recvFiles\":";
     for (; *src; ) body[el++] = *src++;
     if (recvOn) { body[el++] = 't'; body[el++] = 'r'; body[el++] = 'u'; body[el++] = 'e'; }
-    else        { body[el++] = 'f'; body[el++] = 'a'; body[el++] = 'l'; body[el++] = 's'; }
+    /* "false" is FIVE characters — the g98#84 original wrote only fals,
+     * and every receive-OFF PUT died with a 400 (guest-measured 2026-12-15:
+     * "invalid character ',' in literal false"). */
+    else        { body[el++] = 'f'; body[el++] = 'a'; body[el++] = 'l'; body[el++] = 's'; body[el++] = 'e'; }
     src = ",\"taildropDir\":\"";
     for (; *src; ) body[el++] = *src++;
     json_escape_dir(esc, sizeof(esc), dir);
@@ -1041,6 +1109,7 @@ static void settings_apply(void)
         blog("settings: PUT ok: %s", resp);
     else
         blog("settings: daemon did not record Taildrop settings");
+    settings_capture();   /* the new control values are now the baseline */
 }
 
 static LRESULT CALLBACK about_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
@@ -1060,8 +1129,20 @@ static LRESULT CALLBACK about_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             GetWindowTextA(g_hStDir, cur, sizeof(cur));
             if (browse_folder(hwnd, cur, pick, sizeof(pick)))
                 SetWindowTextA(g_hStDir, pick);
+            settings_update_apply();   /* SetWindowText fires no EN_CHANGE */
             return 0;
         }
+        case IDA_AUTO:
+        case IDA_RECV:
+            settings_update_apply();
+            return 0;
+        case IDA_DIR:
+            if (HIWORD(wp) == EN_CHANGE)
+                settings_update_apply();
+            return 0;
+        case IDA_APPLY:
+            settings_apply();   /* stays open; settings_capture dimmed it */
+            return 0;
         }
         break;
     case WM_NOTIFY: {
@@ -1080,12 +1161,13 @@ static LRESULT CALLBACK about_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_hAbTab = g_hAbText = NULL;
         g_hStAuto = g_hStRecv = g_hStLbl = NULL;
         g_hStDir = g_hStBrowse = g_hStNote = NULL;
+        g_hStApply = NULL;
         return 0;
     }
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
-static void show_about(void)
+static void show_about(int tab)
 {
     WNDCLASSA wc;
     HWND hwnd, ok, cancel;
@@ -1096,6 +1178,8 @@ static void show_about(void)
     TCITEMA ti;
 
     if (g_hAbout && IsWindow(g_hAbout)) {
+        TabCtrl_SetCurSel(g_hAbTab, tab);
+        about_show_page(tab);
         ShowWindow(g_hAbout, SW_SHOWNORMAL);
         SetForegroundWindow(g_hAbout);
         return;
@@ -1145,9 +1229,9 @@ static void show_about(void)
                                GetModuleHandleA(NULL), NULL);
     memset(&ti, 0, sizeof(ti));
     ti.mask = TCIF_TEXT;
-    ti.pszText = "About";
+    ti.pszText = "Settings";          /* first tab = default (g98#85) */
     TabCtrl_InsertItem(g_hAbTab, 0, &ti);
-    ti.pszText = "Settings";
+    ti.pszText = "About";
     TabCtrl_InsertItem(g_hAbTab, 1, &ti);
 
     /* About page: the original read-only text */
@@ -1161,16 +1245,19 @@ static void show_about(void)
     /* Settings page (hidden until the tab is chosen) */
     g_hStAuto = CreateWindowExA(0, "BUTTON", "Start TS98 when Windows starts",
                            WS_CHILD | BS_AUTOCHECKBOX,
-                           24, 48, 400, 20, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+                           24, 48, 400, 20, hwnd, (HMENU)IDA_AUTO,
+                           GetModuleHandleA(NULL), NULL);
     g_hStRecv = CreateWindowExA(0, "BUTTON", "Accept files over Taildrop",
                            WS_CHILD | BS_AUTOCHECKBOX,
-                           24, 76, 400, 20, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+                           24, 76, 400, 20, hwnd, (HMENU)IDA_RECV,
+                           GetModuleHandleA(NULL), NULL);
     g_hStLbl = CreateWindowExA(0, "STATIC", "Taildrop folder:",
                            WS_CHILD,
                            24, 106, 200, 18, hwnd, NULL, GetModuleHandleA(NULL), NULL);
     g_hStDir = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "",
                            WS_CHILD | ES_AUTOHSCROLL,
-                           24, 126, 330, 24, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+                           24, 126, 330, 24, hwnd, (HMENU)IDA_DIR,
+                           GetModuleHandleA(NULL), NULL);
     g_hStBrowse = CreateWindowExA(0, "BUTTON", "Browse...",
                            WS_CHILD,
                            362, 125, 84, 26, hwnd, (HMENU)IDA_BROWSE,
@@ -1207,16 +1294,26 @@ static void show_about(void)
 
     ok = CreateWindowExA(0, "BUTTON", "OK",
                          WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-                         150, 410, 80, 26, hwnd, (HMENU)IDOK,
+                         84, 410, 80, 26, hwnd, (HMENU)IDOK,
                          GetModuleHandleA(NULL), NULL);
     cancel = CreateWindowExA(0, "BUTTON", "Cancel",
                          WS_CHILD | WS_VISIBLE,
-                         238, 410, 80, 26, hwnd, (HMENU)IDCANCEL,
+                         172, 410, 80, 26, hwnd, (HMENU)IDCANCEL,
                          GetModuleHandleA(NULL), NULL);
+    /* Apply: applies without closing; dimmed until a setting changes (g98#85) */
+    g_hStApply = CreateWindowExA(0, "BUTTON", "Apply",
+                         WS_CHILD | WS_VISIBLE,
+                         260, 410, 80, 26, hwnd, (HMENU)IDA_APPLY,
+                         GetModuleHandleA(NULL), NULL);
+    EnableWindow(g_hStApply, FALSE);
     SendMessageA(ok, WM_SETFONT, (WPARAM)f, TRUE);
     SendMessageA(cancel, WM_SETFONT, (WPARAM)f, TRUE);
+    SendMessageA(g_hStApply, WM_SETFONT, (WPARAM)f, TRUE);
 
-    about_show_page(0);
+    settings_capture();   /* loaded state = baseline; Apply stays dimmed */
+
+    TabCtrl_SetCurSel(g_hAbTab, tab);
+    about_show_page(tab);
     g_hAbout = hwnd;
 }
 
@@ -1384,7 +1481,7 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     switch (msg) {
     case WM_COMMAND:
         if (LOWORD(wp) == IDM_ABOUT) {
-            show_about();
+            show_about(1);
             return 0;
         }
         if (LOWORD(wp) == IDM_VIEWLOG) {
@@ -1629,8 +1726,9 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 /* layout (human 2026-12-15): status on top -- owner-draw so
                  * it paints unfaded yet ignores selection (menu_draw skips
                  * ODS_SELECTED for these, and their WM_COMMAND is inert);
-                 * divider; bold Open TS98; About; divider; Disconnect;
-                 * Exit. Win32 menus have no bold flag, hence owner-draw.
+                 * divider; bold Open TS98; Settings; About; divider;
+                 * Disconnect; Exit. Win32 menus have no bold flag, hence
+                 * owner-draw.
                  * MEASURED: for MF_OWNERDRAW, AppendMenuA's lParam is
                  * dwItemData, NOT text -- the string must be set with
                  * SetMenuItemInfoA(MIIM_STRING) or the item draws blank. */
@@ -1644,6 +1742,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 }
                 AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
                 AppendMenuA(hMenu, MF_STRING, IDT_OPEN, "Open TS98");
+                AppendMenuA(hMenu, MF_STRING, IDT_SETTINGS, "Settings");
                 AppendMenuA(hMenu, MF_STRING, IDT_ABOUTMENU, "About ts98");
                 /* Exit node flyout (g98#80): shown whenever the daemon
                  * answers — NOT only while connected. Gating it on the
@@ -1717,8 +1816,12 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             open_main_window();   /* g98#69: in-process window (§13) */
             return 0;
         }
+        if (LOWORD(wp) == IDT_SETTINGS) {
+            show_about(0);        /* same window as About; Settings tab (g98#85) */
+            return 0;
+        }
         if (LOWORD(wp) == IDT_ABOUTMENU) {
-            show_about();         /* g98#71: same About window the app uses */
+            show_about(1);        /* g98#71: same window; About tab */
             return 0;
         }
         /* Exit node flyout (g98#80): 300 = clear, 301+i = peer i. The ids

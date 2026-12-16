@@ -1,6 +1,9 @@
 // Package uplog is the client's log writer: one line per call, file opened,
 // written and CLOSED on every call, with an in-place size cap.
 //
+// Vendored verbatim from the ts98 repo (ts98/internal/uplog) so the daemon and
+// the CLI log the same proven way; keep the two copies in sync when one changes.
+//
 // WHY NOT KEEP A HANDLE OPEN -- two measured reasons, both from the Win98 SE
 // guest, both of which cost a debugging cycle:
 //
@@ -33,10 +36,14 @@
 package uplog
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"runtime"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -117,7 +124,47 @@ func Append(line string) error {
 	if dest == "" {
 		return nil
 	}
-	return appendLocked(dest, max, []byte(line+term))
+	data := []byte(line + term)
+	err := appendLocked(dest, max, data)
+	if err == nil || !retryableOpenErr(err) {
+		return err
+	}
+	// A transient holder of the file (measured 2026-12-15: an orphaned file
+	// channel handle made EVERY append fail with #32 for the life of the
+	// daemon, blinding TS98D.LOG) gets a bounded retry instead of an instant
+	// drop. The sleep holds mu, which is fine: this is the serialising lock
+	// and the delay is sub-second by construction.
+	for _, d := range retryBackoffs {
+		time.Sleep(d)
+		err = appendLocked(dest, max, data)
+		if err == nil || !retryableOpenErr(err) {
+			return err
+		}
+	}
+	return err
+}
+
+// Win32 open-failure codes worth retrying: ERROR_SHARING_VIOLATION and
+// ERROR_LOCK_VIOLATION. Both say "somebody holds this file right now", which
+// is exactly the transient case; everything else (bad path, no space) is not.
+const (
+	errSharingViolation = syscall.Errno(32)
+	errLockViolation    = syscall.Errno(33)
+)
+
+var retryBackoffs = [3]time.Duration{50 * time.Millisecond, 100 * time.Millisecond, 200 * time.Millisecond}
+
+// retryableOpenErr classifies an appendLocked failure. The errno check is
+// guarded to Windows because the numbers mean other things elsewhere; the
+// string check covers the Go-98 fork, whose errno strings print as
+// "winapi error #N" rather than the stock Win32 message text.
+func retryableOpenErr(err error) bool {
+	var errno syscall.Errno
+	if errors.As(err, &errno) && runtime.GOOS == "windows" {
+		return errno == errSharingViolation || errno == errLockViolation
+	}
+	s := err.Error()
+	return strings.HasSuffix(s, "error #32") || strings.HasSuffix(s, "error #33")
 }
 
 // appendLocked does the work. Split out, and given dest/max as arguments rather
