@@ -784,6 +784,14 @@ func execTo(comspec, line, path, dir string) (string, error) {
 func execPath() {
 	say("---- 6. os/exec (CreateProcessA, STARTUPINFOA, ANSI env block) ----")
 
+	// The file-output checks below write into C:\T44\ (EXEC1.TXT, EXEC2.TXT,
+	// CHILD.TXT). Create the directory up front: on a machine where it was
+	// never made, CreateFile fails with #3 (path not found) and the checks
+	// report that as a fork failure when it is only a missing directory.
+	if err := os.MkdirAll(`C:\T44`, 0o700); err != nil {
+		say("      (C:\\T44 not creatable: %v -- file-output checks will report #3)", err)
+	}
+
 	comspec := os.Getenv("COMSPEC")
 	if comspec == "" {
 		comspec = `C:\WINDOWS\COMMAND.COM`

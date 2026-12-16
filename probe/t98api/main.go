@@ -16,6 +16,10 @@
 // remains the everyday path; this is the maintenance swap route — stop a
 // running daemon cleanly from a console so a new build can be started,
 // with no mouse on the tray icon.
+//
+// Every line ALSO goes to C:\T98API.TXT (uplog): Go stdout does not reach a
+// command.com redirect, and the batch that runs this is read back from the
+// host, not from a console window that has already closed (g98#99).
 package main
 
 import (
@@ -26,9 +30,18 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"ts98/internal/uplog"
 )
 
+func say(format string, a ...any) {
+	line := fmt.Sprintf(format, a...)
+	fmt.Println(line)
+	uplog.Append(line)
+}
+
 func main() {
+	uplog.SetDest(`C:\T98API.TXT`)
 	cmd := "status"
 	if len(os.Args) > 1 {
 		cmd = os.Args[1]
@@ -52,6 +65,7 @@ func main() {
 		fmt.Println("usage: t98api status|down|up|shutdown")
 		os.Exit(2)
 	}
+	say("t98api %s %s %s", time.Now().Format("15:04:05"), method, path)
 	u, err := url.Parse("http://127.0.0.1:41112" + path)
 	if err != nil {
 		fmt.Println("ERR", err)
@@ -71,4 +85,6 @@ func main() {
 	}
 	fmt.Println("status-code:", resp.StatusCode)
 	fmt.Println("body:", body)
+	uplog.Append(fmt.Sprintf("  status-code: %d", resp.StatusCode))
+	uplog.Append("  body: " + body)
 }
