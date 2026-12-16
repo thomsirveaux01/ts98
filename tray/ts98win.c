@@ -449,16 +449,16 @@ static void spawn_node_in(const CHAR *statedir)
     CHAR args[192];
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
-    /* MEASURED on ts98-dev: CREATE_NO_WINDOW alone is IGNORED by the 98
-     * console; STARTF_USESHOWWINDOW/SW_HIDE is what actually hides it. */
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
+    /* No show-window/console flags on purpose: the daemon has been a
+     * GUI-subsystem binary since g98#64, so CreateProcess allocates it no
+     * console at all — the old CREATE_NO_WINDOW/SW_HIDE dance hid a console
+     * that no longer exists (audit g98#93). */
     memset(&pi, 0, sizeof(pi));
     wsprintfA(args,
               "C:\\TS98\\TS98.EXE --statedir=%s --tun=ts98 -verbose=2",
               statedir);
     if (CreateProcessA(NODE_EXE, args, NULL, NULL, FALSE,
-                       CREATE_NO_WINDOW, NULL, "C:\\TS98", &si, &pi)) {
+                       0, NULL, "C:\\TS98", &si, &pi)) {
         if (g_hNode) CloseHandle(g_hNode);   /* prior handle, if any */
         g_hNode = pi.hProcess;
         CloseHandle(pi.hThread);
@@ -637,6 +637,13 @@ static void maybe_reicon(HWND hwnd)
     blog("tray icon %d -> %d", g_iconCode, code);
     g_iconCode = code;
     fill_nid(hwnd, &nid);
+    /* Wholesale re-register, NOT NIM_MODIFY — guest-verified twice. The
+     * period HOWTOs (Q149276, Q162613) present NIM_MODIFY+NIF_TIP as the
+     * standard 95/98 tooltip update, and the g98#94 experiment confirmed
+     * the shell takes it: NIM_MODIFY returns success AND swaps the icon —
+     * but the tooltip association dies with it (measured on ts98-dev
+     * 2026-12-16: hover showed the tip before the flip, nothing after).
+     * DELETE+ADD is the only path that keeps the tooltip alive on 98. */
     Shell_NotifyIconA(2 /* NIM_DELETE */, &nid);
     Shell_NotifyIconA(0 /* NIM_ADD */, &nid);
 }
