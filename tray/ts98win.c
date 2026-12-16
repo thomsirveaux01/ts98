@@ -46,10 +46,11 @@
 #define IDT_IP        4
 #define IDT_EXIT      1
 #define IDT_OPEN      5
-#define IDT_ABOUTMENU 6   /* tray menu "About ts98" */
 #define IDT_SETTINGS  7   /* tray menu "Settings" (g98#85) */
 #define IDM_ABOUT     201   /* main-window Help menu */
 #define IDM_VIEWLOG   202   /* main-window View menu -> TS98 Log */
+#define IDM_OPT_SETTINGS  203  /* main-window Options menu -> Settings tab */
+#define IDM_OPT_ACCOUNTS  204  /* main-window Options menu -> Accounts tab */
 /* About/Settings window child IDs (g98#84; Apply g98#85) */
 #define IDA_TAB       301
 #define IDA_PING      307   /* detail-pane Ping button (g98#87) */
@@ -876,6 +877,26 @@ static void det_etch(HDC dc, int x, int y, int w)
     DeleteObject(o);
 }
 
+/* The period group box (human 2026-12-16, the Win98 Folder Options look):
+ * an etched rectangle with the label sitting ON the top border. Painted by
+ * hand because the detail pane is fully owner-drawn; the border hole is
+ * punched with the face colour under the label. Caller: transparent bk-mode
+ * and the text colour already set. */
+static void det_group(HDC dc, int x, int y, int w, int h, const CHAR *label)
+{
+    RECT rc = { x, y, x + w, y + h };
+    RECT hole;
+    SIZE ts;
+    DrawEdge(dc, &rc, EDGE_ETCHED, BF_RECT | BF_ADJUST);
+    GetTextExtentPoint32(dc, label, lstrlenA(label), &ts);
+    hole.left   = x + 7;
+    hole.top    = y - ts.cy / 2 - 1;
+    hole.right  = x + 7 + ts.cx + 4;
+    hole.bottom = y + ts.cy / 2 + 1;
+    FillRect(dc, &hole, (HBRUSH)(COLOR_BTNFACE + 1));
+    TextOutA(dc, x + 9, y - ts.cy / 2, label, lstrlenA(label));
+}
+
 /* ---- Ping (g98#87): the daemon measures it. Raw ICMP from the guest CANNOT
  * work — the tailnet stack is gvisor netstack, which does not process echo
  * for raw sockets (measured 2026-12-15: 0 of 4 to a node that answers pings
@@ -1011,44 +1032,39 @@ static void detail_paint(HWND hwnd)
     det_dot(dc, x0 + 5, y + 6, 5, e->online);
     TextOutA(dc, x0 + 18, y, e->online ? "Connected" : "Disconnected", 
              e->online ? 9 : 12);
-    y += 24;
-    det_etch(dc, x0, y, rc.right - x0 - 16);
-    y += 10;
+    y += 28;
 
-    /* --- ADDRESSES: caption over value, Mac-row style -------------------- */
-    SetTextColor(dc, COLOR_GRAYTEXT);
-    TextOutA(dc, x0, y, "TAILSCALE ADDRESSES", 18);
-    SetTextColor(dc, COLOR_WINDOWTEXT);
-    y += 20;
+    /* --- Tailscale Addresses: a real 98 group box (human 2026-12-16, the
+     * Folder-Options look) — the old all-caps caption + etch dividers gave
+     * way to the framed section the era's dialogs use. */
+    {
+        int gw = rc.right - 2 * x0 - 6;
+        int gy = y, iy;
+        det_group(dc, x0, gy, gw, 84, "Tailscale Addresses");
+        if (strchr(e->name, '.')) lstrcpynA(dns, e->name, sizeof(dns));
+        else if (g_tailnet[0])    wsprintfA(dns, "%s.%s", e->name, g_tailnet);
+        else                      lstrcpynA(dns, e->name, sizeof(dns));
+        iy = gy + 10;
+        SetTextColor(dc, COLOR_GRAYTEXT);
+        TextOutA(dc, x0 + 10, iy, "MagicDNS", 8);
+        SetTextColor(dc, COLOR_WINDOWTEXT);
+        iy += 13;
+        TextOutA(dc, x0 + 10, iy, dns, lstrlenA(dns));
+        iy += 22;
+        SetTextColor(dc, COLOR_GRAYTEXT);
+        TextOutA(dc, x0 + 10, iy, "IPv4", 4);
+        SetTextColor(dc, COLOR_WINDOWTEXT);
+        iy += 13;
+        TextOutA(dc, x0 + 10, iy, e->ip, lstrlenA(e->ip));
+        y = gy + 84 + 12;
+    }
 
-    if (strchr(e->name, '.')) lstrcpynA(dns, e->name, sizeof(dns));
-    else if (g_tailnet[0])    wsprintfA(dns, "%s.%s", e->name, g_tailnet);
-    else                      lstrcpynA(dns, e->name, sizeof(dns));
-    SetTextColor(dc, COLOR_GRAYTEXT);
-    TextOutA(dc, x0, y, "MagicDNS", 8);
-    SetTextColor(dc, COLOR_WINDOWTEXT);
-    y += 13;
-    TextOutA(dc, x0, y, dns, lstrlenA(dns));
-    y += 21;
-    SetTextColor(dc, COLOR_GRAYTEXT);
-    TextOutA(dc, x0, y, "IPv4", 4);
-    SetTextColor(dc, COLOR_WINDOWTEXT);
-    y += 13;
-    TextOutA(dc, x0, y, e->ip, lstrlenA(e->ip));
-    y += 26;
-    det_etch(dc, x0, y, rc.right - x0 - 16);
-    y += 10;
-
-    /* --- DETAILS: label left, value right, etched between rows ------------ */
-    SetTextColor(dc, COLOR_GRAYTEXT);
-    TextOutA(dc, x0, y, "DETAILS", 7);
-    SetTextColor(dc, COLOR_WINDOWTEXT);
-    y += 22;
+    /* --- Node details: group box, label left, value right, etched rows ---- */
     {
         static const CHAR *labels[4] = { "OS", "User", "Last seen", "Exit node" };
         const CHAR *vals[4];
         CHAR exitv[48];
-        int i, vx, vx_col = 0;
+        int i, vx, vx_col, gw = rc.right - 2 * x0 - 6, gy = y;
         vals[0] = e->osname[0] ? e->osname : "-";
         vals[1] = e->user[0] ? e->user : "-";
         vals[2] = strcmp(e->lastSeen, "-") ? e->lastSeen : "-";
@@ -1063,20 +1079,23 @@ static void detail_paint(HWND hwnd)
                 GetTextExtentPoint32(dc, labels[j], lstrlenA(labels[j]), &ts);
                 if (ts.cx > vmax) vmax = ts.cx;
             }
-            vx_col = x0 + 16 + vmax;
+            vx_col = x0 + 26 + vmax;
         }
+        det_group(dc, x0, gy, gw, 101, "Node details");
+        y = gy + 12;
         for (i = 0; i < 4; i++) {
             SetTextColor(dc, COLOR_GRAYTEXT);
-            TextOutA(dc, x0, y, labels[i], lstrlenA(labels[i]));
+            TextOutA(dc, x0 + 10, y, labels[i], lstrlenA(labels[i]));
             SetTextColor(dc, COLOR_WINDOWTEXT);
             vx = vx_col;
             if (i == 3 && e->exit_sel)
                 det_dot(dc, vx + 5, y + 6, 4, 1), vx += 14;
             TextOutA(dc, vx, y, vals[i], lstrlenA(vals[i]));
             y += 15;
-            if (i < 3) det_etch(dc, x0, y, rc.right - x0 - 16);
+            if (i < 3) det_etch(dc, x0 + 10, y, gw - 20);
             y += 7;
         }
+        y = gy + 101 + 6;
     }
 
     /* --- ping result line (g98#87): below the Ping button, which is a
@@ -1432,8 +1451,9 @@ static void list_draw(LPDRAWITEMSTRUCT di)
     DrawTextA(di->hDC, line, -1, &r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
-/* ---- About/Settings window (g98#71; tabbed in g98#84): shared by the
- * window's Help menu and the tray's "About ts98" / "Settings". Three tabs —
+/* ---- About/Settings window (g98#71; tabbed in g98#84; caption "TS98
+ * Settings" 2026-12-16): opened from the main window's Options menu and
+ * Help, and the tray's "Settings". Three tabs —
  * Settings (first/default, human 2026-12-15: autostart, Taildrop receive
  * switch and folder), Accounts (g98#91: profile list, switch, log out), and
  * About (the original text). Cancel/Close discard;
@@ -2069,7 +2089,7 @@ static void show_about(int tab)
               TS98_VERSION, TS98_BUILD, TS98_UPSTREAM, TS98_SOURCE_URL,
               TS98_AUTHOR);
 
-    hwnd = CreateWindowExA(WS_EX_DLGMODALFRAME, "Ts98About", "About TS98",
+    hwnd = CreateWindowExA(WS_EX_DLGMODALFRAME, "Ts98About", "TS98 Settings",
                            WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
                            CW_USEDEFAULT, CW_USEDEFAULT, 460, 468,
                            NULL, NULL, GetModuleHandleA(NULL), NULL);
@@ -2385,6 +2405,14 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             show_about(2);
             return 0;
         }
+        if (LOWORD(wp) == IDM_OPT_SETTINGS) {
+            show_about(0);
+            return 0;
+        }
+        if (LOWORD(wp) == IDM_OPT_ACCOUNTS) {
+            show_about(1);
+            return 0;
+        }
         if (LOWORD(wp) == IDM_VIEWLOG) {
             show_log();
             return 0;
@@ -2478,6 +2506,15 @@ static void open_main_window(void)
         }
         AppendMenuA(view, MF_STRING, IDM_VIEWLOG, "TS98 Log...");
         AppendMenuA(help, MF_STRING, IDM_ABOUT, "About TS98...");
+        {
+            /* Options (human 2026-12-16): the Settings/Accounts pages live
+             * in the TS98 Settings window; the tray menu keeps only
+             * Settings, so the main window owns the Accounts entry point. */
+            HMENU opts = CreatePopupMenu();
+            AppendMenuA(opts, MF_STRING, IDM_OPT_SETTINGS, "Settings");
+            AppendMenuA(opts, MF_STRING, IDM_OPT_ACCOUNTS, "Accounts");
+            AppendMenuA(menu, MF_POPUP, (UINT_PTR)opts, "Options");
+        }
         AppendMenuA(menu, MF_POPUP, (UINT_PTR)view, "View");
         AppendMenuA(menu, MF_POPUP, (UINT_PTR)help, "Help");
         g_hMain = CreateWindowExA(0, "Ts98Main", "TS98", WS_OVERLAPPEDWINDOW,
@@ -2651,8 +2688,10 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 /* layout (human 2026-12-15): status on top -- owner-draw so
                  * it paints unfaded yet ignores selection (menu_draw skips
                  * ODS_SELECTED for these, and their WM_COMMAND is inert);
-                 * divider; bold Open TS98; Settings; About; divider;
-                 * Disconnect; Exit. Win32 menus have no bold flag, hence
+                 * divider; bold Open TS98; Settings; divider;
+                 * Disconnect; Exit ("About ts98" left the tray 2026-12-16 —
+                 * the main window's Options menu owns the pages now).
+                 * Win32 menus have no bold flag, hence
                  * owner-draw.
                  * MEASURED: for MF_OWNERDRAW, AppendMenuA's lParam is
                  * dwItemData, NOT text -- the string must be set with
@@ -2668,7 +2707,6 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
                 AppendMenuA(hMenu, MF_STRING, IDT_OPEN, "Open TS98");
                 AppendMenuA(hMenu, MF_STRING, IDT_SETTINGS, "Settings");
-                AppendMenuA(hMenu, MF_STRING, IDT_ABOUTMENU, "About ts98");
                 /* Exit node flyout (g98#80): shown whenever the daemon
                  * answers — NOT only while connected. Gating it on the
                  * connection hid the one control that clears a selection
@@ -2745,10 +2783,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             show_about(0);        /* same window as About; Settings tab (g98#85) */
             return 0;
         }
-        if (LOWORD(wp) == IDT_ABOUTMENU) {
-            show_about(2);        /* g98#71: same window; About tab (g98#91: index 2) */
-            return 0;
-        }
+
         /* Exit node flyout (g98#80): 300 = clear, 301+i = peer i. The ids
          * arrive after TrackPopupMenu returns; g_exitEnts outlives the
          * (destroyed) menu, so the ip is still addressable here. */
