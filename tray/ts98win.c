@@ -1151,9 +1151,10 @@ static void show_about(void)
     TabCtrl_InsertItem(g_hAbTab, 1, &ti);
 
     /* About page: the original read-only text */
+    /* no scrollbar: the About text is fixed and fits (human 2026-12-16) */
     g_hAbText = CreateWindowExA(0, "EDIT", txt,
-                           WS_CHILD | WS_VISIBLE | WS_VSCROLL |
-                           ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | ES_NOHIDESEL,
+                           WS_CHILD | WS_VISIBLE |
+                           ES_MULTILINE | ES_READONLY | ES_NOHIDESEL,
                            16, 36, 428, 356, hwnd, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hAbText, WM_SETFONT, (WPARAM)f, TRUE);
 
@@ -1480,9 +1481,11 @@ static void open_main_window(void)
                                   LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT |
                                   WS_VSCROLL,
                                   0, 0, 0, 0, g_hMain, NULL, hm, NULL);
+        /* no scrollbar on the detail pane: its content is short by design
+         * (human 2026-12-16); the node list keeps its own */
         g_hDetail = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", NULL,
-                                    WS_CHILD | WS_VISIBLE | WS_VSCROLL |
-                                    ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY |
+                                    WS_CHILD | WS_VISIBLE |
+                                    ES_MULTILINE | ES_READONLY |
                                     ES_NOHIDESEL,
                                     0, 0, 0, 0, g_hMain, NULL, hm, NULL);
         if (g_hList)   SendMessageA(g_hList, WM_SETFONT, (WPARAM)f, TRUE);
