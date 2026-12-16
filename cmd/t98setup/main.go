@@ -47,11 +47,14 @@ import (
 	"ts98/internal/spawn"
 )
 
+// The app lives at C:\Program Files\TS98 (human order 2026-12-16). The space
+// is safe here: every child we spawn goes through internal/spawn, which quotes
+// arguments containing spaces, and the go98 runtime parses quoted command lines.
 const (
 	apiBase     = "http://127.0.0.1:41112"
-	daemonExe   = `C:\TS98\TS98.EXE`
-	cliExe      = `C:\TS98\T98CLI.EXE`
-	authFile    = `C:\TS98\AUTHURL.TXT`
+	daemonExe   = `C:\Program Files\TS98\TS98.EXE`
+	cliExe      = `C:\Program Files\TS98\T98CLI.EXE`
+	authFile    = `C:\Program Files\TS98\AUTHURL.TXT`
 	adapterMask = "255.192.0.0" // /10: the whole tailnet on-link, no gateway
 	nagEvery = 75 * time.Second
 )
@@ -106,8 +109,8 @@ func getStatus() (st *apiStatus, ok bool) {
 func spawnDaemon(r *rep) error {
 	c := &spawn.Cmd{
 		Path:    daemonExe,
-		Args:    []string{"--statedir=C:\\TS98\\TS98DSTATE", "--tun=ts98", "-verbose=2"},
-		Dir:     `C:\TS98`,
+		Args:    []string{"--statedir=C:\\Program Files\\TS98\\TS98DSTATE", "--tun=ts98", "-verbose=2"},
+		Dir:     `C:\Program Files\TS98`,
 		Console: true, // the daemon's -verbose=2 output belongs to its console
 	}
 	if _, err := c.Start(); err != nil {
@@ -129,7 +132,7 @@ func triggerLogin(r *rep, name string) {
 		args = append(args, "--hostname", name)
 	}
 	r.f("backend needs login — running T98CLI %s to request an auth URL", strings.Join(args, " "))
-	c := &spawn.Cmd{Path: cliExe, Args: args, Dir: `C:\TS98`, Console: true}
+	c := &spawn.Cmd{Path: cliExe, Args: args, Dir: `C:\Program Files\TS98`, Console: true}
 	if _, err := c.Start(); err != nil {
 		r.f("T98CLI up failed to start: %v — is %s present?", err, cliExe)
 	}
@@ -206,7 +209,7 @@ func showAuthPopup(r *rep, u string) {
 // what spawns the daemon hidden — one Run-key entry gives both. Idempotent:
 // re-running setup just rewrites the same value. A failure here is a warning,
 // not a fatal error: auth and the adapter IP have already succeeded, and the
-// tray can still be started by hand from C:\TS98.
+// tray can still be started by hand from the install directory.
 func writeRunKey(r *rep) {
 	const hklm = uintptr(0x80000002)
 	const keyAllAccess = 0x000F003F
@@ -221,7 +224,9 @@ func writeRunKey(r *rep) {
 	}
 	path, _ := syscall.BytePtrFromString(`Software\Microsoft\Windows\CurrentVersion\Run`)
 	name, _ := syscall.BytePtrFromString("TS98")
-	val := append([]byte(`C:\TS98\TS98WIN.EXE`), 0) // REG_SZ: one terminating NUL
+	// Quoted: the Run value's path contains a space, and an unquoted Run value
+	// would execute "C:\Program" with the rest as arguments.
+	val := append([]byte(`"C:\Program Files\TS98\TS98WIN.EXE"`), 0) // REG_SZ: one terminating NUL
 	var h uintptr
 	// RegCreateKeyExA, not RegOpenKeyExA: the Run key need not exist on a
 	// fresh install, and create-when-missing is exactly the semantics wanted.
@@ -248,7 +253,7 @@ func writeRunKey(r *rep) {
 		r.f("autostart: RegSetValueExA LSTATUS=%d — start the tray by hand after reboot", res)
 		return
 	}
-	r.f(`autostart: Run "TS98" = C:\TS98\TS98WIN.EXE (starts the node hidden at logon)`)
+	r.f(`autostart: Run "TS98" = C:\Program Files\TS98\TS98WIN.EXE (starts the node hidden at logon)`)
 }
 
 // ---- reboot (ExitWindowsEx: the only shutdown API 9x has) --------------------
@@ -276,7 +281,7 @@ func main() {
 	name := fs.String("name", "", "node name to use (default: this machine's computer name)")
 	force := fs.Bool("force", false, "write the adapter IP even if the guard refuses")
 	doReboot := fs.Bool("reboot", false, "reboot immediately after writing the adapter IP")
-	out := fs.String("out", `C:\TS98\T98SETUP.LOG`, "report file")
+	out := fs.String("out", `C:\Program Files\TS98\T98SETUP.LOG`, "report file")
 	fs.Parse(os.Args[1:])
 	r := &rep{l: report.New(*out)}
 

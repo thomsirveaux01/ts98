@@ -17,22 +17,29 @@ rem
 rem  No @ECHO OFF, deliberately: this runs in an MS-DOS window you are
 rem  watching, and an echoing script shows which line it is sitting on.
 rem
-rem  8.3 names and CRLF only.
+rem  The install directory contains a SPACE ("C:\Program Files\TS98"),
+rem  so every path below is quoted. CRLF only.
 rem ===================================================================
 
-if not exist C:\TS98 md C:\TS98
+if not exist "C:\Program Files\TS98" md "C:\Program Files\TS98"
 
-copy /y D:\TS98.EXE      C:\TS98\TS98.EXE
-copy /y D:\TS98WIN.EXE  C:\TS98\TS98WIN.EXE
-copy /y D:\T98CLI.EXE    C:\TS98\T98CLI.EXE
-copy /y D:\T98SETUP.EXE  C:\TS98\T98SETUP.EXE
-copy /y D:\LICENSE.TXT   C:\TS98\LICENSE.TXT
-copy /y D:\THIRDPTY.TXT  C:\TS98\THIRDPTY.TXT
+rem Keep the identity from an older C:\TS98 install: the node key lives in
+rem the state directory, and without this the node would orphan and need
+rem re-auth. Old C:\TS98 is left in place; it can be deleted by hand.
+if exist C:\TS98\TS98DSTATE xcopy /y /e /i /q C:\TS98\TS98DSTATE "C:\Program Files\TS98\TS98DSTATE"
+if exist C:\TS98\TS98ACCT xcopy /y /e /i /q C:\TS98\TS98ACCT "C:\Program Files\TS98\TS98ACCT"
 
-if not exist C:\TS98\TS98.EXE      goto :miss_d
-if not exist C:\TS98\TS98WIN.EXE  goto :miss_t
-if not exist C:\TS98\T98CLI.EXE    goto :miss_c
-if not exist C:\TS98\T98SETUP.EXE  goto :miss_s
+copy /y D:\TS98.EXE      "C:\Program Files\TS98\TS98.EXE"
+copy /y D:\TS98WIN.EXE   "C:\Program Files\TS98\TS98WIN.EXE"
+copy /y D:\T98CLI.EXE    "C:\Program Files\TS98\T98CLI.EXE"
+copy /y D:\T98SETUP.EXE  "C:\Program Files\TS98\T98SETUP.EXE"
+copy /y D:\LICENSE.TXT   "C:\Program Files\TS98\LICENSE.TXT"
+copy /y D:\THIRDPTY.TXT  "C:\Program Files\TS98\THIRDPTY.TXT"
+
+if not exist "C:\Program Files\TS98\TS98.EXE"      goto :miss_d
+if not exist "C:\Program Files\TS98\TS98WIN.EXE"   goto :miss_t
+if not exist "C:\Program Files\TS98\T98CLI.EXE"    goto :miss_c
+if not exist "C:\Program Files\TS98\T98SETUP.EXE"  goto :miss_s
 
 echo.
 echo ============================================================
@@ -46,10 +53,10 @@ echo ============================================================
 echo.
 
 if "%1"=="" goto :run
-C:\TS98\T98SETUP.EXE -name %1
+"C:\Program Files\TS98\T98SETUP.EXE" -name %1
 goto :done
 :run
-C:\TS98\T98SETUP.EXE
+"C:\Program Files\TS98\T98SETUP.EXE"
 :done
 
 echo.
@@ -58,16 +65,16 @@ echo the tray icon appears by itself and the node starts with it.
 goto :end
 
 :miss_d
-echo MISSING: C:\TS98\TS98.EXE - is this the ts98 media?
+echo MISSING: C:\Program Files\TS98\TS98.EXE - is this the ts98 media?
 goto :end
 :miss_t
-echo MISSING: C:\TS98\TS98WIN.EXE - is this the ts98 media?
+echo MISSING: C:\Program Files\TS98\TS98WIN.EXE - is this the ts98 media?
 goto :end
 :miss_c
-echo MISSING: C:\TS98\T98CLI.EXE - is this the ts98 media?
+echo MISSING: C:\Program Files\TS98\T98CLI.EXE - is this the ts98 media?
 goto :end
 :miss_s
-echo MISSING: C:\TS98\T98SETUP.EXE - is this the ts98 media?
+echo MISSING: C:\Program Files\TS98\T98SETUP.EXE - is this the ts98 media?
 goto :end
 
 :end

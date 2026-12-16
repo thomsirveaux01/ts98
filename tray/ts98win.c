@@ -81,23 +81,26 @@
 #define POLL_MS       5000
 #define API_ADDR      "127.0.0.1"
 #define API_PORT      41112
-#define NODE_EXE      "C:\\TS98\\TS98.EXE"
+#define INSTALL_DIR   "C:\\Program Files\\TS98"
+#define NODE_EXE      INSTALL_DIR "\\TS98.EXE"
 /* The state-directory account system (g98#91b): an account IS a tailscaled
- * state directory. DEFAULT keeps C:\TS98\TS98DSTATE; extra accounts are
- * C:\TS98\TS98ACCT\01, 02, ...; C:\TS98\TS98ACCT\ACTIVE records which one
- * a launch uses. Switching = stop the daemon, rewrite ACTIVE, respawn with
+ * state directory. DEFAULT keeps INSTALL_DIR\TS98DSTATE; extra accounts are
+ * INSTALL_DIR\TS98ACCT\01, 02, ...; INSTALL_DIR\TS98ACCT\ACTIVE records which
+ * one a launch uses. Switching = stop the daemon, rewrite ACTIVE, respawn with
  * the new --statedir. The daemon needs no upstream support: it reports each
- * directory's identity from the directory's own tailscaled.state. */
-#define ACCT_ROOT     "C:\\TS98\\TS98ACCT"
+ * directory's identity from the directory's own tailscaled.state.
+ * The space in the install path is handled by quoting everywhere a path meets
+ * a command line or the Run key (see spawn_node_in / run_ts98_set). */
+#define ACCT_ROOT     INSTALL_DIR "\\TS98ACCT"
 #define ACTIVE_F      ACCT_ROOT "\\ACTIVE"
-#define DEF_STATEDIR  "C:\\TS98\\TS98DSTATE"
+#define DEF_STATEDIR  INSTALL_DIR "\\TS98DSTATE"
 
 /* diagnostics: breadcrumb every event to a file (open-write-close, 9x-safe).
- * All logs live in C:\TS98\Logs (g98#99; the directory is created once in
+ * All logs live in INSTALL_DIR\Logs (g98#99; the directory is created once in
  * WinMain before the first blog can run). */
 static void blog(const char *fmt, ...)
 {
-    FILE *f = fopen("C:\\TS98\\Logs\\TS98WIN.LOG", "a");
+    FILE *f = fopen(INSTALL_DIR "\\Logs\\TS98WIN.LOG", "a");
     va_list ap;
     if (!f) return;
     va_start(ap, fmt);
@@ -394,7 +397,9 @@ static void run_ts98_set(void)
 {
     HKEY h;
     DWORD disp;
-    const CHAR val[] = "C:\\TS98\\TS98WIN.EXE";   /* with the NUL */
+    /* Quoted: the path contains a space; an unquoted Run value would execute
+     * "C:\Program" with the rest as arguments. */
+    const CHAR val[] = "\"C:\\Program Files\\TS98\\TS98WIN.EXE\""; /* with the NUL */
     if (RegCreateKeyExA(HKEY_LOCAL_MACHINE, RUN_KEY_98, 0, NULL, 0,
                         KEY_ALL_98, NULL, &h, &disp) != ERROR_SUCCESS)
         return;
@@ -467,11 +472,14 @@ static void spawn_node_in(const CHAR *statedir)
      * console at all — the old CREATE_NO_WINDOW/SW_HIDE dance hid a console
      * that no longer exists (audit g98#93). */
     memset(&pi, 0, sizeof(pi));
+    /* Both the program and --statedir are quoted: the install path contains
+     * a space, and the go98 runtime parses quoted command lines (the spawn
+     * package does the same for the Go side). */
     wsprintfA(args,
-              "C:\\TS98\\TS98.EXE --statedir=%s --tun=ts98 -verbose=2",
-              statedir);
+              "\"%s\" --statedir=\"%s\" --tun=ts98 -verbose=2",
+              NODE_EXE, statedir);
     if (CreateProcessA(NODE_EXE, args, NULL, NULL, FALSE,
-                       0, NULL, "C:\\TS98", &si, &pi)) {
+                       0, NULL, INSTALL_DIR, &si, &pi)) {
         if (g_hNode) CloseHandle(g_hNode);   /* prior handle, if any */
         g_hNode = pi.hProcess;
         CloseHandle(pi.hThread);
@@ -1531,7 +1539,7 @@ static void accounts_info(void);
 
 /* ---- Accounts tab data (g98#91/#91b) -------------------------------------
  * The account system is folder-based: each account is a tailscaled state
- * directory (DEFAULT = C:\TS98\TS98DSTATE, others C:\TS98\TS98ACCT\NN).
+ * directory (DEFAULT = INSTALL_DIR\TS98DSTATE, others INSTALL_DIR\TS98ACCT\NN).
  * The tray enumerates the directories with FindFirstFileA — the Go fork
  * cannot open directories on 98 (measured 2026-12-16: #5), so the daemon
  * answers ONE account's identity per request (its own, or ?id=NN) in the
@@ -2370,7 +2378,7 @@ static void show_about(int tab)
 
 /* ---- Log window (g98#75; command-prompt look g98#99) ----------------------
  * The node ships console-less and tees every runtime line to
- * C:\TS98\Logs\TS98D.LOG (4 MB cap, truncated in place when exceeded). This
+ * INSTALL_DIR\Logs\TS98D.LOG (4 MB cap, truncated in place when exceeded). This
  * is a tail viewer, not a full log: it seeds with the file tail at open,
  * appends new bytes on a timer, and re-seeds whenever the file shrinks (the
  * cap's truncate) or its own EDIT text passes LOG_CAP, so neither file nor
@@ -2380,7 +2388,7 @@ static void show_about(int tab)
 
 #define LOG_BAR 30   /* the bottom strip's height */
 
-#define LOG_PATH   "C:\\TS98\\Logs\\TS98D.LOG"
+#define LOG_PATH   INSTALL_DIR "\\Logs\\TS98D.LOG"
 #define LOG_TIMER  2
 #define LOG_MS     2000
 #define LOG_SEED   (32 * 1024)   /* tail shown at open/re-seed */
@@ -2475,7 +2483,7 @@ static LRESULT CALLBACK log_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_COMMAND:
         if (LOWORD(wp) == IDA_LOGFOLDER) {
-            ShellExecuteA(hwnd, "open", "C:\\TS98\\Logs", NULL, NULL,
+            ShellExecuteA(hwnd, "open", INSTALL_DIR "\\Logs", NULL, NULL,
                           SW_SHOWNORMAL);
             return 0;
         }
@@ -3084,9 +3092,9 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     /* §9.5: the numeric value changes run to run — always register it. */
     g_msgTaskbar = RegisterWindowMessageA("TaskbarCreated");
 
-    /* g98#99: every log lives in C:\TS98\Logs — create it before the first
+    /* g98#99: every log lives in INSTALL_DIR\Logs — create it before the first
      * blog()/daemon can write there (harmless if it already exists) */
-    CreateDirectoryA("C:\\TS98\\Logs", NULL);
+    CreateDirectoryA(INSTALL_DIR "\\Logs", NULL);
 
     memset(&wc, 0, sizeof(wc));
     wc.lpfnWndProc = wndproc;
