@@ -22,7 +22,7 @@ and ran **Age of Empires II LAN mode** between them, over the tailnet.
         |  tun device (--tun=ts98)
         v
   [ TS98.EXE ]              the node: our tailscale-98 fork's tailscaled,
-        |                   pinned v1.106.4. WireGuard, netstack, control
+        |                   pinned v1.106.6. WireGuard, netstack, control
         |                   plane, peers, LocalAPI on 127.0.0.1:41112.
         v
   tailscale control plane / DERP / peers
@@ -40,7 +40,7 @@ Tailscale. Built for `GOOS=windows GOARCH=386 GO386=softfloat`. It patches what
 Win98 lacks: `CreateProcessW` is a `#120` stub, the MIB tables do not work, TLS
 must live at `fs:0x14`. Everything here is built *with* it.
 
-**tailscale-98** — our fork of Tailscale pinned to release **v1.106.4**,
+**tailscale-98** — our fork of Tailscale pinned to release **v1.106.6**,
 cross-compiled for Win98. It produces the node (`TS98.EXE`, tailscaled mode)
 and the CLI. It is not the official binary.
 
