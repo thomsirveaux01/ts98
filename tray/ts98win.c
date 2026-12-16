@@ -56,6 +56,8 @@
 #define IDA_ACCT_LIST   310 /* Accounts tab controls (g98#91) */
 #define IDA_ACCT_SWITCH 311
 #define IDA_ACCT_LOGOUT 312
+#define IDA_ACCT_ADD    313 /* Add Account... (g98#91b) */
+#define IDA_AUTH_CLOSE  314 /* auth-wait dialog (g98#91b) */
 #define IDA_AUTO      302
 #define IDA_RECV      303
 #define IDA_DIR       304
@@ -72,7 +74,15 @@
 #define API_ADDR      "127.0.0.1"
 #define API_PORT      41112
 #define NODE_EXE      "C:\\TS98\\TS98.EXE"
-#define NODE_ARGS     "C:\\TS98\\TS98.EXE --statedir=C:\\TS98\\TS98DSTATE --tun=ts98 -verbose=2"
+/* The state-directory account system (g98#91b): an account IS a tailscaled
+ * state directory. DEFAULT keeps C:\TS98\TS98DSTATE; extra accounts are
+ * C:\TS98\TS98ACCT\01, 02, ...; C:\TS98\TS98ACCT\ACTIVE records which one
+ * a launch uses. Switching = stop the daemon, rewrite ACTIVE, respawn with
+ * the new --statedir. The daemon needs no upstream support: it reports each
+ * directory's identity from the directory's own tailscaled.state. */
+#define ACCT_ROOT     "C:\\TS98\\TS98ACCT"
+#define ACTIVE_F      ACCT_ROOT "\\ACTIVE"
+#define DEF_STATEDIR  "C:\\TS98\\TS98DSTATE"
 #define ENV_DISABLE_SYSPLAN "TS_DISABLE_FEATURE"
 #define ENV_SYSPLAN_VAL      "syspolicy"
 
@@ -432,12 +442,13 @@ static int browse_folder(HWND owner, const CHAR *initial, char *out, int outsz)
     return 1;
 }
 
-/* Launch the node with no window. Caller must have checked the node is not
- * already running or coming up (g_pending). */
-static void spawn_node(void)
+/* Launch the node with no window on the given state directory. Caller must
+ * have checked the node is not already running or coming up (g_pending). */
+static void spawn_node_in(const CHAR *statedir)
 {
     STARTUPINFOA si;
     PROCESS_INFORMATION pi;
+    CHAR args[192];
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
     /* MEASURED on ts98-dev: CREATE_NO_WINDOW alone is IGNORED by the 98
@@ -448,16 +459,141 @@ static void spawn_node(void)
     /* the syspolicy env var earlier launch scripts always set (redundant
      * since the g98#46 guard, kept for parity with existing installs) */
     SetEnvironmentVariableA(ENV_DISABLE_SYSPLAN, ENV_SYSPLAN_VAL);
-    if (CreateProcessA(NODE_EXE, NODE_ARGS, NULL, NULL, FALSE,
+    wsprintfA(args,
+              "C:\\TS98\\TS98.EXE --statedir=%s --tun=ts98 -verbose=2",
+              statedir);
+    if (CreateProcessA(NODE_EXE, args, NULL, NULL, FALSE,
                        CREATE_NO_WINDOW, NULL, "C:\\TS98", &si, &pi)) {
         if (g_hNode) CloseHandle(g_hNode);   /* prior handle, if any */
         g_hNode = pi.hProcess;
         CloseHandle(pi.hThread);
-        blog("spawned node pid-handle=%p", (unsigned long)(uintptr_t)g_hNode);
+        blog("spawned node dir=%s pid-handle=%p", statedir,
+             (unsigned long)(uintptr_t)g_hNode);
     } else {
         blog("spawn FAILED err=%lu", (unsigned long)GetLastError());
         g_pending = 0;   /* failed spawn must not lock out the Connect item */
     }
+}
+
+/* ---- account system mechanics (g98#91b) ---------------------------------- */
+
+/* The directory a launch should use: ACTIVE's content ("01"...) or the
+ * default. Returns a static buffer. */
+static CHAR g_activeBuf[96];
+static const CHAR *active_dir(void)
+{
+    HANDLE h;
+    DWORD n = 0;
+    CHAR tok[32];
+    g_activeBuf[0] = 0;
+    h = CreateFileA(ACTIVE_F, GENERIC_READ, FILE_SHARE_READ, NULL,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        lstrcpynA(g_activeBuf, DEF_STATEDIR, sizeof(g_activeBuf));
+        return g_activeBuf;
+    }
+    ReadFile(h, tok, sizeof(tok) - 1, &n, NULL);
+    CloseHandle(h);
+    if (n >= sizeof(tok)) n = sizeof(tok) - 1;
+    tok[n] = 0;
+    while (n > 0 && (tok[n-1] == '\r' || tok[n-1] == '\n' || tok[n-1] == ' '))
+        tok[--n] = 0;
+    if (!tok[0] || !strcmp(tok, "DEFAULT"))
+        lstrcpynA(g_activeBuf, DEF_STATEDIR, sizeof(g_activeBuf));
+    else
+        wsprintfA(g_activeBuf, ACCT_ROOT "\\%s", tok);
+    return g_activeBuf;
+}
+
+static void spawn_node(void) { spawn_node_in(active_dir()); }
+
+/* Record which token ("DEFAULT" or "NN") a launch should use. */
+static void write_active(const CHAR *token)
+{
+    CHAR body[24];
+    HANDLE h;
+    DWORD w = 0;
+    int l;
+    CreateDirectoryA(ACCT_ROOT, NULL);
+    l = (int)strlen(token) + 2;
+    if (l > (int)sizeof(body) - 2) l = (int)sizeof(body) - 2;
+    memcpy(body, token, (size_t)l - 2);
+    body[l - 2] = '\r';
+    body[l - 1] = '\n';
+    h = CreateFileA(ACTIVE_F, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                    FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        WriteFile(h, body, (DWORD)l, &w, NULL);
+        CloseHandle(h);
+    } else {
+        blog("accounts: ACTIVE write failed err=%lu", (unsigned long)GetLastError());
+    }
+}
+
+/* Ask the daemon to exit, then wait for port 41112 to stop answering (the
+ * process exits ~0.5 s after the ack). Up to ~12 s; returns 1 when the port
+ * is free, 0 if the daemon would not go away. Blocking — only ever called
+ * from a user-initiated button. */
+static int stop_daemon(void)
+{
+    int i;
+    post_shutdown();   /* best effort: it may already be dead */
+    for (i = 0; i < 40; i++) {
+        SOCKET s;
+        struct sockaddr_in sa;
+        int ok = 0;
+        Sleep(300);
+        s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (s == INVALID_SOCKET) return 1;   /* no sockets left: assume gone */
+        sa.sin_family = AF_INET;
+        sa.sin_port = htons(API_PORT);
+        sa.sin_addr.s_addr = inet_addr(API_ADDR);
+        if (connect(s, (struct sockaddr *)&sa, sizeof(sa)) != 0) ok = 1;
+        closesocket(s);
+        if (ok) return 1;
+    }
+    return 0;
+}
+
+/* Stop the daemon, point ACTIVE at token, and respawn on token's directory. */
+static void restart_node(const CHAR *token)
+{
+    CHAR dir[96];
+    if (token && strcmp(token, "DEFAULT"))
+        wsprintfA(dir, ACCT_ROOT "\\%s", token);
+    else
+        lstrcpynA(dir, DEF_STATEDIR, sizeof(dir));
+    write_active(token && token[0] ? token : "DEFAULT");
+    if (!stop_daemon()) {
+        blog("accounts: daemon would not stop — switch aborted");
+        return;
+    }
+    g_pending = 1;
+    spawn_node_in(dir);
+    blog("accounts: node now on %s", dir);
+}
+
+/* The next free numbered token: highest existing directory number + 1. */
+static void next_acct_token(CHAR *out, int cap)
+{
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+    CHAR pat[96];
+    int max = 0, v, i;
+    CreateDirectoryA(ACCT_ROOT, NULL);
+    wsprintfA(pat, ACCT_ROOT "\\*");
+    h = FindFirstFileA(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            v = 0;
+            for (i = 0; fd.cFileName[i] >= '0' && fd.cFileName[i] <= '9'; i++)
+                v = v * 10 + (fd.cFileName[i] - '0');
+            if (v > max) max = v;
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    wsprintfA(out, "%02d", max + 1);
 }
 
 /* Hover tooltip: node identity, tailnet, connection status, exit state. */
@@ -1303,8 +1439,10 @@ static HWND g_hStApply = NULL;
  * protocol, the detail block for the selected row, and the two actions. */
 static HWND g_hAcLbl = NULL, g_hAcList = NULL, g_hAcInfo = NULL;
 static HWND g_hAcNote = NULL, g_hAcSwitch = NULL, g_hAcLogout = NULL;
+static HWND g_hAcAdd = NULL;
 #define MAX_ACCT 16
-static CHAR g_acctID[MAX_ACCT][24];
+static CHAR g_acctTok[MAX_ACCT][12];  /* "DEFAULT" or "01".. — the state-dir token */
+static CHAR g_acctCurTok[12] = "";    /* the token the running daemon is on */
 static CHAR g_acctDisp[MAX_ACCT][80];
 static CHAR g_acctEmail[MAX_ACCT][96];
 static CHAR g_acctTail[MAX_ACCT][64];
@@ -1319,30 +1457,25 @@ static CHAR g_stBaseDir[260];
 
 static void accounts_info(void);
 
-/* ---- Accounts tab data (g98#91) -----------------------------------------
- * The daemon's /accounts answers in the same tab-separated line protocol as
- * /nodes
- * ("state\t<state>\t<haveKey>" then one "acct\t<id>\t<display>\t<email>
- * <tailnet>\t<+|->\t<name>" per profile) — parsed with in-place tab
- * splitting, no JSON scanner. */
-static void accounts_refresh(void)
+/* ---- Accounts tab data (g98#91/#91b) -------------------------------------
+ * The account system is folder-based: each account is a tailscaled state
+ * directory (DEFAULT = C:\TS98\TS98DSTATE, others C:\TS98\TS98ACCT\NN).
+ * The tray enumerates the directories with FindFirstFileA — the Go fork
+ * cannot open directories on 98 (measured 2026-12-16: #5), so the daemon
+ * answers ONE account's identity per request (its own, or ?id=NN) in the
+ * line protocol "state <state> <haveKey> <curToken>" + "acct <token>
+ * <display> <email> <tailnet> <name>". */
+
+/* One response -> state globals + one account's fields. 1 if an acct line
+ * was found. */
+static int acct_parse(const CHAR *resp,
+                      CHAR *tok, int toksz, CHAR *disp, int dispsz,
+                      CHAR *email, int emailsz, CHAR *tail, int tailsz)
 {
-    CHAR resp[2048], line[512], *p, *nl;
-    int j, curRow = -1;
-    if (!g_hAcList) return;
-    SendMessageA(g_hAcList, LB_RESETCONTENT, 0, 0);
-    g_nAccts = 0;
-    g_acctLoggedIn = 0;
-    g_acctState[0] = 0;
-    if (!api_http("GET /accounts", NULL, resp, sizeof(resp))) {
-        SetWindowTextA(g_hAcInfo,
-            "TS98 could not reach the node daemon.\r\n"
-            "Start the node and open this tab again.");
-        return;
-    }
-    p = resp;
-    while (*p && g_nAccts < MAX_ACCT) {
-        int len;
+    CHAR line[512], *p = (CHAR *)resp, *nl;
+    int found = 0;
+    while (*p) {
+        int len, j;
         nl = strchr(p, '\n');
         len = nl ? (int)(nl - p) : (int)strlen(p);
         if (len > (int)sizeof(line) - 1) len = (int)sizeof(line) - 1;
@@ -1351,18 +1484,19 @@ static void accounts_refresh(void)
         for (j = 0; j < len; j++) if (line[j] == '\r') line[j] = ' ';
         if (!strncmp(line, "state\t", 6)) {
             CHAR *f = line + 6, *tab;
-            j = 0;
-            while (f[j] && f[j] != '\t' && j < (int)sizeof(g_acctState) - 1) {
-                g_acctState[j] = f[j];
-                j++;
+            int k = 0;
+            while (f[k] && f[k] != '\t' && k < (int)sizeof(g_acctState) - 1) {
+                g_acctState[k] = f[k];
+                k++;
             }
-            g_acctState[j] = 0;
-            tab = strchr(f, '\t');
+            g_acctState[k] = 0;
+            tab = strchr(f, '\t');                 /* -> haveKey */
             g_acctLoggedIn = (tab && !strncmp(tab + 1, "true", 4));
+            tab = tab ? strchr(tab + 1, '\t') : NULL;
+            if (tab) lstrcpynA(g_acctCurTok, tab + 1, sizeof(g_acctCurTok));
         } else if (!strncmp(line, "acct\t", 5)) {
             CHAR *f[6], *q;
             int nf = 0;
-            CHAR row[224];
             q = line + 5;
             f[nf++] = q;
             while (nf < 6) {           /* name is the last field: may be partial */
@@ -1376,30 +1510,105 @@ static void accounts_refresh(void)
                                         * (measured 2026-12-16) */
                 f[nf++] = q;
             }
-            lstrcpynA(g_acctID[g_nAccts],    f[0], sizeof(g_acctID[0]));
-            lstrcpynA(g_acctDisp[g_nAccts],  f[1][0] ? f[1] : f[0], sizeof(g_acctDisp[0]));
-            lstrcpynA(g_acctEmail[g_nAccts], f[2], sizeof(g_acctEmail[0]));
-            lstrcpynA(g_acctTail[g_nAccts],  f[3][0] ? f[3] : "-",  sizeof(g_acctTail[0]));
-            g_acctCur[g_nAccts] = (nf > 4 && f[4][0] == '+');
-            if (g_acctCur[g_nAccts]) curRow = g_nAccts;
-            if (g_acctTail[g_nAccts][0] &&
-                strcmp(g_acctTail[g_nAccts], g_acctEmail[g_nAccts]))
-                wsprintfA(row, "%s  (%s)%s", g_acctEmail[g_nAccts],
-                          g_acctTail[g_nAccts],
-                          g_acctCur[g_nAccts] ? "  [current]" : "");
-            else   /* a personal tailnet's domain IS the account email — no
-                    * point printing it twice */
-                wsprintfA(row, "%s%s", g_acctEmail[g_nAccts],
-                          g_acctCur[g_nAccts] ? "  [current]" : "");
-            SendMessageA(g_hAcList, LB_ADDSTRING, 0, (LPARAM)row);
-            g_nAccts++;
+            lstrcpynA(tok,   f[0], toksz);
+            lstrcpynA(disp,  f[1][0] ? f[1] : f[0], dispsz);
+            lstrcpynA(email, f[2], emailsz);
+            lstrcpynA(tail,  f[3][0] ? f[3] : "-",  tailsz);
+            found = 1;
         }
         if (!nl) break;
         p = nl + 1;
     }
-    if (g_nAccts == 0) {
-        SetWindowTextA(g_hAcInfo, "No accounts are configured on this machine.");
+    return found;
+}
+
+/* One list row + one slot in the parallel arrays. */
+static void acct_add_row(const CHAR *token, const CHAR *disp,
+                         const CHAR *email, const CHAR *tail, int *curRow)
+{
+    CHAR row[224];
+    int s = g_nAccts;
+    if (s >= MAX_ACCT) return;
+    lstrcpynA(g_acctTok[s],   token, sizeof(g_acctTok[s]));
+    lstrcpynA(g_acctDisp[s],  disp,  sizeof(g_acctDisp[s]));
+    lstrcpynA(g_acctEmail[s], email, sizeof(g_acctEmail[s]));
+    lstrcpynA(g_acctTail[s],  tail,  sizeof(g_acctTail[s]));
+    g_acctCur[s] = !strcmp(token, g_acctCurTok);
+    if (g_acctCur[s]) *curRow = s;
+    if (email[0] == '-') {   /* never signed in */
+        if (!strcmp(token, "DEFAULT"))
+            wsprintfA(row, "Default (not signed in)%s",
+                      g_acctCur[s] ? "  [current]" : "");
+        else
+            wsprintfA(row, "Account %s (not signed in)%s", token,
+                      g_acctCur[s] ? "  [current]" : "");
+    } else if (tail[0] && strcmp(tail, email))
+        wsprintfA(row, "%s  (%s)%s", email, tail,
+                  g_acctCur[s] ? "  [current]" : "");
+    else   /* a personal tailnet's domain IS the account email — no
+            * point printing it twice */
+        wsprintfA(row, "%s%s", email,
+                  g_acctCur[s] ? "  [current]" : "");
+    SendMessageA(g_hAcList, LB_ADDSTRING, 0, (LPARAM)row);
+    g_nAccts++;
+}
+
+static void accounts_refresh(void)
+{
+    CHAR resp[2048], tok[12], disp[80], email[96], tail[64];
+    int curRow = -1, i;
+    if (!g_hAcList) return;
+    SendMessageA(g_hAcList, LB_RESETCONTENT, 0, 0);
+    g_nAccts = 0;
+    g_acctLoggedIn = 0;
+    g_acctState[0] = 0;
+    g_acctCurTok[0] = 0;
+    /* 1. the default account, plus the current-state line that names which
+     * token the running daemon is on */
+    if (!api_http("GET /accounts?id=DEFAULT", NULL, resp, sizeof(resp))) {
+        SetWindowTextA(g_hAcInfo,
+            "TS98 could not reach the node daemon.\r\n"
+            "Start the node and open this tab again.");
         return;
+    }
+    if (!acct_parse(resp, tok, sizeof(tok), disp, sizeof(disp),
+                    email, sizeof(email), tail, sizeof(tail))) {
+        SetWindowTextA(g_hAcInfo, "The daemon did not list any account.");
+        return;
+    }
+    acct_add_row(tok, disp, email, tail, &curRow);
+    /* 2. every other account directory, identity asked per token; the
+     * current one is skipped — it IS the daemon's own account and step 1
+     * would only duplicate it (measured 2026-12-16: "01" listed twice) */
+    {
+        WIN32_FIND_DATAA fd;
+        HANDLE h;
+        CHAR pat[96], path[128];
+        CreateDirectoryA(ACCT_ROOT, NULL);
+        wsprintfA(pat, ACCT_ROOT "\\*");
+        h = FindFirstFileA(pat, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (g_nAccts >= MAX_ACCT) break;
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+                for (i = 0; fd.cFileName[i]; i++)
+                    if (fd.cFileName[i] < '0' || fd.cFileName[i] > '9') break;
+                if (fd.cFileName[i] || !fd.cFileName[0] ||
+                    (int)strlen(fd.cFileName) > 3)
+                    continue;   /* not a 1-3 digit account directory */
+                /* NO skip of the current token here: step 1 queries
+                 * ?id=DEFAULT only, so the current account gets its row
+                 * from this loop like any other (measured 2026-12-16:
+                 * skipping it made the list lose the current row entirely
+                 * whenever the daemon ran on a numbered directory). */
+                wsprintfA(path, "GET /accounts?id=%s", fd.cFileName);
+                if (!api_http(path, NULL, resp, sizeof(resp))) continue;
+                if (acct_parse(resp, tok, sizeof(tok), disp, sizeof(disp),
+                               email, sizeof(email), tail, sizeof(tail)))
+                    acct_add_row(tok, disp, email, tail, &curRow);
+            } while (FindNextFileA(h, &fd));
+            FindClose(h);
+        }
     }
     SendMessageA(g_hAcList, LB_SETCURSEL,
                  (WPARAM)(curRow >= 0 ? curRow : 0), 0);
@@ -1437,8 +1646,111 @@ static void accounts_info(void)
     } else {
         ACCT_ADD("Status: Not in use");
     }
+    /* ACCT_ADD ends every line with \r\n but never terminates the buffer —
+     * without this the static control prints uninitialized stack past the
+     * last line (measured 2026-12-16: a garbled row under Status). */
+    *t = 0;
     #undef ACCT_ADD
     SetWindowTextA(g_hAcInfo, txt);
+}
+
+/* ---- auth-wait dialog (g98#91b) ------------------------------------------
+ * Shown after Add Account restarts the node on a fresh state directory: the
+ * daemon comes up unauthenticated and control hands back an AuthURL. IE on
+ * 98 cannot open it here (rules.md §13), so the dialog shows the link boxed
+ * for a human to open on ANY other device, polls /status every 2 s, and
+ * closes itself when the backend reaches Running. */
+static HWND g_hAuth = NULL, g_hAuthUrl = NULL, g_hAuthNote = NULL;
+
+static LRESULT CALLBACK auth_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDA_AUTH_CLOSE) {
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        break;
+    case WM_TIMER:
+        if (wp == 1) {
+            CHAR resp[1024], url[480], *p;
+            if (!api_http("GET /status", NULL, resp, sizeof(resp))) {
+                SetWindowTextA(g_hAuthNote,
+                    "Waiting for the node daemon to come up...");
+                return 0;
+            }
+            p = strstr(resp, "\"backendState\":\"");
+            if (p && !strncmp(p + 16, "Running", 7)) {
+                blog("auth: node authorized and running");
+                DestroyWindow(hwnd);   /* WM_DESTROY clears g_hAuth */
+                return 0;
+            }
+            p = strstr(resp, "\"authUrl\":\"");
+            if (p) {
+                p += 11;
+                url[0] = 0;
+                json_unescape_str((const CHAR **)&p, url, sizeof(url));
+                if (url[0]) SetWindowTextA(g_hAuthUrl, url);
+            }
+        }
+        return 0;
+    case WM_CLOSE:
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        KillTimer(hwnd, 1);
+        g_hAuth = NULL;
+        g_hAuthUrl = g_hAuthNote = NULL;
+        return 0;
+    }
+    return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+static void show_auth_wait(void)
+{
+    WNDCLASSA wc;
+    HFONT f;
+    if (g_hAuth && IsWindow(g_hAuth)) {
+        SetForegroundWindow(g_hAuth);
+        return;
+    }
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc   = auth_wndproc;
+    wc.hInstance     = GetModuleHandleA(NULL);
+    wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    wc.lpszClassName = "Ts98Auth";
+    RegisterClassA(&wc);   /* duplicate registration is harmless (1410) */
+    g_hAuth = CreateWindowExA(WS_EX_DLGMODALFRAME, "Ts98Auth",
+                              "TS98 - Authorize this device",
+                              WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                              CW_USEDEFAULT, CW_USEDEFAULT, 500, 240,
+                              NULL, NULL, GetModuleHandleA(NULL), NULL);
+    if (!g_hAuth) {
+        blog("auth dialog create failed err=%lu", (unsigned long)GetLastError());
+        return;
+    }
+    f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    /* WS_VISIBLE on every child: one created without it stays hidden, and
+     * nothing ShowWindows these later (measured 2026-12-16: frame only,
+     * blank client area) */
+    g_hAuthNote = CreateWindowExA(0, "STATIC",
+                          "Opening a new account, please authorize it on any device:\r\n",
+                          WS_CHILD | WS_VISIBLE, 16, 14, 460, 34, g_hAuth, NULL,
+                          GetModuleHandleA(NULL), NULL);
+    g_hAuthUrl = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "(waiting for the address from Tailscale...)",
+                          WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_NOHIDESEL,
+                          16, 54, 460, 110, g_hAuth, NULL, GetModuleHandleA(NULL), NULL);
+    {
+        HWND b = CreateWindowExA(0, "BUTTON", "Close",
+                          WS_CHILD | WS_VISIBLE, 200, 180, 100, 26, g_hAuth,
+                          (HMENU)IDA_AUTH_CLOSE, GetModuleHandleA(NULL), NULL);
+        SendMessageA(g_hAuthNote, WM_SETFONT, (WPARAM)f, TRUE);
+        SendMessageA(g_hAuthUrl, WM_SETFONT, (WPARAM)f, TRUE);
+        SendMessageA(b, WM_SETFONT, (WPARAM)f, TRUE);
+    }
+    SetTimer(g_hAuth, 1, 2000, NULL);
+    blog("auth dialog shown");
 }
 
 /* Show one tab's controls: 0 = Settings, 1 = Accounts, 2 = About. The
@@ -1461,6 +1773,7 @@ static void about_show_page(int which)
     ShowWindow(g_hAcNote,  acct ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hAcSwitch,acct ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hAcLogout,acct ? SW_SHOWNORMAL : SW_HIDE);
+    ShowWindow(g_hAcAdd,   acct ? SW_SHOWNORMAL : SW_HIDE);
     if (acct) accounts_refresh();   /* fresh from the daemon each time */
 }
 
@@ -1611,21 +1924,49 @@ static LRESULT CALLBACK about_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 accounts_info();
             return 0;
         case IDA_ACCT_SWITCH: {
+            /* g98#91b: switching is tray-side — stop the daemon, point
+             * ACTIVE at the selected state directory, respawn on it. The UI
+             * freezes for the few seconds this takes; that is the 98 way. */
             int sel = (int)SendMessageA(g_hAcList, LB_GETCURSEL, 0, 0);
-            CHAR path[96], resp[128];
             if (sel < 0 || sel >= g_nAccts) return 0;
             if (g_acctCur[sel]) {
-                blog("accounts: already on %s", g_acctID[sel]);
+                blog("accounts: already on %s", g_acctTok[sel]);
                 return 0;
             }
-            wsprintfA(path, "POST /switchaccount?id=%s", g_acctID[sel]);
-            if (api_http(path, NULL, resp, sizeof(resp)))
-                blog("accounts: switched to %s", g_acctID[sel]);
-            else
-                blog("accounts: switch to %s failed", g_acctID[sel]);
-            /* the backend restarted on another profile; the node state the
-             * tray shows refreshes on the next poll tick */
-            accounts_refresh();
+            if (MessageBoxA(hwnd,
+                    "Switch accounts?\r\n\r\n"
+                    "The current node will stop and TS98 will restart\r\n"
+                    "on the selected account. This takes a few seconds.",
+                    "TS98", MB_YESNO | MB_ICONQUESTION) != IDYES)
+                return 0;
+            restart_node(g_acctTok[sel]);
+            return 0;
+        }
+        case IDA_ACCT_ADD: {
+            /* g98#91b: a new account is a fresh state directory; creating it
+             * and switching to it lands the node in NeedsLogin, and the
+             * auth-wait dialog shows the URL for another device. */
+            CHAR token[12], dir[96];
+            next_acct_token(token, sizeof(token));
+            if (MessageBoxA(hwnd,
+                    "Add a new account?\r\n\r\n"
+                    "The current node will restart on a fresh, not-yet-"
+                    "signed-in account.\r\nYou can switch back at any time.",
+                    "TS98", MB_YESNO | MB_ICONQUESTION) != IDYES)
+                return 0;
+            CreateDirectoryA(ACCT_ROOT, NULL);
+            wsprintfA(dir, ACCT_ROOT "\\%s", token);
+            if (!CreateDirectoryA(dir, NULL) &&
+                GetLastError() != ERROR_ALREADY_EXISTS) {
+                blog("accounts: mkdir %s failed err=%lu", dir,
+                     (unsigned long)GetLastError());
+                MessageBoxA(hwnd, "Could not create the account folder.",
+                            "TS98", MB_OK | MB_ICONEXCLAMATION);
+                return 0;
+            }
+            blog("accounts: adding %s", token);
+            restart_node(token);
+            show_auth_wait();
             return 0;
         }
         case IDA_ACCT_LOGOUT: {
@@ -1664,6 +2005,7 @@ static LRESULT CALLBACK about_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_hStApply = NULL;
         g_hAcLbl = g_hAcList = g_hAcInfo = NULL;
         g_hAcNote = g_hAcSwitch = g_hAcLogout = NULL;
+        g_hAcAdd = NULL;
         return 0;
     }
     return DefWindowProcA(hwnd, msg, wp, lp);
@@ -1801,10 +2143,14 @@ static void show_about(int tab)
                            WS_CHILD,
                            142, 320, 110, 26, hwnd, (HMENU)IDA_ACCT_LOGOUT,
                            GetModuleHandleA(NULL), NULL);
+    g_hAcAdd = CreateWindowExA(0, "BUTTON", "Add Account...",
+                           WS_CHILD,
+                           260, 320, 148, 26, hwnd, (HMENU)IDA_ACCT_ADD,
+                           GetModuleHandleA(NULL), NULL);
     {
-        HWND hs[] = { g_hAcLbl, g_hAcList, g_hAcInfo, g_hAcNote, g_hAcSwitch, g_hAcLogout };
+        HWND hs[] = { g_hAcLbl, g_hAcList, g_hAcInfo, g_hAcNote, g_hAcSwitch, g_hAcLogout, g_hAcAdd };
         int i;
-        for (i = 0; i < 6; i++) SendMessageA(hs[i], WM_SETFONT, (WPARAM)f, TRUE);
+        for (i = 0; i < 7; i++) SendMessageA(hs[i], WM_SETFONT, (WPARAM)f, TRUE);
     }
 
     /* reflect current state: autostart from the Run key, Taildrop from the
