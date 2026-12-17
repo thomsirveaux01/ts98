@@ -59,13 +59,15 @@
 #define IDM_OPT_SETTINGS  203  /* main-window Options menu -> Settings tab */
 #define IDM_OPT_ACCOUNTS  204  /* main-window Options menu -> Accounts tab */
 /* About/Settings window child IDs (g98#84; Apply g98#85) */
-#define IDA_TAB       301
+#define IDA_TAB       301   /* the Settings tab strip (g98#84) */
 #define IDA_PING      307   /* detail-pane Ping button (g98#87) */
 #define IDA_ACCT_LIST   310 /* Accounts tab controls (g98#91) */
 #define IDA_ACCT_SWITCH 311
 #define IDA_ACCT_LOGOUT 312
 #define IDA_ACCT_ADD    313 /* Add Account... (g98#91b) */
 #define IDA_AUTH_CLOSE  314 /* auth-wait dialog (g98#91b) */
+#define IDA_SU_KEY      315 /* first-run setup: Authenticate button (g98#102) */
+#define IDA_SU_CLOSE    316 /* first-run setup: Close button (g98#102) */
 #define IDA_AUTO      302
 #define IDA_RECV      303
 #define IDA_DIR       304
@@ -77,12 +79,16 @@
 #define IDI_TRAY_OFF  101
 #define IDI_APP_32    102   /* the main window's icon (title bar / taskbar) */
 #define IDI_TRAY_EXIT 103   /* live + an exit node selected (g98#80) */
+#define IDI_DOT_ON    104   /* 8x8 connection-status dot, live (g98#103) */
+#define IDI_DOT_OFF   105   /* 8x8 connection-status dot, offline (g98#103) */
 #define WM_TRAYCB     (WM_APP + 1)
 #define POLL_MS       5000
 #define API_ADDR      "127.0.0.1"
 #define API_PORT      41112
 #define INSTALL_DIR   "C:\\Program Files\\TS98"
 #define NODE_EXE      INSTALL_DIR "\\TS98.EXE"
+#define CLI_EXE       INSTALL_DIR "\\T98CLI.EXE"
+#define SETUP_EXE     INSTALL_DIR "\\T98SETUP.EXE"
 /* The state-directory account system (g98#91b): an account IS a tailscaled
  * state directory. DEFAULT keeps INSTALL_DIR\TS98DSTATE; extra accounts are
  * INSTALL_DIR\TS98ACCT\01, 02, ...; INSTALL_DIR\TS98ACCT\ACTIVE records which
@@ -137,10 +143,20 @@ __declspec(dllimport) HINSTANCE WINAPI ShellExecuteA(HWND, LPCSTR, LPCSTR,
                                                      LPCSTR, LPCSTR, int);
 
 static HICON g_icon_live, g_icon_off, g_icon_exit;
+static HICON g_dot_live, g_dot_off;   /* 8x8 status dots; NULL -> hand-drawn fallback */
 static CHAR  g_menuStatus[128] = ""; /* WM_MEASUREITEM has no menu handle; the status text is kept here for sizing */
 static HICON g_hIconApp = NULL;   /* main window icon (32x32), loaded in WinMain */
 static HICON g_hIconSm  = NULL;   /* title bar / taskbar small icon (16x16) */
 static int   g_state = -1;   /* -1 unknown, 0 offline, 1 live */
+static CHAR  g_backend[24] = ""; /* the daemon's backendState, from the last /status */
+/* g98#102 first-run classification state: the daemon creates tailscaled.state
+ * BEFORE any auth, so the file's absence only marks the truly-first run; the
+ * honest "no profile" signal is backendState NeedsLogin/NoState once the
+ * daemon answers. g_suClassified stops the check once answered; g_suDismissed
+ * keeps a user who closes the dialog without signing in from being nagged
+ * until the next launch. */
+static int   g_suClassified = 0;
+static int   g_suDismissed  = 0;
 static int   g_exit = 0;     /* a peer carries "exitNode":true (g98#80) */
 /* sized so the tooltip's worst case fits szTip[64]:
  * "ts98 - " (7) + tailnet (31+NUL) + " (connected, exit node)" (23) + NUL */
@@ -224,6 +240,16 @@ static int poll_status(void)
     buf[total] = 0;
 
     if (!strstr(buf, " 200 ")) return 0;
+    {   /* the backendState string (g98#102 setup classification) */
+        char *bs = strstr(buf, "\"backendState\":\"");
+        if (bs) {
+            char *v = bs + 16, *e = strchr(v, '"');
+            int l = e ? (int)(e - v) : 0;
+            if (l > (int)sizeof(g_backend) - 1) l = (int)sizeof(g_backend) - 1;
+            memcpy(g_backend, v, l);
+            g_backend[l] = 0;
+        }
+    }
     self = strstr(buf, "\"self\"");
     if (!self) return 0;
     on = strstr(self, "\"online\":true");
@@ -735,38 +761,6 @@ static HFONT    g_fontHead = NULL;
 static HFONT g_fontBold = NULL;
 static int   g_lineH    = 0;
 
-/* Status light (g98#77): the human-drawn 8×8 diamond replaces the g98#73
- * Ellipse. The art is binary-alpha (transparent / fill / shadow), so it ships
- * as two 8-bit row masks per state — bit 7 is the leftmost pixel — and is
- * painted with SetPixel; at one diamond per node row that is cheaper to write
- * than a bitmap object and needs no GDI resource lifetime to manage.
- * Colors are taken verbatim from the supplied art. */
-static const unsigned char g_dotFillOn[8]  = { 0x3C, 0x7E, 0xFE, 0xFE, 0xFE, 0xFE, 0x7C, 0x00 };
-static const unsigned char g_dotEdgeOn[8]  = { 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x02, 0x3C };
-#define DOT_ON_FILL_RGB  RGB(0, 255, 0)     /* art: bright green */
-#define DOT_ON_EDGE_RGB  RGB(0, 128, 0)     /* art: shadow green */
-static const unsigned char g_dotFillOff[8] = { 0x3C, 0x7E, 0xFE, 0xFE, 0xFE, 0xFE, 0x7C, 0x00 };
-static const unsigned char g_dotEdgeOff[8] = { 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x02, 0x3C };
-#define DOT_OFF_FILL_RGB RGB(128, 128, 128) /* art: gray */
-#define DOT_OFF_EDGE_RGB RGB(0, 0, 0)       /* art: shadow black */
-
-/* Paint one 8×8 diamond with its top-left at (x, y). */
-static void dot_diamond(HDC hdc, int x, int y, int online)
-{
-    const unsigned char *fill = online ? g_dotFillOn  : g_dotFillOff;
-    const unsigned char *edge = online ? g_dotEdgeOn  : g_dotEdgeOff;
-    COLORREF fillC = online ? DOT_ON_FILL_RGB : DOT_OFF_FILL_RGB;
-    COLORREF edgeC = online ? DOT_ON_EDGE_RGB : DOT_OFF_EDGE_RGB;
-    int row, col;
-    for (row = 0; row < 8; row++) {
-        for (col = 0; col < 8; col++) {
-            unsigned bit = (unsigned)(1 << (7 - col));
-            if (fill[row] & bit)      SetPixel(hdc, x + col, y + row, fillC);
-            else if (edge[row] & bit) SetPixel(hdc, x + col, y + row, edgeC);
-        }
-    }
-}
-
 /* List-row mapping: a row is either a user-group header (g_rowEnt = -1) or a
  * node (index into g_nodes). */
 static CHAR g_rowLab[MAX_ROWS][160];
@@ -881,6 +875,21 @@ static void det_dot(HDC dc, int cx, int cy, int r, int live)
     SelectObject(dc, op);
     DeleteObject(b);
     DeleteObject(p);
+}
+
+/* Draw the 8x8 connection-status dot (g98#103, human 2026-12-17) with top-left
+ * at (x, y): the resource icon when it loaded, the hand-drawn circle
+ * otherwise. The AND-masked ICOs are transparent at the corners and follow
+ * whatever background they land on. */
+static void dot_icon(HDC dc, int x, int y, int live)
+{
+    HICON h = live ? g_dot_live : g_dot_off;
+    if (h) {
+        DrawIconEx(dc, x, y, h, 8, 8, 0, NULL, DI_NORMAL);
+        return;
+    }
+    if (live) det_dot(dc, x + 4, y + 4, 4, 1);
+    else      det_dot(dc, x + 4, y + 4, 4, 0);
 }
 
 /* The period group box (human 2026-12-16, the Win98 Folder Options look):
@@ -1043,21 +1052,28 @@ static void detail_paint(HWND hwnd)
 
     /* --- status line: dot + Connected/Disconnected, and the "this node"
      * badge on the SAME line to the right of the status (human 2026-12-16;
-     * it used to ride the name line) ------------------------------------- */
+     * it used to ride the name line). The dot is the 8x8 resource icon
+     * (g98#103); the badge is an etched frame in the group-box language
+     * (human 2026-12-17: "a box like the ones around Tailscale Addresses",
+     * text inside, nothing nested) sized to the status row. ----------- */
     {
         const CHAR *stxt = e->online ? "Connected" : "Disconnected";
-        det_dot(dc, x0 + 5, y + 6, 5, e->online);
+        SIZE sts;
+        dot_icon(dc, x0 + 1, y + 2, e->online);
+        GetTextExtentPoint32(dc, stxt, lstrlenA(stxt), &sts);
         TextOutA(dc, x0 + 18, y, stxt, lstrlenA(stxt));
         if (e->is_self) {
-            SIZE sts;
             RECT br;
-            GetTextExtentPoint32(dc, stxt, lstrlenA(stxt), &sts);
+            SIZE bts;
+            GetTextExtentPoint32(dc, "this node", 9, &bts);
             br.left   = x0 + 18 + sts.cx + 14;
-            br.top    = y + 1;
-            br.right  = br.left + 62;
-            br.bottom = br.top + 16;
-            DrawEdge(dc, &br, EDGE_SUNKEN, BF_RECT | BF_ADJUST);
-            TextOutA(dc, br.left + 5, br.top + 2, "this node", 9);
+            br.top    = y - 3;
+            br.right  = br.left + bts.cx + 12;
+            br.bottom = y + sts.cy + 3;
+            DrawEdge(dc, &br, EDGE_ETCHED, BF_RECT | BF_ADJUST);
+            TextOutA(dc, br.left + 6,
+                     br.top + (br.bottom - br.top - sts.cy) / 2,
+                     "this node", 9);
         }
     }
     y += 28;
@@ -1478,9 +1494,10 @@ static void list_draw(LPDRAWITEMSTRUCT di)
     r1 = di->rcItem; r1.top += 1;       r1.bottom = r1.top + g_lineH;
     r2 = r1;        r2.top = r1.bottom; r2.bottom = r2.top + g_lineH;
 
-    /* status light: the 8 px diamond, centered on the first line */
+    /* status light: the 8 px resource icon (g98#103), centered on the
+     * first line */
     cy = r1.top + g_lineH / 2;
-    dot_diamond(di->hDC, x, cy - 4, g_nodes[ent].online ? 1 : 0);
+    dot_icon(di->hDC, x, cy - 4, g_nodes[ent].online ? 1 : 0);
 
     if (g_nodes[ent].is_self)
         wsprintfA(line, "* %s", g_nodes[ent].name);
@@ -1507,10 +1524,22 @@ static void list_draw(LPDRAWITEMSTRUCT di)
  * while a control differs from the last loaded/applied state (g98#85). */
 
 static HWND g_hAbout = NULL;
-static HWND g_hAbTab = NULL, g_hAbText = NULL;
+static HWND g_hAbText = NULL;
 static HWND g_hStAuto = NULL, g_hStRecv = NULL, g_hStLbl = NULL;
 static HWND g_hStDir = NULL, g_hStBrowse = NULL, g_hStNote = NULL;
 static HWND g_hStApply = NULL;
+
+/* Tab strip (g98#84): a plain SysTabControl32 — the native control IS the
+ * System-Properties look (tabs riding the page frame, dotted focus rect),
+ * painted by comctl32 itself. The g98#103 hand-drawn strip could not
+ * reproduce that and is gone. WM_SETFONT with the GUI font is explicit:
+ * the control's unset default renders its labels bold and oversized
+ * (measured on ts98-dev 2026-12-17: the "except for the bold text"
+ * complaint) — the documented message is "Sets the font used for
+ * labels". */
+static HWND g_hAbTab = NULL;
+
+static void about_show_page(int which);   /* defined with the page controls */
 /* Accounts tab (g98#91): the profile list from the daemon's /accounts line
  * protocol, the detail block for the selected row, and the two actions. */
 static HWND g_hAcLbl = NULL, g_hAcList = NULL, g_hAcInfo = NULL;
@@ -1802,7 +1831,7 @@ static LRESULT CALLBACK auth_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_TIMER:
         if (wp == 1) {
-            CHAR resp[1024], url[480], *p;
+            CHAR resp[8192], url[480], *p;   /* 8192: authorized JSON > 1 KB (g98#102) */
             if (!api_http("GET /status", NULL, resp, sizeof(resp))) {
                 SetWindowTextA(g_hAuthNote,
                     "Waiting for the node daemon to come up...");
@@ -1816,7 +1845,11 @@ static LRESULT CALLBACK auth_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             p = strstr(resp, "\"authUrl\":\"");
             if (p) {
-                p += 11;
+                /* +10 lands ON the value's opening quote - json_unescape_str
+                 * requires that; +11 skipped it and always parsed empty
+                 * (g98#102, measured: "url parsed: (empty)" while the field
+                 * held the login URL). */
+                p += 10;
                 url[0] = 0;
                 json_unescape_str((const CHAR **)&p, url, sizeof(url));
                 if (url[0]) SetWindowTextA(g_hAuthUrl, url);
@@ -1880,6 +1913,295 @@ static void show_auth_wait(void)
     }
     SetTimer(g_hAuth, 1, 2000, NULL);
     blog("auth dialog shown");
+}
+
+/* ---- first-run setup dialog (g98#102, human 2026-12-17) ------------------
+ * A machine with no profile (no tailscaled.state in the active state
+ * directory) has nothing to show but a tray icon, which is not a signal.
+ * Running the EXE there now opens THIS dialog: the boxed auth URL (open it
+ * on ANY other device - 98's IE cannot load the site, rules.md §13) and an
+ * auth-key field. Either path authenticates; when the backend reaches
+ * Running the dialog closes and the main window opens - that is the
+ * unmissable completion signal. The same routing covers re-auth after a
+ * wipe or logout, since the condition is identical: no live profile.
+ *
+ * Auth-key submission runs T98CLI up --authkey=<key> with the console
+ * hidden (SW_HIDE + CREATE_NEW_CONSOLE, the guest-proven construction from
+ * internal/spawn) and stdout/stderr into Logs\T98AUTHK.OUT; the first line
+ * of that file becomes the status text. No process-handle waits anywhere:
+ * /status is the honest source, per spawn.go's measured notes. */
+#define KEYOUT_F INSTALL_DIR "\\Logs\\T98AUTHK.OUT"
+
+static void open_main_window(void);   /* defined below with the main window */
+
+static HWND   g_hSetup = NULL;
+static HWND   g_hSuUrl = NULL, g_hSuKey = NULL, g_hSuStat = NULL;
+static CHAR   g_suUrlSeen[480] = "";  /* last authUrl shown, to not re-set it */
+static int    g_suUpSent = 0;         /* POST /up fired once (issues the URL) */
+static int    g_suKeyPending = 0;     /* a T98CLI key run is still in flight */
+static int    g_suDone = 0;           /* closed BECAUSE auth succeeded */
+static DWORD  g_suKeyAt = 0;
+
+static void su_status(const CHAR *msg)
+{
+    if (g_hSuStat) SetWindowTextA(g_hSuStat, msg);
+}
+
+/* g98#102: the adapter's IP write stays t98setup's job - netconf is 800
+ * lines of registry walking, and its fast path on a Running node is exactly
+ * the missing step: write the daemon's CURRENT IP to the virtual adapter,
+ * verify the Run key, log to T98SETUP.LOG, exit in seconds. Spawned hidden
+ * (SW_HIDE + CREATE_NEW_CONSOLE, the spawn.go-measured construction); it
+ * needs no stdin and its console output is redundant with its log. */
+static void su_run_netconf(void)
+{
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    /* NULL std handles: the child gets none (t41-measured, see spawn.go) */
+    memset(&pi, 0, sizeof(pi));
+    if (CreateProcessA(SETUP_EXE, NULL, NULL, NULL, FALSE, CREATE_NEW_CONSOLE,
+                       NULL, INSTALL_DIR, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);   /* fire-and-forget; T98SETUP.LOG is the record */
+        blog("setup: netconf pass spawned hidden");
+    } else {
+        blog("setup: netconf spawn FAILED err=%lu", (unsigned long)GetLastError());
+    }
+}
+
+/* The machine is "not set up" when the active profile has no state file:
+ * fresh install, wiped identity, or logged out. Cheap and honest. */
+static int setup_needed(void)
+{
+    CHAR p[200];
+    wsprintfA(p, "%s\\tailscaled.state", active_dir());
+    return GetFileAttributesA(p) == 0xFFFFFFFF;   /* INVALID_SET_FILE_POINTER */
+}
+
+static void su_submit_key(HWND hwnd)
+{
+    CHAR key[256], args[640];
+    HANDLE hf;
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+
+    GetWindowTextA(g_hSuKey, key, (int)sizeof(key));
+    if (!key[0]) { su_status("Enter an auth key first."); return; }
+
+    DeleteFileA(KEYOUT_F);
+    hf = CreateFileA(KEYOUT_F, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                     FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf == INVALID_HANDLE_VALUE) {
+        su_status("Could not open the key-result file.");
+        return;
+    }
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdOutput = hf;
+    si.hStdError  = hf;
+    memset(&pi, 0, sizeof(pi));
+    /* The key is a tskey-... token: no spaces, so no quoting games. The
+     * program path is quoted for the space in the install directory. */
+    wsprintfA(args, "\"%s\" up --authkey=%s", CLI_EXE, key);
+    if (!CreateProcessA(CLI_EXE, args, NULL, NULL, TRUE, CREATE_NEW_CONSOLE,
+                        NULL, INSTALL_DIR, &si, &pi)) {
+        DWORD e = GetLastError();
+        CloseHandle(hf);
+        blog("setup: T98CLI spawn failed err=%lu", (unsigned long)e);
+        su_status("Could not start T98CLI - is it installed?");
+        return;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);   /* never waited on; the timer reads the file */
+    CloseHandle(hf);            /* the child inherited its own duplicate */
+    g_suKeyPending = 1;
+    g_suKeyAt = GetTickCount();
+    su_status("Submitting auth key...");
+    blog("setup: auth key submitted");
+}
+
+static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDA_SU_KEY)   { su_submit_key(hwnd); return 0; }
+        if (LOWORD(wp) == IDA_SU_CLOSE) { DestroyWindow(hwnd); return 0; }
+        break;
+    case WM_TIMER:
+        if (wp == 1) {
+            /* 8192, not 1024: an AUTHORIZED node's /status (self block +
+             * peers) runs past a kilobyte and truncated at 1023 bytes in
+             * testing (g98#102, measured on ts98-dev) */
+            CHAR resp[8192], url[480], *p;
+            if (!api_http("GET /status", NULL, resp, sizeof(resp))) {
+                su_status("Waiting for the node daemon to come up...");
+                return 0;
+            }
+            blog("setup tick: status resp %lu bytes", (unsigned long)strlen(resp));
+            /* First tick with the daemon up: request the login so the
+             * control plane issues the auth URL - the same call T98SETUP's
+             * trigger makes. */
+            if (!g_suUpSent) {
+                g_suUpSent = 1;
+                api_http("POST /up", NULL, resp, sizeof(resp));
+                blog("setup: login triggered via /up");
+            }
+            p = strstr(resp, "\"backendState\":\"");
+            if (p && !strncmp(p + 16, "Running", 7)) {
+                blog("setup: authorized and running");
+                g_suDone = 1;
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            p = strstr(resp, "\"authUrl\":\"");
+            blog("setup tick: authUrl field %s", p ? "found" : "absent");
+            if (p) {
+                p += 10;   /* ON the value's opening quote; see auth_wndproc */
+                url[0] = 0;
+                json_unescape_str((const CHAR **)&p, url, sizeof(url));
+                blog("setup tick: url parsed: %s", url[0] ? url : "(empty)");
+                if (url[0] && strcmp(url, g_suUrlSeen)) {
+                    lstrcpynA(g_suUrlSeen, url, sizeof(g_suUrlSeen));
+                    if (!SetWindowTextA(g_hSuUrl, url))
+                        blog("setup tick: SetWindowText FAILED err=%lu",
+                             (unsigned long)GetLastError());
+                    su_status("Open the link above on another device to sign in.");
+                }
+            }
+            /* Auth-key follow-up: the child holds KEYOUT_F exclusively while
+             * it runs, so a sharing violation means "still working" and a
+             * successful open means it exited - then the file's first line is
+             * the answer. */
+            if (g_suKeyPending) {
+                CHAR buf[640], line[160], m[220];
+                DWORD n = 0, e;
+                HANDLE hf;
+                int i;
+                hf = CreateFileA(KEYOUT_F, GENERIC_READ,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+                e = GetLastError();
+                if (hf != INVALID_HANDLE_VALUE) {
+                    ReadFile(hf, buf, (int)sizeof(buf) - 1, &n, NULL);
+                    CloseHandle(hf);
+                    buf[n] = 0;
+                    i = 0;
+                    while (buf[i] == '\r' || buf[i] == '\n' || buf[i] == ' ') i++;
+                    n = (DWORD)i;
+                    while (n > 0 && buf[n-1] != '\r' && buf[n-1] != '\n') n--;
+                    buf[n] = 0;
+                    lstrcpynA(line, buf + i, sizeof(line));
+                    g_suKeyPending = 0;
+                    if (line[0]) {
+                        wsprintfA(m, "Key result: %s", line);
+                        su_status(m);
+                        blog("setup: key result: %s", line);
+                    } else {
+                        su_status("Key accepted; waiting for the node to come up...");
+                        blog("setup: key run exited silent");
+                    }
+                } else if (e != ERROR_SHARING_VIOLATION &&
+                           GetTickCount() - g_suKeyAt > 20000) {
+                    g_suKeyPending = 0;
+                    su_status("T98CLI never answered - check the key, then retry.");
+                    blog("setup: key run produced no file");
+                }
+            }
+        }
+        return 0;
+    case WM_CLOSE:
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        KillTimer(hwnd, 1);
+        g_hSetup = NULL;
+        g_hSuUrl = g_hSuKey = g_hSuStat = NULL;
+        g_suUrlSeen[0] = 0;
+        g_suUpSent = 0;
+        g_suKeyPending = 0;
+        /* Auth succeeded: the main window IS the completion signal.
+         * A plain Close means "not now" - do not re-show until next launch. */
+        if (g_suDone) {
+            g_suDone = 0;
+            su_run_netconf();
+            open_main_window();
+        } else {
+            g_suDismissed = 1;
+            blog("setup dialog dismissed without auth");
+        }
+        return 0;
+    }
+    return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+static void show_setup(void)
+{
+    WNDCLASSA wc;
+    HFONT f;
+    HWND c;
+    if (g_hSetup && IsWindow(g_hSetup)) {
+        SetForegroundWindow(g_hSetup);
+        return;
+    }
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc   = setup_wndproc;
+    wc.hInstance     = GetModuleHandleA(NULL);
+    wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    wc.lpszClassName = "Ts98Setup";
+    RegisterClassA(&wc);   /* duplicate registration is harmless (1410) */
+    g_hSetup = CreateWindowExA(WS_EX_DLGMODALFRAME, "Ts98Setup",
+                               "TS98 - Set up this node",
+                               WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                               CW_USEDEFAULT, CW_USEDEFAULT, 500, 330,
+                               NULL, NULL, GetModuleHandleA(NULL), NULL);
+    if (!g_hSetup) {
+        blog("setup dialog create failed err=%lu", (unsigned long)GetLastError());
+        return;
+    }
+    f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    /* WS_VISIBLE on every child (the g98#91b lesson: an invisible child
+     * stays invisible; nothing ShowWindows these later). */
+    c = CreateWindowExA(0, "STATIC",
+                        "Welcome to TS98. This node is not signed in yet.\r\n"
+                        "Authorize it on ANY device (this machine's browser cannot):",
+                        WS_CHILD | WS_VISIBLE, 16, 12, 468, 34, g_hSetup, NULL,
+                        GetModuleHandleA(NULL), NULL);
+    SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
+    g_hSuUrl = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT",
+                        "(waiting for the address from Tailscale...)",
+                        WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY |
+                        ES_AUTOVSCROLL | ES_NOHIDESEL,
+                        16, 50, 468, 86, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
+    SendMessageA(g_hSuUrl, WM_SETFONT, (WPARAM)f, TRUE);
+    c = CreateWindowExA(0, "STATIC", "- or paste an auth key:",
+                        WS_CHILD | WS_VISIBLE, 16, 148, 468, 18, g_hSetup, NULL,
+                        GetModuleHandleA(NULL), NULL);
+    SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
+    g_hSuKey = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "",
+                        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                        16, 168, 368, 24, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
+    SendMessageA(g_hSuKey, WM_SETFONT, (WPARAM)f, TRUE);
+    c = CreateWindowExA(0, "BUTTON", "Authenticate",
+                        WS_CHILD | WS_VISIBLE, 392, 167, 92, 26, g_hSetup,
+                        (HMENU)IDA_SU_KEY, GetModuleHandleA(NULL), NULL);
+    SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
+    g_hSuStat = CreateWindowExA(0, "STATIC", "Starting the node...",
+                        WS_CHILD | WS_VISIBLE, 16, 204, 468, 40, g_hSetup, NULL,
+                        GetModuleHandleA(NULL), NULL);
+    SendMessageA(g_hSuStat, WM_SETFONT, (WPARAM)f, TRUE);
+    c = CreateWindowExA(0, "BUTTON", "Close",
+                        WS_CHILD | WS_VISIBLE, 200, 252, 100, 26, g_hSetup,
+                        (HMENU)IDA_SU_CLOSE, GetModuleHandleA(NULL), NULL);
+    SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
+    SetTimer(g_hSetup, 1, 2000, NULL);
+    blog("setup dialog shown");
 }
 
 /* Show one tab's controls: 0 = Settings, 1 = Accounts, 2 = About. The
@@ -2146,12 +2468,14 @@ static LRESULT CALLBACK about_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             ((LPMEASUREITEMSTRUCT)lp)->itemHeight = 2 * tm.tmHeight + 3;
         }
         return TRUE;
-    case WM_DRAWITEM:
-        if (((LPDRAWITEMSTRUCT)lp)->hwndItem == g_hAcList) {
-            acct_draw((LPDRAWITEMSTRUCT)lp);
+    case WM_DRAWITEM: {
+        LPDRAWITEMSTRUCT di = (LPDRAWITEMSTRUCT)lp;
+        if (di->hwndItem == g_hAcList) {
+            acct_draw(di);
             return TRUE;
         }
         break;
+    }
     case WM_ACCT_REFRESH:
         accounts_refresh();
         return 0;
@@ -2227,19 +2551,22 @@ static void show_about(int tab)
     if (!hwnd) { blog("about create failed err=%lu", (unsigned long)GetLastError()); return; }
     f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
 
-    /* tab strip first; page controls are plain children laid over it */
+    /* tab strip first (g98#84); page controls are plain children laid
+     * over it. First tab = default (g98#85); Accounts sits between
+     * Settings and About (g98#91). */
     g_hAbTab = CreateWindowExA(0, "SysTabControl32", NULL,
                                WS_CHILD | WS_VISIBLE | WS_TABSTOP,
                                8, 8, 364, 348, hwnd, (HMENU)IDA_TAB,
                                GetModuleHandleA(NULL), NULL);
     memset(&ti, 0, sizeof(ti));
     ti.mask = TCIF_TEXT;
-    ti.pszText = "Settings";          /* first tab = default (g98#85) */
+    ti.pszText = "Settings";
     TabCtrl_InsertItem(g_hAbTab, 0, &ti);
-    ti.pszText = "Accounts";          /* g98#91: between Settings and About */
+    ti.pszText = "Accounts";
     TabCtrl_InsertItem(g_hAbTab, 1, &ti);
     ti.pszText = "About";
     TabCtrl_InsertItem(g_hAbTab, 2, &ti);
+    SendMessageA(g_hAbTab, WM_SETFONT, (WPARAM)f, TRUE);
 
     /* About page: the original read-only text */
     /* no scrollbar: the About text is fixed and fits (human 2026-12-16) */
@@ -2343,15 +2670,14 @@ static void show_about(int tab)
     if (!dir[0]) mydocs_taildrop_path(dir, sizeof(dir));
     SetWindowTextA(g_hStDir, dir);
 
-    /* Button row: Cancel in the exact middle, OK and Apply the same distance
-     * from it on either side (human 2026-12-15) — computed from the client
-     * rect, not hard-coded, so the row stays centred if the window ever
-     * resizes. */
+    /* Button row: right-aligned (human 2026-12-17, the System-Properties
+     * look) — computed from the client rect, not hard-coded, so the row
+     * tracks the window edge if it ever resizes. */
     {
         RECT rc;
         int bw = 80, gap = 8, x0;
         GetClientRect(hwnd, &rc);
-        x0 = (rc.right - (bw * 3 + gap * 2)) / 2;
+        x0 = rc.right - 10 - (bw * 3 + gap * 2);
         ok = CreateWindowExA(0, "BUTTON", "OK",
                          WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
                          x0, 364, bw, 26, hwnd, (HMENU)IDOK,
@@ -2754,9 +3080,13 @@ static void open_main_window(void)
                                   LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT |
                                   WS_VSCROLL,
                                   0, 0, 0, 0, g_hMain, NULL, hm, NULL);
-        /* the detail pane is owner-drawn since g98#87 (no font message);
-         * the node list keeps its scrollbar, the pane needs none */
-        g_hDetail = CreateWindowExA(WS_EX_CLIENTEDGE, "Ts98Detail", NULL,
+        /* The detail pane is owner-drawn since g98#87 (no font message);
+         * the node list keeps its scrollbar, the pane needs none.
+         * No sunken frame (human 2026-12-17, "show it as chrome"): the
+         * pane reads as open window rather than a nested box; the group
+         * boxes inside carry the section structure, and the list's own
+         * edge is the divider between the two columns. */
+        g_hDetail = CreateWindowExA(0, "Ts98Detail", NULL,
                                     WS_CHILD | WS_VISIBLE,
                                     0, 0, 0, 0, g_hMain, NULL, hm, NULL);
         /* the Ping button (g98#87): a child of the detail pane at the fixed
@@ -2846,6 +3176,22 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         set_state(hwnd, st == 1 ? 1 : 0);
         maybe_reicon(hwnd);   /* g98#80: exit-state changes arrive with the
                                * connection state unchanged */
+        /* g98#102: NeedsLogin IS "no profile" - show the setup dialog
+         * (unless dismissed this run; show_setup is idempotent). NOT
+         * NoState: a RUNNING daemon reports NoState for its first seconds
+         * before prefs load (measured 2026-12-17: the dialog wrongly popped
+         * over an authorized node at boot). The true fresh-install case is
+         * caught earlier, in WinMain, by the absent state file. */
+        if (!g_suClassified && g_daemon) {
+            if (st == 1 || !strcmp(g_backend, "Stopped")) {
+                g_suClassified = 1;   /* logged in and settled */
+            } else if (!strcmp(g_backend, "NeedsLogin")) {
+                g_suClassified = 1;
+                if (!g_suDismissed)
+                    show_setup();
+            }
+            /* Starting / NoState / unparsed: undetermined, re-check next tick */
+        }
         return 0;
     }
 
@@ -3147,6 +3493,15 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     g_icon_exit = LoadImageA(GetModuleHandleA(NULL),
                              MAKEINTRESOURCEA(IDI_TRAY_EXIT),
                              IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+    /* the 8x8 status dots (g98#103, human 2026-12-17): used by the sidebar
+     * and the detail pane. 8bpp BMP-entry ICOs with a real AND mask, the one
+     * icon encoding 98 honors natively. */
+    g_dot_live = LoadImageA(GetModuleHandleA(NULL),
+                            MAKEINTRESOURCEA(IDI_DOT_ON),
+                            IMAGE_ICON, 8, 8, LR_DEFAULTCOLOR);
+    g_dot_off = LoadImageA(GetModuleHandleA(NULL),
+                           MAKEINTRESOURCEA(IDI_DOT_OFF),
+                           IMAGE_ICON, 8, 8, LR_DEFAULTCOLOR);
     if (!g_icon_exit) g_icon_exit = g_icon_live;   /* exit state falls back to the live icon */
     if (!g_icon_live || !g_icon_off) {
         blog("icon load failed live=%p off=%p",
@@ -3165,6 +3520,11 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     if (g_state < 0) {
         g_pending = 1;
         spawn_node();
+        /* g98#102: a first launch on a machine with no profile is the setup
+         * moment - show the auth dialog instead of leaving a tray icon as
+         * the only evidence anything is happening. */
+        if (setup_needed())
+            show_setup();
     }
 
     fill_nid(hwnd, &nid);
