@@ -2899,8 +2899,14 @@ static LRESULT CALLBACK about_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             settings_apply();   /* stays open; settings_capture dimmed it */
             return 0;
         case IDA_ACCT_LIST:    /* g98#91 */
-            if (HIWORD(wp) == LBN_SELCHANGE)
+            if (HIWORD(wp) == LBN_SELCHANGE) {
                 accounts_info();
+                /* same medicine as the sidebar's LBN_SELCHANGE fix: 98 does
+                 * not repaint the previously selected row of an owner-drawn
+                 * list when the selection moves, so both rows stayed
+                 * highlighted (human 2026-12-18) */
+                InvalidateRect(g_hAcList, NULL, TRUE);
+            }
             return 0;
         case IDA_ACCT_SWITCH: {
             /* g98#91b: switching is tray-side — stop the daemon, point
