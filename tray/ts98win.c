@@ -88,6 +88,7 @@
 #define IDI_DOT_OFF   105   /* 8x8 connection-status dot, offline (g98#103) */
 #define IDI_PIN       106   /* 16x16 thumbtack, the pin button (g98#104) */
 #define IDI_EXITB     107   /* 16x16 blue arrow, the exit-node toggle (g98#106) */
+#define IDI_SEARCHI   108   /* 8x8 magnifier, the search box's right edge (2026-12-18) */
 #define WM_TRAYCB     (WM_APP + 1)
 #define POLL_MS       5000
 #define API_ADDR      "127.0.0.1"
@@ -759,10 +760,16 @@ static HWND     g_hList   = NULL;
 static HWND     g_hDetail = NULL;
 /* Sidebar search box (human 2026-12-18, the modern-client behavior): text
  * present -> flat filtered matches, no group headers; empty -> grouped list
- * restored. The query lives here and build_rows reads it on every rebuild. */
+ * restored. The query lives here and build_rows reads it on every rebuild.
+ * The field sits at the BOTTOM of the sidebar (human 2026-12-18) and wears
+ * the modern-client dress: a faded "Search..." hint while it is empty and
+ * unfocused (no EM_SETCUEBANNER on 9x -- the hint is painted by the subclass
+ * after the edit paints itself), plus the human-drawn 8x8 magnifier on the
+ * right edge. */
 static HWND     g_hSearch = NULL;
 static CHAR     g_searchQ[64];
 static WNDPROC  g_searchOrig = NULL;
+static HICON    g_icon_search = NULL;
 #define SEARCH_H 22
 /* g98#87: the detail pane is owner-drawn; g_detIdx is the node it shows and
  * g_fontHead the larger bold header font (created beside g_fontBold). */
@@ -1768,15 +1775,53 @@ static void search_apply(void)
     InvalidateRect(g_hList, NULL, TRUE);
 }
 
+/* The decoration pass: the magnifier on the right edge always, the faded
+ * "Search..." hint when the field is empty AND unfocused (clicking it --
+ * taking focus -- makes the hint go away, the modern behavior). Runs after
+ * the edit has painted itself, so it must re-run on every focus change. */
+static void search_deco(HWND hwnd)
+{
+    RECT rc;
+    HDC dc;
+    if (g_icon_search) {
+        GetClientRect(hwnd, &rc);
+        dc = GetDC(hwnd);
+        DrawIconEx(dc, rc.right - 13, (rc.bottom - 8) / 2,
+                   g_icon_search, 8, 8, 0, NULL, DI_NORMAL);
+        ReleaseDC(hwnd, dc);
+    }
+    if (GetWindowTextLengthA(hwnd) == 0 && GetFocus() != hwnd) {
+        HGDIOBJ of;
+        dc = GetDC(hwnd);
+        of = SelectObject(dc, (HFONT)GetStockObject(DEFAULT_GUI_FONT));
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
+        DrawTextA(dc, "Search...", -1, &rc,
+                  DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(dc, of);
+        ReleaseDC(hwnd, dc);
+    }
+}
+
 /* Escape in the search box clears it; SetWindowText fires EN_CHANGE, which
- * is the one place the filter is actually applied. */
+ * is the one place the filter is actually applied. Focus changes repaint so
+ * the hint appears/disappears with the caret. */
 static LRESULT CALLBACK search_subproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    LRESULT rr;
     if (msg == WM_CHAR && wp == VK_ESCAPE) {
         SetWindowTextA(hwnd, "");
         return 0;
     }
-    return CallWindowProcA(g_searchOrig, hwnd, msg, wp, lp);
+    if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
+        rr = CallWindowProcA(g_searchOrig, hwnd, msg, wp, lp);
+        InvalidateRect(hwnd, NULL, TRUE);
+        return rr;
+    }
+    rr = CallWindowProcA(g_searchOrig, hwnd, msg, wp, lp);
+    if (msg == WM_PAINT)
+        search_deco(hwnd);
+    return rr;
 }
 
 /* ---- Exit node flyout (g98#80) ------------------------------------------
@@ -3520,10 +3565,10 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         int lw;
         if (!g_hList || w <= 0 || h <= 0) break;
         lw = w * 2 / 5;
-        /* the search box owns the sidebar's top strip (human 2026-12-18);
-         * the detail pane stays full height beside it */
-        if (g_hSearch) MoveWindow(g_hSearch, 0, 0, lw, SEARCH_H, TRUE);
-        MoveWindow(g_hList,   0, SEARCH_H, lw, h - SEARCH_H, TRUE);
+        /* the search box owns the sidebar's BOTTOM strip (human
+         * 2026-12-18); the detail pane stays full height beside it */
+        if (g_hSearch) MoveWindow(g_hSearch, 0, h - SEARCH_H, lw, SEARCH_H, TRUE);
+        MoveWindow(g_hList,   0, 0, lw, h - SEARCH_H, TRUE);
         MoveWindow(g_hDetail, lw, 0, w - lw, h, TRUE);
         return 0;
     }
@@ -4102,6 +4147,10 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     g_icon_exitb = LoadImageA(GetModuleHandleA(NULL),
                               MAKEINTRESOURCEA(IDI_EXITB),
                               IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+    /* the search box's magnifier (2026-12-18) */
+    g_icon_search = LoadImageA(GetModuleHandleA(NULL),
+                               MAKEINTRESOURCEA(IDI_SEARCHI),
+                               IMAGE_ICON, 8, 8, LR_DEFAULTCOLOR);
     pin_load();
     if (!g_icon_exit) g_icon_exit = g_icon_live;   /* exit state falls back to the live icon */
     if (!g_icon_live || !g_icon_off) {
