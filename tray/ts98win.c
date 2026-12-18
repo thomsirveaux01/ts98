@@ -2039,6 +2039,7 @@ static void list_draw(LPDRAWITEMSTRUCT di)
 static HWND g_hAbout = NULL;
 static HWND g_hAbText = NULL;
 static HWND g_hAbIcon = NULL, g_hAbTitle = NULL, g_hAbTag = NULL;
+static HWND g_hAbVL[3] = {0}, g_hAbVV[3] = {0};   /* version-block label/value statics */
 static HWND g_hStAuto = NULL, g_hStRecv = NULL, g_hStLbl = NULL;
 static HWND g_hStDir = NULL, g_hStBrowse = NULL, g_hStNote = NULL;
 static HWND g_hStApply = NULL;
@@ -2724,11 +2725,15 @@ static void show_setup(void)
  * windows, which keeps the z-order and repaints trivial on 98. */
 static void about_show_page(int which)
 {
-    int set = (which == 0), acct = (which == 1);
+    int set = (which == 0), acct = (which == 1), i_v;
     ShowWindow(g_hAbText,  (set || acct) ? SW_HIDE : SW_SHOWNORMAL);
     ShowWindow(g_hAbIcon,  (set || acct) ? SW_HIDE : SW_SHOWNORMAL);
     ShowWindow(g_hAbTitle, (set || acct) ? SW_HIDE : SW_SHOWNORMAL);
     ShowWindow(g_hAbTag,   (set || acct) ? SW_HIDE : SW_SHOWNORMAL);
+    for (i_v = 0; i_v < 3; i_v++) {
+        ShowWindow(g_hAbVL[i_v], (set || acct) ? SW_HIDE : SW_SHOWNORMAL);
+        ShowWindow(g_hAbVV[i_v], (set || acct) ? SW_HIDE : SW_SHOWNORMAL);
+    }
     ShowWindow(g_hStAuto,  set ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hStRecv,  set ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hStLbl,   set ? SW_SHOWNORMAL : SW_HIDE);
@@ -3003,6 +3008,7 @@ static LRESULT CALLBACK about_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_hAbout = NULL;
         g_hAbTab = g_hAbText = NULL;
         g_hAbIcon = g_hAbTitle = g_hAbTag = NULL;
+        { int i; for (i = 0; i < 3; i++) g_hAbVL[i] = g_hAbVV[i] = NULL; }
         g_hStAuto = g_hStRecv = g_hStLbl = NULL;
         g_hStDir = g_hStBrowse = g_hStNote = NULL;
         g_hStApply = NULL;
@@ -3022,6 +3028,7 @@ static void show_about(int tab)
     CHAR resp[512], dir[260];
     CHAR *p;
     HFONT f;
+    static HFONT abBold = NULL;   /* the About page's bold face, built once */
     TCITEMA ti;
 
     if (g_hAbout && IsWindow(g_hAbout)) {
@@ -3040,10 +3047,6 @@ static void show_about(int tab)
     RegisterClassA(&wc);   /* duplicate registration is harmless (1410) */
 
     wsprintfA(txt,
-              "App version: %s build %s\r\n"
-              "Tailscale version: %s\r\n"
-              "GitHub: %s\r\n"
-              "\r\n"
               "TS98 builds on Tailscale (BSD 3-Clause,\r\n"
               "(c) 2020 Tailscale Inc & contributors). This project is\r\n"
               "not affiliated with or endorsed by Tailscale Inc.\r\n"
@@ -3056,7 +3059,6 @@ static void show_about(int tab)
               "\r\n"
               "Vibe-coded locally using open-weight Apache 2.0 models on\r\n"
               "Apple Silicon Macs.\r\n",
-              TS98_VERSION, TS98_BUILD, TS98_UPSTREAM, TS98_SOURCE_URL,
               TS98_AUTHOR);
 
     hwnd = CreateWindowExA(WS_EX_DLGMODALFRAME, "Ts98About", "TS98 Settings",
@@ -3065,6 +3067,14 @@ static void show_about(int tab)
                            NULL, NULL, GetModuleHandleA(NULL), NULL);
     if (!hwnd) { blog("about create failed err=%lu", (unsigned long)GetLastError()); return; }
     f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    if (!abBold) {
+        /* own bold face: show_about can run before the main window ever
+         * builds g_fontBold (Settings straight from the tray) */
+        LOGFONTA lf;
+        GetObjectA(f, sizeof(lf), &lf);
+        lf.lfWeight = FW_BOLD;
+        abBold = CreateFontIndirectA(&lf);
+    }
 
     /* tab strip first (g98#84); page controls are plain children laid
      * over it. First tab = default (g98#85); Accounts sits between
@@ -3088,15 +3098,6 @@ static void show_about(int tab)
      * block. No scrollbar: the text is fixed and fits (human 2026-12-16).
      * The header children hide with the text on the other tabs. */
     {
-        static HFONT abBold = NULL;
-        if (!abBold) {
-            /* own bold face: show_about can run before the main window ever
-             * builds g_fontBold (Settings straight from the tray) */
-            LOGFONTA lf;
-            GetObjectA(f, sizeof(lf), &lf);
-            lf.lfWeight = FW_BOLD;
-            abBold = CreateFontIndirectA(&lf);
-        }
         g_hAbIcon = CreateWindowExA(0, "STATIC", NULL,
                                WS_CHILD | SS_ICON,
                                16, 40, 32, 32, hwnd, NULL,
@@ -3115,10 +3116,31 @@ static void show_about(int tab)
                                GetModuleHandleA(NULL), NULL);
         SendMessageA(g_hAbTag, WM_SETFONT, (WPARAM)f, TRUE);
     }
+    /* the version block: bold labels in their own column (human
+     * 2026-12-18) with the values beside them -- plain text in the EDIT
+     * below cannot be bold */
+    {
+        static const CHAR *vl[3] = { "App version:", "Tailscale version:", "GitHub:" };
+        CHAR vv[3][128];
+        int i;
+        wsprintfA(vv[0], "%s build %s", TS98_VERSION, TS98_BUILD);
+        wsprintfA(vv[1], "%s", TS98_UPSTREAM);
+        wsprintfA(vv[2], "%s", TS98_SOURCE_URL);
+        for (i = 0; i < 3; i++) {
+            g_hAbVL[i] = CreateWindowExA(0, "STATIC", vl[i], WS_CHILD,
+                           16, 84 + i * 15, 104, 14, hwnd, NULL,
+                           GetModuleHandleA(NULL), NULL);
+            SendMessageA(g_hAbVL[i], WM_SETFONT, (WPARAM)abBold, TRUE);
+            g_hAbVV[i] = CreateWindowExA(0, "STATIC", vv[i], WS_CHILD,
+                           124, 84 + i * 15, 244, 14, hwnd, NULL,
+                           GetModuleHandleA(NULL), NULL);
+            SendMessageA(g_hAbVV[i], WM_SETFONT, (WPARAM)f, TRUE);
+        }
+    }
     g_hAbText = CreateWindowExA(0, "EDIT", txt,
                            WS_CHILD | WS_VISIBLE |
                            ES_MULTILINE | ES_READONLY | ES_NOHIDESEL,
-                           16, 84, 348, 256, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+                           16, 136, 348, 204, hwnd, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hAbText, WM_SETFONT, (WPARAM)f, TRUE);
 
     /* Settings page (hidden until the tab is chosen) */
