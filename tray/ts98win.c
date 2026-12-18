@@ -931,10 +931,21 @@ static int build_rows(const node_ent *src, int n,
     int i, rows = 0;
     CHAR curUser[48];
     curUser[0] = 0;
+    /* the pinned block gets its own heading (g98#104, human 2026-12-18):
+     * same bold-header row as the user names (g_rowEnt = -1), emitted only
+     * when something is pinned. node_less puts the pinned block first, so
+     * the first entry's pin state is the block's presence. */
+    if (n > 0 && pin_find(src[0].name) >= 0) {
+        lstrcpynA(labs[rows], "Pinned nodes", 160);
+        ents[rows] = -1;
+        rows++;
+    }
     for (i = 0; i < n; i++) {
         const node_ent *e = &src[i];
         if (rows >= MAX_ROWS - 1) break;
-        if (strcmp(e->user, curUser) != 0) {
+        /* user-group headers track the NON-pinned tail only: the pinned
+         * block belongs to the "Pinned nodes" heading, not to its user */
+        if (pin_find(e->name) < 0 && strcmp(e->user, curUser) != 0) {
             lstrcpynA(curUser, e->user, sizeof(curUser));
             wsprintfA(labs[rows], "-- %s --", curUser);
             ents[rows] = -1;
