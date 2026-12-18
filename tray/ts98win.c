@@ -61,6 +61,7 @@
 /* About/Settings window child IDs (g98#84; Apply g98#85) */
 #define IDA_TAB       301   /* the Settings tab strip (g98#84) */
 #define IDA_PING      307   /* detail-pane Ping button (g98#87) */
+#define IDA_PIN       308   /* detail-pane pin button (g98#104) */
 #define IDA_ACCT_LIST   310 /* Accounts tab controls (g98#91) */
 #define IDA_ACCT_SWITCH 311
 #define IDA_ACCT_LOGOUT 312
@@ -81,6 +82,7 @@
 #define IDI_TRAY_EXIT 103   /* live + an exit node selected (g98#80) */
 #define IDI_DOT_ON    104   /* 8x8 connection-status dot, live (g98#103) */
 #define IDI_DOT_OFF   105   /* 8x8 connection-status dot, offline (g98#103) */
+#define IDI_PIN       106   /* 16x16 thumbtack, the pin button (g98#104) */
 #define WM_TRAYCB     (WM_APP + 1)
 #define POLL_MS       5000
 #define API_ADDR      "127.0.0.1"
@@ -786,10 +788,133 @@ static int ci_cmp(const CHAR *a, const CHAR *b)
     }
 }
 
-/* group order: user, then self-first within the group, then name */
+/* ---- Pinning (g98#104, human 2026-12-18) --------------------------------
+ * Pinned nodes ride to the top of the sidebar. A pin is the node's NAME
+ * (the same identity key selection restore uses), stored one per line in
+ * INSTALL_DIR\TS98PIN.DAT so pins survive restarts. */
+#define MAX_PINNED 16
+#define PIN_PATH   INSTALL_DIR "\\TS98PIN.DAT"
+static CHAR g_pinNames[MAX_PINNED][64];
+static int  g_nPin = 0;
+
+static int pin_find(const CHAR *name)
+{
+    int i;
+    for (i = 0; i < g_nPin; i++)
+        if (strcmp(g_pinNames[i], name) == 0) return i;
+    return -1;
+}
+
+static void pin_load(void)
+{
+    CHAR buf[4096];
+    HANDLE h;
+    DWORD got = 0;
+    CHAR *p, *nl;
+    g_nPin = 0;
+    h = CreateFileA(PIN_PATH, GENERIC_READ, FILE_SHARE_READ, NULL,
+                    OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    if (!ReadFile(h, buf, (DWORD)sizeof(buf) - 1, &got, NULL)) got = 0;
+    CloseHandle(h);
+    buf[got] = 0;
+    p = buf;
+    while (*p && g_nPin < MAX_PINNED) {
+        nl = strchr(p, '\n');
+        if (nl) { *nl = 0; nl--; if (nl >= p && *nl == '\r') *nl = 0; }
+        if (*p) lstrcpynA(g_pinNames[g_nPin++], p, 64);
+        if (!nl) break;
+        p = nl + 1;
+    }
+    blog("pins loaded: %d", g_nPin);
+}
+
+static void pin_save(void)
+{
+    CHAR buf[MAX_PINNED * 66];
+    HANDLE h;
+    DWORD wrote = 0;
+    CHAR *p = buf;
+    int i;
+    for (i = 0; i < g_nPin; i++) {
+        int n = (int)lstrlenA(g_pinNames[i]);
+        CopyMemory(p, g_pinNames[i], (SIZE_T)n); p += n;
+        *p++ = '\r'; *p++ = '\n';
+    }
+    *p = 0;
+    h = CreateFileA(PIN_PATH, GENERIC_WRITE, 0, NULL,
+                    CREATE_ALWAYS, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        WriteFile(h, buf, (DWORD)(p - buf), &wrote, NULL);
+        CloseHandle(h);
+    }
+}
+
+static int pin_toggle(const CHAR *name)
+{
+    int i = pin_find(name);
+    if (i >= 0) {
+        for (; i < g_nPin - 1; i++)
+            lstrcpynA(g_pinNames[i], g_pinNames[i + 1], 64);
+        g_nPin--;
+        blog("pin removed: %s", name);
+    } else if (g_nPin < MAX_PINNED) {
+        lstrcpynA(g_pinNames[g_nPin++], name, 64);
+        blog("pin added: %s", name);
+    } else {
+        return 0;   /* full: the pin is declined */
+    }
+    pin_save();
+    return 1;
+}
+
+static HWND g_hPinBtn = NULL, g_hPinTT = NULL;
+static HICON g_icon_pin = NULL;   /* NULL -> "Pin" text fallback */
+
+/* the pin button's face (g98#104): sunken while the shown node is pinned */
+static void pin_draw(LPDRAWITEMSTRUCT di)
+{
+    RECT rc = di->rcItem;
+    int pinned = (g_detIdx >= 0 && g_detIdx < g_nNodes) &&
+                 pin_find(g_nodes[g_detIdx].name) >= 0;
+    int ix = rc.left + (rc.right - rc.left - 16) / 2;
+    int iy = rc.top  + (rc.bottom - rc.top  - 16) / 2;
+    FillRect(di->hDC, &rc, (HBRUSH)(COLOR_BTNFACE + 1));
+    DrawEdge(di->hDC, &rc, pinned ? EDGE_SUNKEN : EDGE_RAISED, BF_RECT);
+    if (g_icon_pin) {
+        DrawIconEx(di->hDC, ix, iy, g_icon_pin, 16, 16, 0, NULL, DI_NORMAL);
+    } else {
+        SetBkMode(di->hDC, TRANSPARENT);
+        TextOutA(di->hDC, rc.left + 5, rc.top + 5, "Pin", 3);
+    }
+}
+
+/* the tooltip text follows the selected node's pin state; the button
+ * repaints its sunken/raised face (g98#104) */
+static void pin_button_sync(void)
+{
+    if (g_hPinTT && g_hPinBtn) {
+        TOOLINFOA ti;
+        int pinned = (g_detIdx >= 0 && g_detIdx < g_nNodes) &&
+                     pin_find(g_nodes[g_detIdx].name) >= 0;
+        memset(&ti, 0, sizeof(ti));
+        ti.cbSize   = sizeof(ti);
+        ti.uFlags   = TTF_IDISHWND;
+        ti.hwnd     = g_hPinBtn;
+        ti.uId      = (UINT_PTR)g_hPinBtn;
+        ti.lpszText = pinned ? (CHAR *)"Unpin node" : (CHAR *)"Pin node";
+        SendMessageA(g_hPinTT, TTM_UPDATETIPTEXT, 0, (LPARAM)&ti);
+    }
+    if (g_hPinBtn) InvalidateRect(g_hPinBtn, NULL, TRUE);
+}
+
+/* order: pinned first (as a block), then user, self-first, name */
 static int node_less(const node_ent *a, const node_ent *b)
 {
-    int c = strcmp(a->user, b->user);
+    int pa = pin_find(a->name) >= 0, pb = pin_find(b->name) >= 0;
+    int c;
+    if (pa != pb) return pa;
+    c = strcmp(a->user, b->user);
     if (c != 0) return c < 0;
     if (a->is_self != b->is_self) return a->is_self;
     c = ci_cmp(a->name, b->name);
@@ -1076,6 +1201,19 @@ static void detail_paint(HWND hwnd)
                      "this node", 9);
         }
     }
+
+    /* the pin button (g98#104) rides the status line's right end — the
+     * same "the pane paints the layout, the child rides the flow" pattern
+     * as Ping (human 2026-12-18: "to the right of the header and the
+     * connected/this node box") */
+    if (g_hPinBtn) {
+        static int lastX = -1;
+        int bx = rc.right - 16 - 26;
+        if (lastX != bx) {
+            MoveWindow(g_hPinBtn, bx, 29, 26, 26, TRUE);
+            lastX = bx;
+        }
+    }
     y += 28;
 
     /* --- Tailscale Addresses: a real 98 group box (human 2026-12-16, the
@@ -1174,6 +1312,8 @@ static void detail_paint(HWND hwnd)
     EndPaint(hwnd, &ps);
 }
 
+static void refresh_nodes(void);   /* defined below; the pin toggles re-sort */
+
 static LRESULT CALLBACK detail_wndproc(HWND hwnd, UINT msg,
                                        WPARAM wp, LPARAM lp)
 {
@@ -1185,6 +1325,23 @@ static LRESULT CALLBACK detail_wndproc(HWND hwnd, UINT msg,
         if (LOWORD(wp) == IDA_PING) {
             start_ping();
             return 0;
+        }
+        if (LOWORD(wp) == IDA_PIN) {
+            /* g98#104: toggle the selected node's pin; the re-sort rides
+             * the regular refresh (order change -> full rebuild, selection
+             * restored by name) */
+            if (g_detIdx >= 0 && g_detIdx < g_nNodes) {
+                pin_toggle(g_nodes[g_detIdx].name);
+                pin_button_sync();
+                refresh_nodes();
+            }
+            return 0;
+        }
+        break;
+    case WM_DRAWITEM:
+        if (((LPDRAWITEMSTRUCT)lp)->CtlID == IDA_PIN) {
+            pin_draw((LPDRAWITEMSTRUCT)lp);
+            return TRUE;
         }
         break;
     case WM_PING_DONE:
@@ -1215,6 +1372,7 @@ static void update_detail(int idx)
     }
     g_detIdx = (idx >= 0 && idx < g_nNodes) ? idx : -1;
     InvalidateRect(g_hDetail, NULL, TRUE);
+    pin_button_sync();   /* the button's pressed state follows the node */
 }
 
 static void refresh_nodes(void)
@@ -3094,6 +3252,43 @@ static void open_main_window(void)
         g_hPing = CreateWindowExA(0, "BUTTON", "Ping", WS_CHILD | WS_VISIBLE,
                                   16, 292, 84, 24, g_hDetail, (HMENU)IDA_PING,
                                   hm, NULL);
+        /* the pin button (g98#104): owner-drawn thumbtack, positioned on
+         * the status line by detail_paint like Ping; a comctl32 tooltip
+         * carries "Pin node" / "Unpin node" (pin_button_sync) */
+        g_hPinBtn = CreateWindowExA(0, "BUTTON", NULL,
+                                    WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+                                    0, 0, 26, 26, g_hDetail, (HMENU)IDA_PIN,
+                                    hm, NULL);
+        if (g_hPinBtn) {
+            /* The documented v4.70 approach ("About Tooltip Controls"):
+             * WS_POPUP + TTS_ALWAYSTIP, EXPLICITLY TOPMOST ("you must
+             * explicitly define a tooltip control as topmost, otherwise it
+             * might be covered by the parent window" — without the
+             * SetWindowPos the tip painted invisibly under the pane on
+             * ts98-dev), and for a window-based tool TTF_IDISHWND with the
+             * window handle as uId. TTF_SUBCLASS relays the mouse messages. */
+            g_hPinTT = CreateWindowExA(0, TOOLTIPS_CLASSA, NULL,
+                                       WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+                                       CW_USEDEFAULT, CW_USEDEFAULT, 0, 0,
+                                       g_hDetail, NULL, hm, NULL);
+            if (g_hPinTT) {
+                TOOLINFOA ti;
+                SetWindowPos(g_hPinTT, HWND_TOPMOST, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                memset(&ti, 0, sizeof(ti));
+                ti.cbSize   = sizeof(ti);
+                ti.uFlags   = TTF_IDISHWND | TTF_SUBCLASS;
+                ti.hwnd     = g_hPinBtn;
+                ti.uId      = (UINT_PTR)g_hPinBtn;
+                ti.lpszText = (CHAR *)"Pin node";
+                blog("pin tooltip add: %lu",
+                     (unsigned long)SendMessageA(g_hPinTT, TTM_ADDTOOL, 0,
+                                                 (LPARAM)&ti));
+            } else {
+                blog("pin tooltip create failed err=%lu",
+                     (unsigned long)GetLastError());
+            }
+        }
         if (g_hList)   SendMessageA(g_hList, WM_SETFONT, (WPARAM)f, TRUE);
         if (g_hPing)   SendMessageA(g_hPing, WM_SETFONT, (WPARAM)f, TRUE);
         /* MEASURED 2026-12-15: the parent's WM_SIZE fires DURING
@@ -3502,6 +3697,11 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     g_dot_off = LoadImageA(GetModuleHandleA(NULL),
                            MAKEINTRESOURCEA(IDI_DOT_OFF),
                            IMAGE_ICON, 8, 8, LR_DEFAULTCOLOR);
+    /* the pin thumbtack (g98#104) and the persisted pin set */
+    g_icon_pin = LoadImageA(GetModuleHandleA(NULL),
+                            MAKEINTRESOURCEA(IDI_PIN),
+                            IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+    pin_load();
     if (!g_icon_exit) g_icon_exit = g_icon_live;   /* exit state falls back to the live icon */
     if (!g_icon_live || !g_icon_off) {
         blog("icon load failed live=%p off=%p",
