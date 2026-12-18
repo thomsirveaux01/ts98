@@ -72,6 +72,7 @@
 #define IDA_AUTH_CLOSE  314 /* auth-wait dialog (g98#91b) */
 #define IDA_SU_KEY      315 /* first-run setup: Authenticate button (g98#102) */
 #define IDA_SU_CLOSE    316 /* first-run setup: Close button (g98#102) */
+#define IDA_SEARCH      317 /* main-window sidebar search box (2026-12-18) */
 #define IDA_AUTO      302
 #define IDA_RECV      303
 #define IDA_DIR       304
@@ -756,6 +757,13 @@ static int      g_nNodes = 0;
 static char     g_nodesBuf[16384];
 static HWND     g_hList   = NULL;
 static HWND     g_hDetail = NULL;
+/* Sidebar search box (human 2026-12-18, the modern-client behavior): text
+ * present -> flat filtered matches, no group headers; empty -> grouped list
+ * restored. The query lives here and build_rows reads it on every rebuild. */
+static HWND     g_hSearch = NULL;
+static CHAR     g_searchQ[64];
+static WNDPROC  g_searchOrig = NULL;
+#define SEARCH_H 22
 /* g98#87: the detail pane is owner-drawn; g_detIdx is the node it shows and
  * g_fontHead the larger bold header font (created beside g_fontBold). */
 static int      g_detIdx = -1;
@@ -790,6 +798,24 @@ static int ci_cmp(const CHAR *a, const CHAR *b)
         if (ca == 0)  return 0;
         a++; b++;
     }
+}
+
+/* case-insensitive substring test for the search box: 1 if needle occurs
+ * anywhere in hay (empty needle matches everything) */
+static int ci_find(const CHAR *hay, const CHAR *needle)
+{
+    size_t i, k, nl = strlen(needle);
+    if (!nl) return 1;
+    for (i = 0; hay[i]; i++) {
+        for (k = 0; k < nl; k++) {
+            CHAR a = hay[i + k], b = needle[k];
+            if (a >= 'a' && a <= 'z') a -= 32;
+            if (b >= 'a' && b <= 'z') b -= 32;
+            if (a != b) break;
+        }
+        if (k == nl) return 1;
+    }
+    return 0;
 }
 
 /* ---- Pinning (g98#104, human 2026-12-18) --------------------------------
@@ -1040,8 +1066,10 @@ static int build_rows(const node_ent *src, int n,
     /* the pinned block gets its own heading (g98#104, human 2026-12-18):
      * same bold-header row as the user names (g_rowEnt = -1), emitted only
      * when something is pinned. node_less puts the pinned block first, so
-     * the first entry's pin state is the block's presence. */
-    if (n > 0 && pin_find(src[0].name) >= 0) {
+     * the first entry's pin state is the block's presence. While the search
+     * box holds text the list goes flat (human 2026-12-18): no headers, only
+     * name/user matches. */
+    if (!g_searchQ[0] && n > 0 && pin_find(src[0].name) >= 0) {
         lstrcpynA(labs[rows], "Pinned nodes", 160);
         ents[rows] = -1;
         rows++;
@@ -1049,9 +1077,13 @@ static int build_rows(const node_ent *src, int n,
     for (i = 0; i < n; i++) {
         const node_ent *e = &src[i];
         if (rows >= MAX_ROWS - 1) break;
+        if (g_searchQ[0] && !ci_find(e->name, g_searchQ) &&
+                           !ci_find(e->user, g_searchQ))
+            continue;
         /* user-group headers track the NON-pinned tail only: the pinned
          * block belongs to the "Pinned nodes" heading, not to its user */
-        if (pin_find(e->name) < 0 && strcmp(e->user, curUser) != 0) {
+        if (!g_searchQ[0] && pin_find(e->name) < 0 &&
+            strcmp(e->user, curUser) != 0) {
             lstrcpynA(curUser, e->user, sizeof(curUser));
             wsprintfA(labs[rows], "-- %s --", curUser);
             ents[rows] = -1;
@@ -1671,24 +1703,80 @@ static void refresh_nodes(void)
     memcpy(g_nodes, g_tmpNodes, sizeof(node_ent) * g_tmpN);
     g_nNodes = g_tmpN;
 
-    /* restore the selection by NAME; then the scroll */
+    /* restore the selection by NAME; then the scroll. While the search box
+     * holds text the first-row fallback and the pane-clear are held back
+     * (human 2026-12-18): the pane keeps the last-clicked node until a
+     * result is clicked, and a filtered-out selection stays filtered out. */
     if (have_sel) {
         for (i = 0; i < g_nRows; i++)
             if (g_rowEnt[i] >= 0 &&
                 strcmp(g_nodes[g_rowEnt[i]].name, selName) == 0) { newSel = i; break; }
     }
-    if (newSel == LB_ERR) {
+    if (newSel == LB_ERR && !g_searchQ[0]) {
         for (i = 0; i < g_nRows; i++)
             if (g_rowEnt[i] >= 0) { newSel = i; break; }
     }
     if (newSel != LB_ERR) {
         SendMessageA(g_hList, LB_SETCURSEL, newSel, 0);
         update_detail(g_rowEnt[newSel]);
-    } else {
+    } else if (!g_searchQ[0]) {
         SetWindowTextA(g_hDetail, "");
     }
     if (top > 0) SendMessageA(g_hList, LB_SETTOPINDEX, top, 0);
     exit_button_sync();   /* g98#106: pressed state follows exitSel */
+}
+
+/* Rebuild the list from the CURRENT g_nodes under the search query (no
+ * network fetch): what EN_CHANGE and Escape drive. Selection follows the
+ * query only if the selected node still matches; otherwise the pane keeps
+ * showing the last-clicked node (human 2026-12-18) and the list anchors on
+ * the first match. */
+static void search_apply(void)
+{
+    int i, newSel = LB_ERR;
+    CHAR selName[64];
+    int have_sel = 0;
+    if (!g_hList) return;
+    {
+        int sel = (int)SendMessageA(g_hList, LB_GETCURSEL, 0, 0);
+        if (sel != LB_ERR && sel < g_nRows && g_rowEnt[sel] >= 0) {
+            lstrcpynA(selName, g_nodes[g_rowEnt[sel]].name, sizeof(selName));
+            have_sel = 1;
+        }
+    }
+    g_tmpRows = build_rows(g_nodes, g_nNodes, g_tmpLab, g_tmpEnt);
+    SendMessageA(g_hList, LB_RESETCONTENT, 0, 0);
+    for (i = 0; i < g_tmpRows; i++) {
+        lstrcpynA(g_rowLab[i], g_tmpLab[i], 160);
+        SendMessageA(g_hList, LB_ADDSTRING, 0, (LPARAM)g_rowLab[i]);
+        g_rowEnt[i] = g_tmpEnt[i];
+    }
+    g_nRows = g_tmpRows;
+    blog("search '%s': %d rows", g_searchQ, g_nRows);
+    if (have_sel) {
+        for (i = 0; i < g_nRows; i++)
+            if (g_rowEnt[i] >= 0 &&
+                strcmp(g_nodes[g_rowEnt[i]].name, selName) == 0)
+                { newSel = i; break; }
+    }
+    if (newSel != LB_ERR) {
+        SendMessageA(g_hList, LB_SETCURSEL, newSel, 0);
+        update_detail(g_rowEnt[newSel]);
+    } else if (g_nRows > 0) {
+        SendMessageA(g_hList, LB_SETCURSEL, 0, 0);
+    }
+    InvalidateRect(g_hList, NULL, TRUE);
+}
+
+/* Escape in the search box clears it; SetWindowText fires EN_CHANGE, which
+ * is the one place the filter is actually applied. */
+static LRESULT CALLBACK search_subproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_CHAR && wp == VK_ESCAPE) {
+        SetWindowTextA(hwnd, "");
+        return 0;
+    }
+    return CallWindowProcA(g_searchOrig, hwnd, msg, wp, lp);
 }
 
 /* ---- Exit node flyout (g98#80) ------------------------------------------
@@ -3360,6 +3448,13 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             show_log();
             return 0;
         }
+        /* the search box drives the filter through its EN_CHANGE
+         * (notification wParam: LOWORD is the control ID, not the HWND) */
+        if (LOWORD(wp) == IDA_SEARCH && HIWORD(wp) == EN_CHANGE) {
+            GetWindowTextA(g_hSearch, g_searchQ, (int)sizeof(g_searchQ));
+            search_apply();
+            return 0;
+        }
         /* sidebar right-click (2026-12-18): the menu's owner is this window,
          * so its picks arrive here */
         if (LOWORD(wp) == IDM_LSEXITUSE) {
@@ -3425,7 +3520,10 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         int lw;
         if (!g_hList || w <= 0 || h <= 0) break;
         lw = w * 2 / 5;
-        MoveWindow(g_hList,   0, 0, lw,     h, TRUE);
+        /* the search box owns the sidebar's top strip (human 2026-12-18);
+         * the detail pane stays full height beside it */
+        if (g_hSearch) MoveWindow(g_hSearch, 0, 0, lw, SEARCH_H, TRUE);
+        MoveWindow(g_hList,   0, SEARCH_H, lw, h - SEARCH_H, TRUE);
         MoveWindow(g_hDetail, lw, 0, w - lw, h, TRUE);
         return 0;
     }
@@ -3491,6 +3589,15 @@ static void open_main_window(void)
             SendMessageA(g_hMain, WM_SETICON, ICON_SMALL, (LPARAM)g_hIconSm);
         if (g_hIconApp)
             SendMessageA(g_hMain, WM_SETICON, ICON_BIG, (LPARAM)g_hIconApp);
+        /* the search box (human 2026-12-18): a plain sunken edit across the
+         * sidebar's top; WM_SIZE parks the list below it */
+        g_hSearch = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", NULL,
+                                    WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                    0, 0, 0, SEARCH_H, g_hMain,
+                                    (HMENU)IDA_SEARCH, hm, NULL);
+        if (g_hSearch)
+            g_searchOrig = (WNDPROC)SetWindowLongA(g_hSearch, GWL_WNDPROC,
+                                                    (LONG)search_subproc);
         /* two columns (g98#71): listbox left, read-only detail right;
          * owner-draw fixed-height rows carry the status light and the
          * bold user headers (g98#73) */
