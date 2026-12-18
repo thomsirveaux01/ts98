@@ -920,11 +920,72 @@ static void pin_button_sync(void)
 static HWND g_hExitBtn = NULL, g_hExitTT = NULL;
 static HICON g_icon_exitb = NULL;   /* NULL -> no icon, face only */
 
+/* Optimistic toggle (human 2026-12-18): the button face, pane text and menu
+ * labels must switch ON THE CLICK, not wait for the daemon's IP->ID
+ * reconciliation to flip the /nodes exitSel column (minutes). The click
+ * records the wanted state against the node's IP; every display reads
+ * exit_sel_eff() until the daemon's own exitSel matches the wish, then the
+ * daemon wins again. The 10-minute cap guarantees daemon truth wins even if
+ * the POST never lands. */
+static CHAR  g_exitWantIp[46];
+static int   g_exitWantSel;
+static DWORD g_exitWantAt;
+static int   g_exitWantHits;   /* consecutive polls agreeing with the wish */
+
+static void exit_want_set(const CHAR *ip, int sel)
+{
+    lstrcpynA(g_exitWantIp, ip, sizeof(g_exitWantIp));
+    g_exitWantSel = sel;
+    g_exitWantAt  = GetTickCount();
+    g_exitWantHits = 0;
+}
+
+static int exit_sel_eff(const node_ent *e)
+{
+    if (g_exitWantIp[0] && strcmp(e->ip, g_exitWantIp) == 0)
+        return g_exitWantSel;
+    return e->exit_sel;
+}
+
+/* the "clear" paths don't know which node holds the selection, so find it:
+ * the daemon keeps exactly one exit_sel node, and that is the one to un-mark */
+static void exit_want_clear_now(void)
+{
+    int i;
+    for (i = 0; i < g_nNodes; i++)
+        if (g_nodes[i].exit_sel) {
+            exit_want_set(g_nodes[i].ip, 0);
+            return;
+        }
+}
+
+/* called on every fresh /nodes parse: clear the overlay once the daemon
+ * reflects the wish, or once it has plainly failed to within the cap */
+static void exit_want_check(const node_ent *nodes, int n)
+{
+    int i;
+    if (!g_exitWantIp[0]) return;
+    if (GetTickCount() - g_exitWantAt > 600000u) { g_exitWantIp[0] = 0; return; }
+    for (i = 0; i < n; i++)
+        if (strcmp(nodes[i].ip, g_exitWantIp) == 0 &&
+            (nodes[i].exit_sel != 0) == (g_exitWantSel != 0)) {
+            /* TWO consecutive agreeing polls: the daemon's exitSel column
+             * was MEASURED flapping true/false every few seconds on
+             * ts98-dev 2026-12-18 (exitb click logs), and a single match
+             * hands the display back mid-flap. */
+            if (++g_exitWantHits < 2) return;
+            blog("exitb want cleared: converged (wantSel=%d)", g_exitWantSel);
+            g_exitWantIp[0] = 0;
+            return;
+        }
+    g_exitWantHits = 0;   /* this poll disagrees: start counting over */
+}
+
 static void exit_draw(LPDRAWITEMSTRUCT di)
 {
     RECT rc = di->rcItem;
     int on = (g_detIdx >= 0 && g_detIdx < g_nNodes) &&
-             g_nodes[g_detIdx].exit_sel;
+             exit_sel_eff(&g_nodes[g_detIdx]);
     int ix = rc.left + (rc.right - rc.left - 16) / 2;
     int iy = rc.top  + (rc.bottom - rc.top  - 16) / 2;
     FillRect(di->hDC, &rc, (HBRUSH)(COLOR_BTNFACE + 1));
@@ -940,7 +1001,7 @@ static void exit_button_sync(void)
     if (g_hExitTT && g_hExitBtn) {
         TOOLINFOA ti;
         int on = (g_detIdx >= 0 && g_detIdx < g_nNodes) &&
-                 g_nodes[g_detIdx].exit_sel;
+                 exit_sel_eff(&g_nodes[g_detIdx]);
         memset(&ti, 0, sizeof(ti));
         ti.cbSize   = sizeof(ti);
         ti.uFlags   = TTF_IDISHWND;
@@ -1321,8 +1382,8 @@ static void detail_paint(HWND hwnd)
         vals[0] = e->osname[0] ? e->osname : "-";
         vals[1] = e->user[0] ? e->user : "-";
         vals[2] = strcmp(e->lastSeen, "-") ? e->lastSeen : "-";
-        if (e->exit_sel)      lstrcpynA(exitv, "In use", sizeof(exitv));
-        else if (e->exit_opt) lstrcpynA(exitv, "Available", sizeof(exitv));
+        if (exit_sel_eff(e))      lstrcpynA(exitv, "In use", sizeof(exitv));
+        else if (e->exit_opt)     lstrcpynA(exitv, "Available", sizeof(exitv));
         else                  lstrcpynA(exitv, "Not offered", sizeof(exitv));
         vals[3] = exitv;
         /* one fixed value column, past the widest label ("Last seen"),
@@ -1346,7 +1407,7 @@ static void detail_paint(HWND hwnd)
             SelectObject(dc, def);
             SetTextColor(dc, COLOR_WINDOWTEXT);
             vx = vx_col;
-            if (i == 3 && e->exit_sel)
+            if (i == 3 && exit_sel_eff(e))
                 det_dot(dc, vx + 5, y + 6, 4, 1), vx += 14;
             TextOutA(dc, vx, y, vals[i], lstrlenA(vals[i]));
             y += 18;   /* no etched rules between rows (human 2026-12-16) */
@@ -1406,12 +1467,17 @@ static LRESULT CALLBACK detail_wndproc(HWND hwnd, UINT msg,
         }
         if (LOWORD(wp) == IDA_EXITB) {
             /* g98#106: toggle the selected node's exit usage — the same
-             * POSTs the right-click menu and tray flyout send. The sunken
-             * state follows the daemon's exitSel, which lands after its
-             * IP->ID reconciliation, not on the click. */
+             * POSTs the right-click menu and tray flyout send. The face,
+             * pane text and tooltip flip HERE on the click (g98#106
+             * follow-up, human 2026-12-18); the daemon's exitSel column
+             * converges later and takes the display back (exit_want_check). */
             if (g_detIdx >= 0 && g_detIdx < g_nNodes &&
                 g_nodes[g_detIdx].exit_opt) {
-                if (g_nodes[g_detIdx].exit_sel) {
+                int on = exit_sel_eff(&g_nodes[g_detIdx]);
+                blog("exitb click: on=%d want='%s' wantSel=%d daemonSel=%d",
+                     on, g_exitWantIp, g_exitWantSel,
+                     g_nodes[g_detIdx].exit_sel);
+                if (on) {
                     post_cmd("/exitnode", "exitnode: cleared");
                 } else {
                     CHAR path[96];
@@ -1419,7 +1485,9 @@ static LRESULT CALLBACK detail_wndproc(HWND hwnd, UINT msg,
                              g_nodes[g_detIdx].ip);
                     post_cmd(path, "exitnode");
                 }
+                exit_want_set(g_nodes[g_detIdx].ip, !on);
                 exit_button_sync();
+                InvalidateRect(g_hDetail, NULL, TRUE);
             }
             return 0;
         }
@@ -1512,6 +1580,7 @@ static void refresh_nodes(void)
         if (!nl) break;
         line = nl + 1;
     }
+    exit_want_check(g_tmpNodes, g_tmpN);  /* overlay convergence, g98#106 */
     if (g_tmpN == 0) return;
 
     /* deterministic order: user, self-first, name (insertion sort in place) */
@@ -1690,6 +1759,15 @@ static int fetch_exit_nodes(void)
         }
         if (!nl) break;
         line = nl + 1;
+    }
+    /* optimistic overlay (g98#106 follow-up): while a wish is pending the
+     * flyout shows the wish, not the daemon's stale exitSel */
+    if (g_exitWantIp[0]) {
+        int i;
+        for (i = 0; i < g_nExitEnts; i++)
+            g_exitEnts[i].sel =
+                (strcmp(g_exitEnts[i].ip, g_exitWantIp) == 0) ?
+                (g_exitWantSel != 0) : 0;
     }
     return g_nExitEnts;
 }
@@ -3222,15 +3300,17 @@ static LRESULT CALLBACK list_subproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             SendMessageA(hwnd, LB_SETCURSEL, row, 0);
             InvalidateRect(hwnd, NULL, TRUE);
             update_detail(g_rowEnt[row]);
-            if (e->exit_sel || e->exit_opt) {
+            {
+                int lsel = exit_sel_eff(e);
+                if (lsel || e->exit_opt) {
                 HWND owner = GetParent(hwnd);
                 HMENU m = CreatePopupMenu();
                 POINT pt;
                 if (m) {
                     AppendMenuA(m, MF_STRING,
-                                e->exit_sel ? IDM_LSEXITDISC : IDM_LSEXITUSE,
-                                e->exit_sel ? "Disconnect exit node"
-                                            : "Use exit node");
+                                lsel ? IDM_LSEXITDISC : IDM_LSEXITUSE,
+                                lsel ? "Disconnect exit node"
+                                     : "Use exit node");
                     lstrcpynA(g_lsExitIp, e->ip, sizeof(g_lsExitIp));
                     GetCursorPos(&pt);
                     /* §9.7: foreground owner or the menu never dismisses */
@@ -3240,6 +3320,7 @@ static LRESULT CALLBACK list_subproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     PostMessage(owner, WM_NULL, 0, 0);
                     DestroyMenu(m);
                 }
+            }
             }
             return 0;
         }
@@ -3277,10 +3358,16 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             CHAR path[96];
             snprintf(path, sizeof(path), "/exitnode?ip=%s", g_lsExitIp);
             post_cmd(path, "exitnode");
+            exit_want_set(g_lsExitIp, 1);
+            exit_button_sync();
+            InvalidateRect(g_hDetail, NULL, TRUE);
             return 0;
         }
         if (LOWORD(wp) == IDM_LSEXITDISC) {
             post_cmd("/exitnode", "exitnode: cleared");
+            exit_want_clear_now();
+            exit_button_sync();
+            InvalidateRect(g_hDetail, NULL, TRUE);
             return 0;
         }
         /* g98#87 fix: the notification code lives in HIWORD, not LOWORD —
@@ -3754,10 +3841,12 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             CHAR path[96];
             if (idx == 0) {
                 post_cmd("/exitnode", "exitnode: cleared");
+                exit_want_clear_now();
             } else {
                 snprintf(path, sizeof(path), "/exitnode?ip=%s",
                          g_exitEnts[idx - 1].ip);
                 post_cmd(path, "exitnode");
+                exit_want_set(g_exitEnts[idx - 1].ip, 1);
             }
             return 0;
         }
