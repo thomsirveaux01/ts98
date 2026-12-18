@@ -2038,6 +2038,7 @@ static void list_draw(LPDRAWITEMSTRUCT di)
 
 static HWND g_hAbout = NULL;
 static HWND g_hAbText = NULL;
+static HWND g_hAbIcon = NULL, g_hAbTitle = NULL, g_hAbTag = NULL;
 static HWND g_hStAuto = NULL, g_hStRecv = NULL, g_hStLbl = NULL;
 static HWND g_hStDir = NULL, g_hStBrowse = NULL, g_hStNote = NULL;
 static HWND g_hStApply = NULL;
@@ -2725,6 +2726,9 @@ static void about_show_page(int which)
 {
     int set = (which == 0), acct = (which == 1);
     ShowWindow(g_hAbText,  (set || acct) ? SW_HIDE : SW_SHOWNORMAL);
+    ShowWindow(g_hAbIcon,  (set || acct) ? SW_HIDE : SW_SHOWNORMAL);
+    ShowWindow(g_hAbTitle, (set || acct) ? SW_HIDE : SW_SHOWNORMAL);
+    ShowWindow(g_hAbTag,   (set || acct) ? SW_HIDE : SW_SHOWNORMAL);
     ShowWindow(g_hStAuto,  set ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hStRecv,  set ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hStLbl,   set ? SW_SHOWNORMAL : SW_HIDE);
@@ -2998,6 +3002,7 @@ static LRESULT CALLBACK about_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_DESTROY:
         g_hAbout = NULL;
         g_hAbTab = g_hAbText = NULL;
+        g_hAbIcon = g_hAbTitle = g_hAbTag = NULL;
         g_hStAuto = g_hStRecv = g_hStLbl = NULL;
         g_hStDir = g_hStBrowse = g_hStNote = NULL;
         g_hStApply = NULL;
@@ -3035,25 +3040,22 @@ static void show_about(int tab)
     RegisterClassA(&wc);   /* duplicate registration is harmless (1410) */
 
     wsprintfA(txt,
-              "TS98\r\n"
-              "Version %s, build %s\r\n"
+              "App version: %s build %s\r\n"
+              "Tailscale version: %s\r\n"
+              "GitHub: %s\r\n"
               "\r\n"
-              "Tailscale for Windows 95/98/ME.\r\n"
+              "TS98 builds on Tailscale (BSD 3-Clause,\r\n"
+              "(c) 2020 Tailscale Inc & contributors). This project is\r\n"
+              "not affiliated with or endorsed by Tailscale Inc.\r\n"
+              "\"Tailscale\" is a trademark of Tailscale Inc.\r\n"
               "\r\n"
-              "Upstream: Tailscale %s (pinned)\r\n"
-              "Source:   %s\r\n"
+              "TS98 uses wireguard-go (MIT). \"WireGuard\" is a\r\n"
+              "registered trademark of Jason A. Donenfeld.\r\n"
               "\r\n"
               "%s\r\n"
-              "Vibe-coded locally using open-weight Apache 2.0 models on\r\n"
-              "Apple Silicon Macs.\r\n"
               "\r\n"
-              "Notes\r\n"
-              "-----\r\n"
-              "TS98 builds on Tailscale (BSD 3-Clause, (c) 2020 Tailscale\r\n"
-              "Inc & contributors) and uses wireguard-go (MIT). This project\r\n"
-              "is not affiliated with or endorsed by Tailscale Inc.\r\n"
-              "\"Tailscale\" is a trademark of Tailscale Inc. \"WireGuard\"\r\n"
-              "is a trademark of Jason A. Donenfeld.\r\n",
+              "Vibe-coded locally using open-weight Apache 2.0 models on\r\n"
+              "Apple Silicon Macs.\r\n",
               TS98_VERSION, TS98_BUILD, TS98_UPSTREAM, TS98_SOURCE_URL,
               TS98_AUTHOR);
 
@@ -3081,12 +3083,42 @@ static void show_about(int tab)
     TabCtrl_InsertItem(g_hAbTab, 2, &ti);
     SendMessageA(g_hAbTab, WM_SETFONT, (WPARAM)f, TRUE);
 
-    /* About page: the original read-only text */
-    /* no scrollbar: the About text is fixed and fits (human 2026-12-16) */
+    /* About page (rebuilt 2026-12-18, human): the 32x32 app icon beside a
+     * bold "TS98" title with the tagline under it, then the read-only text
+     * block. No scrollbar: the text is fixed and fits (human 2026-12-16).
+     * The header children hide with the text on the other tabs. */
+    {
+        static HFONT abBold = NULL;
+        if (!abBold) {
+            /* own bold face: show_about can run before the main window ever
+             * builds g_fontBold (Settings straight from the tray) */
+            LOGFONTA lf;
+            GetObjectA(f, sizeof(lf), &lf);
+            lf.lfWeight = FW_BOLD;
+            abBold = CreateFontIndirectA(&lf);
+        }
+        g_hAbIcon = CreateWindowExA(0, "STATIC", NULL,
+                               WS_CHILD | SS_ICON,
+                               16, 40, 32, 32, hwnd, NULL,
+                               GetModuleHandleA(NULL), NULL);
+        if (g_hIconApp && g_hAbIcon)
+            SendMessageA(g_hAbIcon, STM_SETICON, (WPARAM)g_hIconApp, 0);
+        g_hAbTitle = CreateWindowExA(0, "STATIC", "TS98",
+                               WS_CHILD,
+                               58, 38, 200, 22, hwnd, NULL,
+                               GetModuleHandleA(NULL), NULL);
+        SendMessageA(g_hAbTitle, WM_SETFONT, (WPARAM)abBold, TRUE);
+        g_hAbTag = CreateWindowExA(0, "STATIC",
+                               "A Tailscale client for Windows 98 SE/ME.",
+                               WS_CHILD,
+                               58, 60, 300, 16, hwnd, NULL,
+                               GetModuleHandleA(NULL), NULL);
+        SendMessageA(g_hAbTag, WM_SETFONT, (WPARAM)f, TRUE);
+    }
     g_hAbText = CreateWindowExA(0, "EDIT", txt,
                            WS_CHILD | WS_VISIBLE |
                            ES_MULTILINE | ES_READONLY | ES_NOHIDESEL,
-                           16, 36, 348, 312, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+                           16, 84, 348, 256, hwnd, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hAbText, WM_SETFONT, (WPARAM)f, TRUE);
 
     /* Settings page (hidden until the tab is chosen) */
