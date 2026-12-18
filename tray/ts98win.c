@@ -64,6 +64,7 @@
 #define IDA_TAB       301   /* the Settings tab strip (g98#84) */
 #define IDA_PING      307   /* detail-pane Ping button (g98#87) */
 #define IDA_PIN       308   /* detail-pane pin button (g98#104) */
+#define IDA_EXITB     309   /* detail-pane exit-node toggle (g98#106) */
 #define IDA_ACCT_LIST   310 /* Accounts tab controls (g98#91) */
 #define IDA_ACCT_SWITCH 311
 #define IDA_ACCT_LOGOUT 312
@@ -85,6 +86,7 @@
 #define IDI_DOT_ON    104   /* 8x8 connection-status dot, live (g98#103) */
 #define IDI_DOT_OFF   105   /* 8x8 connection-status dot, offline (g98#103) */
 #define IDI_PIN       106   /* 16x16 thumbtack, the pin button (g98#104) */
+#define IDI_EXITB     107   /* 16x16 blue arrow, the exit-node toggle (g98#106) */
 #define WM_TRAYCB     (WM_APP + 1)
 #define POLL_MS       5000
 #define API_ADDR      "127.0.0.1"
@@ -910,6 +912,47 @@ static void pin_button_sync(void)
     if (g_hPinBtn) InvalidateRect(g_hPinBtn, NULL, TRUE);
 }
 
+/* ---- Exit-node toggle button (g98#106, human 2026-12-18): the human-drawn
+ * blue arrow, left of the pin button on the status line, owner-drawn and
+ * sunken while the shown node IS the selected exit. Visible only for nodes
+ * that offer exit service — the button means nothing otherwise. The toggle
+ * is the right-click menu's: /exitnode?ip=... or /exitnode. */
+static HWND g_hExitBtn = NULL, g_hExitTT = NULL;
+static HICON g_icon_exitb = NULL;   /* NULL -> no icon, face only */
+
+static void exit_draw(LPDRAWITEMSTRUCT di)
+{
+    RECT rc = di->rcItem;
+    int on = (g_detIdx >= 0 && g_detIdx < g_nNodes) &&
+             g_nodes[g_detIdx].exit_sel;
+    int ix = rc.left + (rc.right - rc.left - 16) / 2;
+    int iy = rc.top  + (rc.bottom - rc.top  - 16) / 2;
+    FillRect(di->hDC, &rc, (HBRUSH)(COLOR_BTNFACE + 1));
+    DrawEdge(di->hDC, &rc, on ? EDGE_SUNKEN : EDGE_RAISED, BF_RECT);
+    if (g_icon_exitb)
+        DrawIconEx(di->hDC, ix, iy, g_icon_exitb, 16, 16, 0, NULL, DI_NORMAL);
+}
+
+/* tooltip text follows the selected node's exit state; the button repaints
+ * its sunken/raised face (same shape as pin_button_sync) */
+static void exit_button_sync(void)
+{
+    if (g_hExitTT && g_hExitBtn) {
+        TOOLINFOA ti;
+        int on = (g_detIdx >= 0 && g_detIdx < g_nNodes) &&
+                 g_nodes[g_detIdx].exit_sel;
+        memset(&ti, 0, sizeof(ti));
+        ti.cbSize   = sizeof(ti);
+        ti.uFlags   = TTF_IDISHWND;
+        ti.hwnd     = g_hExitBtn;
+        ti.uId      = (UINT_PTR)g_hExitBtn;
+        ti.lpszText = on ? (CHAR *)"Disconnect exit node"
+                         : (CHAR *)"Use exit node";
+        SendMessageA(g_hExitTT, TTM_UPDATETIPTEXT, 0, (LPARAM)&ti);
+    }
+    if (g_hExitBtn) InvalidateRect(g_hExitBtn, NULL, TRUE);
+}
+
 /* order: pinned first (as a block), then user, self-first, name */
 static int node_less(const node_ent *a, const node_ent *b)
 {
@@ -1227,6 +1270,17 @@ static void detail_paint(HWND hwnd)
             lastX = bx;
         }
     }
+    /* the exit toggle (g98#106) rides 4px left of the pin; only nodes that
+     * offer exit service get the button at all */
+    if (g_hExitBtn) {
+        static int lastX = -1;
+        int bx = rc.right - 16 - 26 - 4 - 26;
+        if (lastX != bx) {
+            MoveWindow(g_hExitBtn, bx, 29, 26, 26, TRUE);
+            lastX = bx;
+        }
+        ShowWindow(g_hExitBtn, e->exit_opt ? SW_SHOW : SW_HIDE);
+    }
     y += 28;
 
     /* --- Tailscale Addresses: a real 98 group box (human 2026-12-16, the
@@ -1350,10 +1404,33 @@ static LRESULT CALLBACK detail_wndproc(HWND hwnd, UINT msg,
             }
             return 0;
         }
+        if (LOWORD(wp) == IDA_EXITB) {
+            /* g98#106: toggle the selected node's exit usage — the same
+             * POSTs the right-click menu and tray flyout send. The sunken
+             * state follows the daemon's exitSel, which lands after its
+             * IP->ID reconciliation, not on the click. */
+            if (g_detIdx >= 0 && g_detIdx < g_nNodes &&
+                g_nodes[g_detIdx].exit_opt) {
+                if (g_nodes[g_detIdx].exit_sel) {
+                    post_cmd("/exitnode", "exitnode: cleared");
+                } else {
+                    CHAR path[96];
+                    snprintf(path, sizeof(path), "/exitnode?ip=%s",
+                             g_nodes[g_detIdx].ip);
+                    post_cmd(path, "exitnode");
+                }
+                exit_button_sync();
+            }
+            return 0;
+        }
         break;
     case WM_DRAWITEM:
         if (((LPDRAWITEMSTRUCT)lp)->CtlID == IDA_PIN) {
             pin_draw((LPDRAWITEMSTRUCT)lp);
+            return TRUE;
+        }
+        if (((LPDRAWITEMSTRUCT)lp)->CtlID == IDA_EXITB) {
+            exit_draw((LPDRAWITEMSTRUCT)lp);
             return TRUE;
         }
         break;
@@ -1386,6 +1463,7 @@ static void update_detail(int idx)
     g_detIdx = (idx >= 0 && idx < g_nNodes) ? idx : -1;
     InvalidateRect(g_hDetail, NULL, TRUE);
     pin_button_sync();   /* the button's pressed state follows the node */
+    exit_button_sync();  /* g98#106: same for the exit toggle */
 }
 
 static void refresh_nodes(void)
@@ -1499,6 +1577,7 @@ static void refresh_nodes(void)
             if (sel != LB_ERR && sel < g_nRows && g_rowEnt[sel] >= 0)
                 update_detail(g_rowEnt[sel]);
         }
+        exit_button_sync();   /* g98#106: pressed state follows exitSel */
         return;
     }
 
@@ -1532,6 +1611,7 @@ static void refresh_nodes(void)
         SetWindowTextA(g_hDetail, "");
     }
     if (top > 0) SendMessageA(g_hList, LB_SETTOPINDEX, top, 0);
+    exit_button_sync();   /* g98#106: pressed state follows exitSel */
 }
 
 /* ---- Exit node flyout (g98#80) ------------------------------------------
@@ -3377,6 +3457,31 @@ static void open_main_window(void)
                      (unsigned long)GetLastError());
             }
         }
+        /* the exit toggle (g98#106): same owner-draw + TOPMOST-tooltip
+         * pattern as the pin button; detail_paint places it left of the pin
+         * and shows it only for exit-offering nodes */
+        g_hExitBtn = CreateWindowExA(0, "BUTTON", NULL,
+                                     WS_CHILD | BS_OWNERDRAW,
+                                     0, 0, 26, 26, g_hDetail, (HMENU)IDA_EXITB,
+                                     hm, NULL);
+        if (g_hExitBtn) {
+            g_hExitTT = CreateWindowExA(0, TOOLTIPS_CLASSA, NULL,
+                                        WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+                                        CW_USEDEFAULT, CW_USEDEFAULT, 0, 0,
+                                        g_hDetail, NULL, hm, NULL);
+            if (g_hExitTT) {
+                TOOLINFOA ti;
+                SetWindowPos(g_hExitTT, HWND_TOPMOST, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                memset(&ti, 0, sizeof(ti));
+                ti.cbSize   = sizeof(ti);
+                ti.uFlags   = TTF_IDISHWND | TTF_SUBCLASS;
+                ti.hwnd     = g_hExitBtn;
+                ti.uId      = (UINT_PTR)g_hExitBtn;
+                ti.lpszText = (CHAR *)"Use exit node";
+                SendMessageA(g_hExitTT, TTM_ADDTOOL, 0, (LPARAM)&ti);
+            }
+        }
         if (g_hList)   SendMessageA(g_hList, WM_SETFONT, (WPARAM)f, TRUE);
         if (g_hPing)   SendMessageA(g_hPing, WM_SETFONT, (WPARAM)f, TRUE);
         /* MEASURED 2026-12-15: the parent's WM_SIZE fires DURING
@@ -3789,6 +3894,10 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     g_icon_pin = LoadImageA(GetModuleHandleA(NULL),
                             MAKEINTRESOURCEA(IDI_PIN),
                             IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+    /* the exit toggle's blue arrow (g98#106) */
+    g_icon_exitb = LoadImageA(GetModuleHandleA(NULL),
+                              MAKEINTRESOURCEA(IDI_EXITB),
+                              IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
     pin_load();
     if (!g_icon_exit) g_icon_exit = g_icon_live;   /* exit state falls back to the live icon */
     if (!g_icon_live || !g_icon_off) {
