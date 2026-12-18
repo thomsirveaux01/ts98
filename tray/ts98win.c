@@ -88,7 +88,8 @@
 #define IDI_DOT_OFF   105   /* 8x8 connection-status dot, offline (g98#103) */
 #define IDI_PIN       106   /* 16x16 thumbtack, the pin button (g98#104) */
 #define IDI_EXITB     107   /* 16x16 blue arrow, the exit-node toggle (g98#106) */
-#define IDI_SEARCHI   108   /* 8x8 magnifier, the search box's right edge (2026-12-18) */
+#define IDI_SEARCHI   108   /* 8x8 magnifier, the search box's left edge (2026-12-18) */
+#define IDI_SELF      109   /* 8x8 desktop monitor, the self node in the sidebar (2026-12-18) */
 #define WM_TRAYCB     (WM_APP + 1)
 #define POLL_MS       5000
 #define API_ADDR      "127.0.0.1"
@@ -761,15 +762,27 @@ static HWND     g_hDetail = NULL;
 /* Sidebar search box (human 2026-12-18, the modern-client behavior): text
  * present -> flat filtered matches, no group headers; empty -> grouped list
  * restored. The query lives here and build_rows reads it on every rebuild.
- * The field sits at the BOTTOM of the sidebar (human 2026-12-18) and wears
- * the modern-client dress: a faded "Search..." hint while it is empty and
- * unfocused (no EM_SETCUEBANNER on 9x -- the hint is painted by the subclass
- * after the edit paints itself), plus the human-drawn 8x8 magnifier on the
- * right edge. */
+ * The field sits at the TOP of the sidebar (human 2026-12-18, moved back)
+ * and wears
+ * the modern-client dress, macOS-client style (human 2026-12-18): the
+ * human-drawn 8x8 magnifier on the LEFT edge, always visible, with text and
+ * hint starting to its right, and a faded "Search..." hint while empty and
+ * unfocused (no EM_SETCUEBANNER on 9x: the hint is painted by the subclass
+ * after the edit paints itself).
+ *
+ * The indent is EM_SETRECTNP -- processed ONLY by MULTILINE edit controls
+ * (Platform SDK), so the field carries ES_MULTILINE with Enter swallowed in
+ * the subclass; it stays one line. Two dead ends measured on ts98-dev
+ * before this: a single-line edit silently ignores the format-rect messages,
+ * and an SS_ICON overlay STATIC on the field's left strip works until the
+ * first keystroke -- the edit's synchronous character blit paints over its
+ * sibling's pixels and typed text slides under it. */
+#define SEARCH_ICON_W 18   /* left strip the magnifier owns */
 static HWND     g_hSearch = NULL;
 static CHAR     g_searchQ[64];
 static WNDPROC  g_searchOrig = NULL;
 static HICON    g_icon_search = NULL;
+static HICON    g_icon_self = NULL;   /* the self node's monitor glyph */
 #define SEARCH_H 22
 /* g98#87: the detail pane is owner-drawn; g_detIdx is the node it shows and
  * g_fontHead the larger bold header font (created beside g_fontBold). */
@@ -1140,7 +1153,7 @@ static int fetch_nodes(void)
 }
 
 /* ---- Detail pane (g98#87): the selected node, drawn after the macOS app's
- * device pane, in 98's visual language: name header + "this node" badge,
+ * device pane, in 98's visual language: name header,
  * status line with the same green/gray dot as the list, and two captioned
  * sections (addresses stacked caption-over-value, details label-left /
  * value-right with etched row separators). All drawing, no child controls. */
@@ -1331,31 +1344,17 @@ static void detail_paint(HWND hwnd)
     SelectObject(dc, def);
     y += 24;
 
-    /* --- status line: dot + Connected/Disconnected, and the "this node"
-     * badge on the SAME line to the right of the status (human 2026-12-16;
-     * it used to ride the name line). The dot is the 8x8 resource icon
-     * (g98#103); the badge is an etched frame in the group-box language
-     * (human 2026-12-17: "a box like the ones around Tailscale Addresses",
-     * text inside, nothing nested) sized to the status row. ----------- */
+    /* --- status line: dot + Connected/Disconnected. The "this node" badge
+     * that used to ride this line is GONE (human 2026-12-18: "remove the
+     * 'this node' box entirely") -- the sidebar's monitor glyph on the self
+     * row is the marker now. The dot is the 8x8 resource icon (g98#103).
+     * ------------------------------------------------------------ */
     {
         const CHAR *stxt = e->online ? "Connected" : "Disconnected";
         SIZE sts;
         dot_icon(dc, x0 + 1, y + 2, e->online);
         GetTextExtentPoint32(dc, stxt, lstrlenA(stxt), &sts);
         TextOutA(dc, x0 + 18, y, stxt, lstrlenA(stxt));
-        if (e->is_self) {
-            RECT br;
-            SIZE bts;
-            GetTextExtentPoint32(dc, "this node", 9, &bts);
-            br.left   = x0 + 18 + sts.cx + 14;
-            br.top    = y - 3;
-            br.right  = br.left + bts.cx + 12;
-            br.bottom = y + sts.cy + 3;
-            DrawEdge(dc, &br, EDGE_ETCHED, BF_RECT | BF_ADJUST);
-            TextOutA(dc, br.left + 6,
-                     br.top + (br.bottom - br.top - sts.cy) / 2,
-                     "this node", 9);
-        }
     }
 
     /* the pin button (g98#104) rides the status line's right end — the
@@ -1772,6 +1771,10 @@ static void search_apply(void)
     } else if (g_nRows > 0) {
         SendMessageA(g_hList, LB_SETCURSEL, 0, 0);
     }
+    /* the query just changed, so the list returns to its top (human
+     * 2026-12-18): otherwise the old top index carries across the rebuild
+     * and clearing the field leaves the pinned block scrolled out of view */
+    SendMessageA(g_hList, LB_SETTOPINDEX, 0, 0);
     InvalidateRect(g_hList, NULL, TRUE);
 }
 
@@ -1783,15 +1786,16 @@ static void search_deco(HWND hwnd)
 {
     RECT rc;
     HDC dc;
+    GetClientRect(hwnd, &rc);
     if (g_icon_search) {
-        GetClientRect(hwnd, &rc);
         dc = GetDC(hwnd);
-        DrawIconEx(dc, rc.right - 13, (rc.bottom - 8) / 2,
+        DrawIconEx(dc, 4, (rc.bottom - 8) / 2,
                    g_icon_search, 8, 8, 0, NULL, DI_NORMAL);
         ReleaseDC(hwnd, dc);
     }
     if (GetWindowTextLengthA(hwnd) == 0 && GetFocus() != hwnd) {
         HGDIOBJ of;
+        rc.left = SEARCH_ICON_W;
         dc = GetDC(hwnd);
         of = SelectObject(dc, (HFONT)GetStockObject(DEFAULT_GUI_FONT));
         SetBkMode(dc, TRANSPARENT);
@@ -1809,7 +1813,12 @@ static void search_deco(HWND hwnd)
 static LRESULT CALLBACK search_subproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     LRESULT rr;
-    if (msg == WM_CHAR && wp == VK_ESCAPE) {
+    /* Escape clears. Measured on ts98-dev: with the field single-line the
+     * clear arrived as WM_CHAR VK_ESCAPE, but once the field went multiline
+     * the Esc keystroke did NOT surface as WM_CHAR there (the clear silently
+     * never fired), so KEYDOWN/SYSCHAR are covered too. */
+    if ((msg == WM_CHAR || msg == WM_SYSCHAR || msg == WM_KEYDOWN) &&
+        wp == VK_ESCAPE) {
         SetWindowTextA(hwnd, "");
         return 0;
     }
@@ -1818,7 +1827,22 @@ static LRESULT CALLBACK search_subproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         InvalidateRect(hwnd, NULL, TRUE);
         return rr;
     }
+    if (msg == WM_CHAR && wp == VK_RETURN)
+        return 0;   /* ES_MULTILINE would start a new paragraph; one line only */
     rr = CallWindowProcA(g_searchOrig, hwnd, msg, wp, lp);
+    if (msg == WM_SIZE) {
+        /* text/caret stay clear of the left magnifier strip; applied AFTER
+         * the orig proc because the edit's own WM_SIZE resets the format
+         * rect to the whole client area. top=2 optically centers the text
+         * in the 22px field (multiline edits draw from the rect's top). */
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        if (rc.right > SEARCH_ICON_W) {
+            rc.left = SEARCH_ICON_W;
+            rc.top = 2;
+            SendMessageA(hwnd, EM_SETRECTNP, 0, (LPARAM)&rc);
+        }
+    }
     if (msg == WM_PAINT)
         search_deco(hwnd);
     return rr;
@@ -1975,6 +1999,15 @@ static void list_draw(LPDRAWITEMSTRUCT di)
         lstrcpynA(line, g_nodes[ent].name, sizeof(line));
     r1.left = x + 12;
     DrawTextA(di->hDC, line, -1, &r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    /* the self node wears the human-drawn 8x8 monitor after its name,
+     * macOS-app style (human 2026-12-18) */
+    if (g_nodes[ent].is_self && g_icon_self) {
+        SIZE ts;
+        GetTextExtentPoint32(di->hDC, line, (int)lstrlenA(line), &ts);
+        DrawIconEx(di->hDC, r1.left + ts.cx + 4,
+                   r1.top + (g_lineH - 8) / 2,
+                   g_icon_self, 8, 8, 0, NULL, DI_NORMAL);
+    }
 
     lstrcpynA(line, g_nodes[ent].ip, sizeof(line));
     r2.left = x + 12;
@@ -3565,10 +3598,10 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         int lw;
         if (!g_hList || w <= 0 || h <= 0) break;
         lw = w * 2 / 5;
-        /* the search box owns the sidebar's BOTTOM strip (human
-         * 2026-12-18); the detail pane stays full height beside it */
-        if (g_hSearch) MoveWindow(g_hSearch, 0, h - SEARCH_H, lw, SEARCH_H, TRUE);
-        MoveWindow(g_hList,   0, 0, lw, h - SEARCH_H, TRUE);
+        /* the search box owns the sidebar's TOP strip (human 2026-12-18,
+         * moved back from the bottom); the detail pane stays full height */
+        if (g_hSearch) MoveWindow(g_hSearch, 0, 0, lw, SEARCH_H, TRUE);
+        MoveWindow(g_hList,   0, SEARCH_H, lw, h - SEARCH_H, TRUE);
         MoveWindow(g_hDetail, lw, 0, w - lw, h, TRUE);
         return 0;
     }
@@ -3634,10 +3667,13 @@ static void open_main_window(void)
             SendMessageA(g_hMain, WM_SETICON, ICON_SMALL, (LPARAM)g_hIconSm);
         if (g_hIconApp)
             SendMessageA(g_hMain, WM_SETICON, ICON_BIG, (LPARAM)g_hIconApp);
-        /* the search box (human 2026-12-18): a plain sunken edit across the
-         * sidebar's top; WM_SIZE parks the list below it */
+        /* the search box (human 2026-12-18); WM_SIZE parks it at the
+         * sidebar's bottom. ES_MULTILINE is load-bearing: the format-rect
+         * messages that inset the text past the magnifier are processed only
+         * by multiline edits. */
         g_hSearch = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", NULL,
-                                    WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+                                    WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL |
+                                    ES_MULTILINE,
                                     0, 0, 0, SEARCH_H, g_hMain,
                                     (HMENU)IDA_SEARCH, hm, NULL);
         if (g_hSearch)
@@ -4147,10 +4183,13 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     g_icon_exitb = LoadImageA(GetModuleHandleA(NULL),
                               MAKEINTRESOURCEA(IDI_EXITB),
                               IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
-    /* the search box's magnifier (2026-12-18) */
+    /* the search box's magnifier and the self node's monitor (2026-12-18) */
     g_icon_search = LoadImageA(GetModuleHandleA(NULL),
                                MAKEINTRESOURCEA(IDI_SEARCHI),
                                IMAGE_ICON, 8, 8, LR_DEFAULTCOLOR);
+    g_icon_self = LoadImageA(GetModuleHandleA(NULL),
+                             MAKEINTRESOURCEA(IDI_SELF),
+                             IMAGE_ICON, 8, 8, LR_DEFAULTCOLOR);
     pin_load();
     if (!g_icon_exit) g_icon_exit = g_icon_live;   /* exit state falls back to the live icon */
     if (!g_icon_live || !g_icon_off) {
