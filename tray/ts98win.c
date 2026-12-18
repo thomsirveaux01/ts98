@@ -58,6 +58,8 @@
 #define IDA_LOGFOLDER 320   /* log window's "Open Log Folder" button */
 #define IDM_OPT_SETTINGS  203  /* main-window Options menu -> Settings tab */
 #define IDM_OPT_ACCOUNTS  204  /* main-window Options menu -> Accounts tab */
+#define IDM_LSEXITUSE  205   /* sidebar right-click: Use exit node (2026-12-18) */
+#define IDM_LSEXITDISC 206   /* sidebar right-click: Disconnect exit node */
 /* About/Settings window child IDs (g98#84; Apply g98#85) */
 #define IDA_TAB       301   /* the Settings tab strip (g98#84) */
 #define IDA_PING      307   /* detail-pane Ping button (g98#87) */
@@ -1675,12 +1677,23 @@ static void list_draw(LPDRAWITEMSTRUCT di)
     r1.left = x + 12;
     DrawTextA(di->hDC, line, -1, &r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-    if (g_nodes[ent].exit_opt)
-        wsprintfA(line, "%s  exit", g_nodes[ent].ip);
-    else
-        lstrcpynA(line, g_nodes[ent].ip, sizeof(line));
+    lstrcpynA(line, g_nodes[ent].ip, sizeof(line));
     r2.left = x + 12;
     DrawTextA(di->hDC, line, -1, &r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    /* the exit tag (human 2026-12-18): "exit node", bold, after the IP */
+    if (g_nodes[ent].exit_opt && g_fontBold) {
+        SIZE ts;
+        RECT rt;
+        GetTextExtentPoint32(di->hDC, line, (int)lstrlenA(line), &ts);
+        rt = r2;
+        rt.left = r2.left + ts.cx + 8;
+        {
+            HGDIOBJ ob = SelectObject(di->hDC, g_fontBold);
+            DrawTextA(di->hDC, "exit node", -1, &rt,
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(di->hDC, ob);
+        }
+    }
 }
 
 /* ---- About/Settings window (g98#71; tabbed in g98#84; caption "TS98
@@ -3104,6 +3117,56 @@ static void show_log(void)
     SetTimer(g_hLog, LOG_TIMER, LOG_MS, NULL);
 }
 
+/* ---- Sidebar right-click (human 2026-12-18): a stock LISTBOX never reports
+ * right-clicks (no NM_RCLICK, no WM_CONTEXTMENU — those are comctl ListView
+ * behaviors), so the list is subclassed and WM_RBUTTONUP handled here. A
+ * right-click selects the row Explorer-style and, when the node carries exit
+ * service, pops "Use exit node" / "Disconnect exit node" depending on whether
+ * it IS the selected exit. The POSTs are the flyout's: /exitnode?ip=... and
+ * /exitnode (the daemon reconciles the route itself, exitroute9x.go). */
+static WNDPROC g_listOrig = NULL;
+static CHAR    g_lsExitIp[46];   /* the node the popped menu belongs to */
+
+static LRESULT CALLBACK list_subproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_RBUTTONUP) {
+        int x = LOWORD(lp), y = HIWORD(lp);
+        int row = (int)SendMessageA(hwnd, LB_ITEMFROMPOINT, 0, MAKELPARAM(x, y));
+        int cnt = (int)SendMessageA(hwnd, LB_GETCOUNT, 0, 0);
+        int ih  = (int)SendMessageA(hwnd, LB_GETITEMHEIGHT, 0, 0);
+        /* LB_ITEMFROMPOINT answers with the LAST row for a click in the
+         * empty space below it — exclude that by geometry */
+        if (row != LB_ERR && cnt > 0 && ih > 0 && y < cnt * ih &&
+            row < g_nRows && g_rowEnt[row] >= 0) {
+            const node_ent *e = &g_nodes[g_rowEnt[row]];
+            SendMessageA(hwnd, LB_SETCURSEL, row, 0);
+            InvalidateRect(hwnd, NULL, TRUE);
+            update_detail(g_rowEnt[row]);
+            if (e->exit_sel || e->exit_opt) {
+                HWND owner = GetParent(hwnd);
+                HMENU m = CreatePopupMenu();
+                POINT pt;
+                if (m) {
+                    AppendMenuA(m, MF_STRING,
+                                e->exit_sel ? IDM_LSEXITDISC : IDM_LSEXITUSE,
+                                e->exit_sel ? "Disconnect exit node"
+                                            : "Use exit node");
+                    lstrcpynA(g_lsExitIp, e->ip, sizeof(g_lsExitIp));
+                    GetCursorPos(&pt);
+                    /* §9.7: foreground owner or the menu never dismisses */
+                    SetForegroundWindow(owner);
+                    TrackPopupMenu(m, TPM_RIGHTBUTTON | TPM_LEFTALIGN,
+                                   pt.x, pt.y, 0, owner, NULL);
+                    PostMessage(owner, WM_NULL, 0, 0);
+                    DestroyMenu(m);
+                }
+            }
+            return 0;
+        }
+    }
+    return CallWindowProcA(g_listOrig, hwnd, msg, wp, lp);
+}
+
 /* The main window (g98#69/#71, rules.md §13): tray and window are one process,
  * the window is disposable — Close HIDES, the tray menu's Exit is what really
  * goes. Two columns: node list (left) + detail (right), refetched on a timer
@@ -3126,6 +3189,18 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (LOWORD(wp) == IDM_VIEWLOG) {
             show_log();
+            return 0;
+        }
+        /* sidebar right-click (2026-12-18): the menu's owner is this window,
+         * so its picks arrive here */
+        if (LOWORD(wp) == IDM_LSEXITUSE) {
+            CHAR path[96];
+            snprintf(path, sizeof(path), "/exitnode?ip=%s", g_lsExitIp);
+            post_cmd(path, "exitnode");
+            return 0;
+        }
+        if (LOWORD(wp) == IDM_LSEXITDISC) {
+            post_cmd("/exitnode", "exitnode: cleared");
             return 0;
         }
         /* g98#87 fix: the notification code lives in HIWORD, not LOWORD —
@@ -3249,6 +3324,8 @@ static void open_main_window(void)
                                   LBS_OWNERDRAWFIXED | LBS_NOINTEGRALHEIGHT |
                                   WS_VSCROLL,
                                   0, 0, 0, 0, g_hMain, NULL, hm, NULL);
+        g_listOrig = (WNDPROC)SetWindowLongA(g_hList, GWL_WNDPROC,
+                                             (LONG)list_subproc);
         /* The detail pane is owner-drawn since g98#87 (no font message);
          * the node list keeps its scrollbar, the pane needs none.
          * No sunken frame (human 2026-12-17, "show it as chrome"): the
