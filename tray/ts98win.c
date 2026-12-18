@@ -1617,6 +1617,14 @@ static void refresh_nodes(void)
                           (oi >= 0 && ni >= 0 &&
                            strcmp(g_nodes[oi].name, g_tmpNodes[ni].name) == 0);
             if (!mapSame) { sameMap = 0; break; }
+            /* the exit flags change NOTHING in the row label, so they must
+             * be compared here or the early-out below strands g_nodes on a
+             * stale exit_sel: measured 2026-12-18 — the parse saw the
+             * daemon's cleared column while g_nodes kept the old 1, and the
+             * toggle button fired the wrong POST (g98#106 follow-up). */
+            if (oi >= 0 && (g_nodes[oi].exit_sel != g_tmpNodes[ni].exit_sel ||
+                            g_nodes[oi].exit_opt != g_tmpNodes[ni].exit_opt))
+                anyDiff = 1;
             if (strcmp(g_rowLab[i], g_tmpLab[i]) != 0) anyDiff = 1;
         }
         if (sameMap && !anyDiff) return;   /* nothing changed */
