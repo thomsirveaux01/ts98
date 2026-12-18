@@ -15,7 +15,7 @@
 
 /* The upstream Tailscale release this fork is pinned to (cmd/WIN9X.md in
  * tailscale-98 is authoritative). Update by hand when the pin moves. */
-#define TS98_UPSTREAM "v1.106.6"
+#define TS98_UPSTREAM "v1.106.7"
 
 /* Shown in the About page. */
 #define TS98_SOURCE_URL "https://github.com/thomsirveaux01/ts98"
