@@ -1110,7 +1110,7 @@ static int build_rows(const node_ent *src, int n,
             rows++;
         }
         if (e->is_self)
-            wsprintfA(labs[rows], "* %s (%s) [%s]",
+            wsprintfA(labs[rows], "  %s (%s) [%s]",
                       e->name, e->ip, e->online ? "up" : "down");
         else
             wsprintfA(labs[rows], "  %s (%s) [%s]%s",
@@ -1993,10 +1993,9 @@ static void list_draw(LPDRAWITEMSTRUCT di)
     cy = r1.top + g_lineH / 2;
     dot_icon(di->hDC, x, cy - 4, g_nodes[ent].online ? 1 : 0);
 
-    if (g_nodes[ent].is_self)
-        wsprintfA(line, "* %s", g_nodes[ent].name);
-    else
-        lstrcpynA(line, g_nodes[ent].name, sizeof(line));
+    /* no "* " prefix anymore (human 2026-12-18): the monitor glyph below
+     * marks the self node */
+    lstrcpynA(line, g_nodes[ent].name, sizeof(line));
     r1.left = x + 12;
     DrawTextA(di->hDC, line, -1, &r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     /* the self node wears the human-drawn 8x8 monitor after its name,
