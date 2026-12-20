@@ -4141,6 +4141,51 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
+/* g98#102: sweep tray icons left behind by processes that died without
+ * removing theirs (crash, TerminateProcess). Such buttons stay painted in
+ * the notification area forever (measured on win2k-ts98: two grey ghosts
+ * beside the live icon after WMI kills).
+ *
+ * Method: move a virtual mouse across every button. The shell re-validates
+ * each icon under the cursor and deletes the ones whose owner is gone
+ * (message trace WM_MOUSEMOVE -> TB_HITTEST -> TB_DELETEBUTTON; the shell
+ * does the liveness check, so no cross-process memory reading is needed --
+ * the heavier TB_GETBUTTON/dwData/TRAYDATA VirtualAllocEx technique would
+ * be required only if the shell did not self-clean on hover).
+ *
+ * Window walk: Win2000 has NO SysPager -- its notification toolbar hangs
+ * off TrayNotifyWnd directly; XP+ puts it under SysPager (period tray-
+ * refresh writeups, 2006/2008).
+ *
+ * NT-only; Win9x returns immediately, untouched. */
+static void sweep_dead_tray_icons(void)
+{
+    OSVERSIONINFOA oi;
+    RECT r;
+    HWND tray, notif, pager, tb;
+    int x, y;
+
+    oi.dwOSVersionInfoSize = sizeof(oi);
+    if (!GetVersionExA(&oi) || oi.dwMajorVersion < 5)
+        return; /* Win9x: not our mess to clean */
+
+    tray  = FindWindowA("Shell_TrayWnd", NULL);
+    notif = tray ? FindWindowExA(tray, NULL, "TrayNotifyWnd", NULL) : NULL;
+    if (!notif)
+        return;
+    pager = FindWindowExA(notif, NULL, "SysPager", NULL);
+    tb    = FindWindowExA(pager ? pager : notif, NULL, "ToolbarWindow32", NULL);
+    if (!tb)
+        return;
+
+    GetClientRect(tb, &r);
+    for (y = 0; y < r.bottom; y += 5)
+        for (x = 0; x < r.right; x += 5)
+            SendMessageA(tb, WM_MOUSEMOVE, 0,
+                         (LPARAM)MAKELPARAM((SHORT)x, (SHORT)y));
+    blog("tray sweep sent");
+}
+
 int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
 {
     WNDCLASSA wc;
@@ -4164,6 +4209,23 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
         MessageBoxA(NULL, "WSAStartup failed", "ts98tray", MB_OK | MB_ICONERROR);
         return 1;
     }
+
+    /* g98#102: W2K foreground lock. SetForegroundWindow before
+     * TrackPopupMenu fails unless the caller already owns the foreground,
+     * and the tray menu then closes instantly (measured on win2k-ts98
+     * 2026-12-19: two right-clicks logged "rbuttonup -> menu" followed by
+     * an instant "after TrackPopupMenu" with no menu on screen, until the
+     * app's own window had focus first). Zeroing the lock timeout makes
+     * SetForegroundWindow always succeed. SPI 0x2001 is NT-only; on Win9x
+     * SystemParametersInfoA returns FALSE for it and nothing changes, so
+     * the 9x path is untouched. */
+    {
+        DWORD zero = 0;
+        (void)SystemParametersInfoA(0x2001 /* SPI_SETFOREGROUNDLOCKTIMEOUT */,
+                                    0, &zero, 2 /* SPIF_SENDCHANGE */);
+    }
+
+    sweep_dead_tray_icons();
 
     /* g98#84: register the common control classes (SysTabControl32) before
      * any window that uses them is created. */
