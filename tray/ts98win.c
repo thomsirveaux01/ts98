@@ -34,6 +34,7 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <string.h>
+#include <ctype.h>     /* toupper (g98#112 adapter check) */
 #include <shlobj.h>    /* SHGetSpecialFolderLocation / SHBrowseForFolder (shell32, g98#84) */
 
 /* the 98 SDK headers this toolchain ships do not declare it; it exists on 98
@@ -2608,6 +2609,8 @@ static int    g_suUpSent = 0;         /* POST /up fired once (issues the URL) */
 static int    g_suKeyPending = 0;     /* a T98CLI key run is still in flight */
 static int    g_suDone = 0;           /* closed BECAUSE auth succeeded */
 static DWORD  g_suKeyAt = 0;
+static HWND   g_hSuNote = NULL;       /* g98#112: page-1 note line (adapter check) */
+static int    g_suDeadTicks = 0;      /* g98#112: consecutive failed /status polls */
 
 static void su_status(const CHAR *msg)
 {
@@ -2693,6 +2696,60 @@ static void su_submit_key(HWND hwnd)
     blog("setup: auth key submitted");
 }
 
+/* g98#112: is the ts98 adapter INSTALLED? A registry fact, answerable with
+ * no daemon running (human 2026-12-21: this check gates the auth page).
+ *   9x  - the same probe netconf.Find makes: Class\Net\NNNN instances whose
+ *         DeviceVxDs contains TS98MIN.SYS. DeviceVxDs is the discriminator,
+ *         not DriverDesc: it is what the loader loads, and the description is
+ *         renameable in the Network applet.
+ *   NT  - the w2k INF enumerates root\Ts98Miniport, so a successful install
+ *         creates Enum\Root\Ts98Miniport; its presence is the install signal.
+ * An unreadable OS version does NOT block: refusing setup on uncertainty is
+ * worse than one honest failed auth attempt. */
+static int su_adapter_installed(void)
+{
+    HKEY h = NULL;
+    OSVERSIONINFOA oi;
+    CHAR name[16], vxd[512], up[512], path[128];
+    DWORD type, len, i, j;
+
+    oi.dwOSVersionInfoSize = sizeof(oi);
+    if (!GetVersionExA(&oi))
+        return 1;
+
+    if (oi.dwMajorVersion < 5) {
+        for (i = 0; i < 32; i++) {
+            wsprintfA(name, "%04u", i);
+            wsprintfA(path, "SYSTEM\\CurrentControlSet\\Class\\Net\\%s", name);
+            if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, path,
+                    0, KEY_READ, &h) != ERROR_SUCCESS)
+                continue;
+            len = sizeof(vxd);
+            if (RegQueryValueExA(h, "DeviceVxDs", NULL, &type,
+                    (LPBYTE)vxd, &len) == ERROR_SUCCESS && type == REG_SZ) {
+                vxd[sizeof(vxd) - 1] = 0;
+                for (j = 0; vxd[j]; j++)
+                    up[j] = (CHAR)toupper((unsigned char)vxd[j]);
+                up[j] = 0;
+                if (strstr(up, "TS98MIN.SYS")) {
+                    RegCloseKey(h);
+                    return 1;
+                }
+            }
+            RegCloseKey(h);
+        }
+        return 0;
+    }
+    return RegOpenKeyExA(HKEY_LOCAL_MACHINE,
+            "SYSTEM\\CurrentControlSet\\Enum\\Root\\Ts98Miniport",
+            0, KEY_READ, &h) == ERROR_SUCCESS;
+}
+
+static void su_note(const CHAR *msg)
+{
+    if (g_hSuNote) SetWindowTextA(g_hSuNote, msg);
+}
+
 /* g98#111: advance to the auth page. The status poll timer starts HERE, not
  * at window creation: reading the welcome page costs no HTTP, and /up (which
  * issues the auth URL) fires on the first tick after the user is looking. */
@@ -2701,6 +2758,7 @@ static void su_show_page2(HWND hwnd)
     int i;
     for (i = 0; i < 3; i++) ShowWindow(g_hSuP1[i], SW_HIDE);
     for (i = 0; i < 7; i++) ShowWindow(g_hSuP2[i], SW_SHOWNORMAL);
+    ShowWindow(g_hSuNote, SW_HIDE);
     SetWindowTextA(hwnd, "TS98 - Set up this node");
     SetTimer(hwnd, 1, 2000, NULL);
 }
@@ -2709,7 +2767,17 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_COMMAND:
-        if (LOWORD(wp) == IDA_SU_CONT) { su_show_page2(hwnd); return 0; }
+        if (LOWORD(wp) == IDA_SU_CONT) {
+            if (!su_adapter_installed()) {
+                su_note("The TS98 virtual adapter is not installed. Install the "
+                        "driver first (Network applet), then click Continue again.");
+                blog("setup: adapter check FAILED - auth page held");
+                return 0;
+            }
+            blog("setup: adapter check ok");
+            su_show_page2(hwnd);
+            return 0;
+        }
         if (LOWORD(wp) == IDA_SU_KEY)   { su_submit_key(hwnd); return 0; }
         if (LOWORD(wp) == IDA_SU_CLOSE) { DestroyWindow(hwnd); return 0; }
         break;
@@ -2720,9 +2788,20 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
              * testing (g98#102, measured on ts98-dev) */
             CHAR resp[8192], url[480], *p;
             if (!api_http("GET /status", NULL, resp, sizeof(resp))) {
-                su_status("Waiting for the node daemon to come up...");
+                /* g98#112: the daemon refuses to start without the driver, so
+                 * silence stretching past a passed pre-flight check means the
+                 * adapter may be installed but not LOADING - say that after
+                 * a few dead polls instead of waiting forever. */
+                g_suDeadTicks++;
+                if (g_suDeadTicks >= 5)
+                    su_status("Still waiting for the node daemon... if this persists, "
+                              "the adapter may be installed but not loading - check "
+                              "Device Manager for the ts98 adapter.");
+                else
+                    su_status("Waiting for the node daemon to come up...");
                 return 0;
             }
+            g_suDeadTicks = 0;
             blog("setup tick: status resp %lu bytes", (unsigned long)strlen(resp));
             /* First tick with the daemon up: request the login so the
              * control plane issues the auth URL - the same call T98SETUP's
@@ -2802,6 +2881,8 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         KillTimer(hwnd, 1);
         g_hSetup = NULL;
         g_hSuUrl = g_hSuKey = g_hSuStat = NULL;
+        g_hSuNote = NULL;
+        g_suDeadTicks = 0;
         memset(g_hSuP1, 0, sizeof(g_hSuP1));
         memset(g_hSuP2, 0, sizeof(g_hSuP2));
         g_suUrlSeen[0] = 0;
@@ -2872,6 +2953,12 @@ static void show_setup(void)
                         WS_CHILD | WS_VISIBLE, 200, 218, 100, 28, g_hSetup,
                         (HMENU)IDA_SU_CONT, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuP1[2], WM_SETFONT, (WPARAM)f, TRUE);
+    /* g98#112: the adapter-check result line (empty until a failed Continue) */
+    g_hSuNote = CreateWindowExA(0, "STATIC", "",
+                        WS_CHILD | WS_VISIBLE | SS_CENTER,
+                        16, 256, 468, 56, g_hSetup, NULL,
+                        GetModuleHandleA(NULL), NULL);
+    SendMessageA(g_hSuNote, WM_SETFONT, (WPARAM)f, TRUE);
 
     /* ---- page 2: authentication (created hidden; su_show_page2 shows) ---- */
     g_hSuP2[0] = CreateWindowExA(0, "STATIC",
