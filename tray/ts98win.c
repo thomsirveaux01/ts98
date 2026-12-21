@@ -77,6 +77,7 @@
 #define IDA_SEARCH      317 /* main-window sidebar search box (2026-12-18) */
 #define IDA_CONNECT     318 /* disconnected view's Connect button (2026-12-21) */
 #define IDA_SU_CONT     321 /* first-run setup: page-1 Continue button (g98#111) */
+#define IDA_SU_FINISH   322 /* first-run setup: page-3 Finish button (g98#113) */
 #define IDA_AUTO      302
 #define IDA_RECV      303
 #define IDA_DIR       304
@@ -2596,6 +2597,7 @@ static void show_auth_wait(void)
 #define KEYOUT_F INSTALL_DIR "\\Logs\\T98AUTHK.OUT"
 
 static void open_main_window(void);   /* defined below with the main window */
+static void json_escape_dir(char *dst, size_t dstsz, const char *src); /* g98#113: defined with the Settings code */
 
 static HWND   g_hSetup = NULL;
 static HWND   g_hSuUrl = NULL, g_hSuKey = NULL, g_hSuStat = NULL;
@@ -2604,6 +2606,10 @@ static HWND   g_hSuUrl = NULL, g_hSuKey = NULL, g_hSuStat = NULL;
  * status, Close). Page 2 children are created hidden and shown explicitly by
  * su_show_page2 (the g98#91b lesson). */
 static HWND   g_hSuP1[3], g_hSuP2[7];
+/* g98#113: page 3 — the options page shown after auth succeeds: autostart
+ * checkbox, Taildrop-accept checkbox, the "change later in Settings" note,
+ * Finish. Created hidden; su_show_page3 initializes and shows. */
+static HWND   g_hSuP3[5];
 static CHAR   g_suUrlSeen[480] = "";  /* last authUrl shown, to not re-set it */
 static int    g_suUpSent = 0;         /* POST /up fired once (issues the URL) */
 static int    g_suKeyPending = 0;     /* a T98CLI key run is still in flight */
@@ -2750,6 +2756,64 @@ static void su_note(const CHAR *msg)
     if (g_hSuNote) SetWindowTextA(g_hSuNote, msg);
 }
 
+/* g98#113: after auth the flow lands here instead of closing: the two
+ * Settings-page options, presented once, with current state as the initial
+ * checkbox values (autostart from the Run key, Taildrop from the daemon —
+ * the same reads the Settings tab makes). */
+static void su_show_page3(HWND hwnd)
+{
+    CHAR resp[256], *p;
+    int i;
+    KillTimer(hwnd, 1);
+    for (i = 0; i < 7; i++) ShowWindow(g_hSuP2[i], SW_HIDE);
+    SendMessageA(g_hSuP3[1], BM_SETCHECK,
+                 run_ts98_exists() ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageA(g_hSuP3[2], BM_SETCHECK, BST_UNCHECKED, 0);
+    if (api_http("GET /settings", NULL, resp, sizeof(resp))) {
+        /* \"recvFiles\": is 12 bytes — the value starts right after the colon */
+        p = strstr(resp, "\"recvFiles\":");
+        SendMessageA(g_hSuP3[2], BM_SETCHECK,
+                     (p && strncmp(p + 12, "true", 4) == 0) ? BST_CHECKED : BST_UNCHECKED, 0);
+    }
+    for (i = 0; i < 5; i++) ShowWindow(g_hSuP3[i], SW_SHOWNORMAL);
+    blog("setup: options page shown");
+}
+
+/* Finish: apply the two options with the same machinery the Settings tab
+ * uses (Run key for autostart, PUT /settings for the Taildrop half; the
+ * folder is the resolved default, My Documents\\Taildrop). Then the window
+ * goes down and WM_DESTROY's g_suDone path does the netconf pass and opens
+ * the main window — the completion signal is unchanged. */
+static void su_finish(HWND hwnd)
+{
+    CHAR body[384], esc[520], dir[260], resp[256];
+    const CHAR *src;
+    int autoOn, recvOn, el = 0;
+    autoOn = (SendMessageA(g_hSuP3[1], BM_GETCHECK, 0, 0) == BST_CHECKED);
+    recvOn = (SendMessageA(g_hSuP3[2], BM_GETCHECK, 0, 0) == BST_CHECKED);
+    if (autoOn && !run_ts98_exists()) run_ts98_set();
+    else if (!autoOn && run_ts98_exists()) run_ts98_del();
+    dir[0] = 0;
+    if (!mydocs_taildrop_path(dir, sizeof(dir))) dir[0] = 0;   /* empty dir, as Settings does */
+    src = "{\"recvFiles\":";
+    for (; *src; ) body[el++] = *src++;
+    if (recvOn) { body[el++] = 't'; body[el++] = 'r'; body[el++] = 'u'; body[el++] = 'e'; }
+    else        { body[el++] = 'f'; body[el++] = 'a'; body[el++] = 'l'; body[el++] = 's'; body[el++] = 'e'; }
+    src = ",\"taildropDir\":\"";
+    for (; *src; ) body[el++] = *src++;
+    json_escape_dir(esc, sizeof(esc), dir);
+    src = esc;
+    for (; *src; ) body[el++] = *src++;
+    body[el++] = '"';
+    body[el++] = '}';
+    body[el] = 0;
+    if (api_http("PUT /settings", body, resp, sizeof(resp)))
+        blog("setup page3: options recorded");
+    else
+        blog("setup page3: daemon did not record options");
+    DestroyWindow(hwnd);
+}
+
 /* g98#111: advance to the auth page. The status poll timer starts HERE, not
  * at window creation: reading the welcome page costs no HTTP, and /up (which
  * issues the auth URL) fires on the first tick after the user is looking. */
@@ -2779,6 +2843,7 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (LOWORD(wp) == IDA_SU_KEY)   { su_submit_key(hwnd); return 0; }
+        if (LOWORD(wp) == IDA_SU_FINISH){ su_finish(hwnd); return 0; }
         if (LOWORD(wp) == IDA_SU_CLOSE) { DestroyWindow(hwnd); return 0; }
         break;
     case WM_TIMER:
@@ -2815,7 +2880,7 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (p && !strncmp(p + 16, "Running", 7)) {
                 blog("setup: authorized and running");
                 g_suDone = 1;
-                DestroyWindow(hwnd);
+                su_show_page3(hwnd);   /* g98#113: options page before done */
                 return 0;
             }
             p = strstr(resp, "\"authUrl\":\"");
@@ -2885,6 +2950,7 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_suDeadTicks = 0;
         memset(g_hSuP1, 0, sizeof(g_hSuP1));
         memset(g_hSuP2, 0, sizeof(g_hSuP2));
+        memset(g_hSuP3, 0, sizeof(g_hSuP3));
         g_suUrlSeen[0] = 0;
         g_suUpSent = 0;
         g_suKeyPending = 0;
@@ -2995,6 +3061,29 @@ static void show_setup(void)
     g_hSuP2[6] = c = CreateWindowExA(0, "BUTTON", "Close",
                         WS_CHILD, 200, 284, 100, 26, g_hSetup,
                         (HMENU)IDA_SU_CLOSE, GetModuleHandleA(NULL), NULL);
+    SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
+
+    /* ---- page 3: options after auth (g98#113; created hidden) ---- */
+    g_hSuP3[0] = CreateWindowExA(0, "STATIC", "You're all set.",
+                        WS_CHILD | SS_CENTER, 16, 56, 468, 28, g_hSetup, NULL,
+                        GetModuleHandleA(NULL), NULL);
+    SendMessageA(g_hSuP3[0], WM_SETFONT, (WPARAM)f, TRUE);
+    g_hSuP3[1] = CreateWindowExA(0, "BUTTON", "Start TS98 when Windows starts",
+                        WS_CHILD | BS_AUTOCHECKBOX, 40, 110, 420, 22, g_hSetup,
+                        NULL, GetModuleHandleA(NULL), NULL);
+    SendMessageA(g_hSuP3[1], WM_SETFONT, (WPARAM)f, TRUE);
+    g_hSuP3[2] = CreateWindowExA(0, "BUTTON", "Accept files over Taildrop",
+                        WS_CHILD | BS_AUTOCHECKBOX, 40, 140, 420, 22, g_hSetup,
+                        NULL, GetModuleHandleA(NULL), NULL);
+    SendMessageA(g_hSuP3[2], WM_SETFONT, (WPARAM)f, TRUE);
+    g_hSuP3[3] = CreateWindowExA(0, "STATIC",
+                        "You can change these selections later in Settings.",
+                        WS_CHILD | SS_CENTER, 16, 186, 468, 20, g_hSetup, NULL,
+                        GetModuleHandleA(NULL), NULL);
+    SendMessageA(g_hSuP3[3], WM_SETFONT, (WPARAM)f, TRUE);
+    g_hSuP3[4] = c = CreateWindowExA(0, "BUTTON", "Finish",
+                        WS_CHILD, 200, 236, 100, 28, g_hSetup,
+                        (HMENU)IDA_SU_FINISH, GetModuleHandleA(NULL), NULL);
     SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
     blog("setup dialog shown");
 }
