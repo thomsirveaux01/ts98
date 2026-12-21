@@ -2795,25 +2795,31 @@ static void su_note(const CHAR *msg)
  * binds no transport and gets no ipconfig block — the Code-10 case this
  * catches; the not-seen branch is inference from that model, the seen
  * branch is measured. The child is spawned like the daemon's hidden
- * console children (g98#82): STARTF_USESTDHANDLES + SW_HIDE and NO
- * CREATE_NEW_CONSOLE - measured on win2k-ts98 2026-12-21, a child
- * created with CREATE_NEW_CONSOLE writes nothing to the redirected file
- * (T98ADPCHK.OUT stayed 0 bytes, check read "NOT seen" on a healthy
- * adapter); without the flag the system allocates the console and the
- * redirection is honored. The wait is bounded so a hung ipconfig can
- * never freeze the dialog. */
+ * console children (g98#82): STARTF_USESTDHANDLES + SW_HIDE, no
+ * CREATE_NEW_CONSOLE. The wait is bounded so a hung ipconfig can never
+ * freeze the dialog. */
 static int su_adapter_running(void)
 {
     CHAR out[8192];
     HANDLE hf;
     STARTUPINFOA si;
     PROCESS_INFORMATION pi;
+    SECURITY_ATTRIBUTES sa;
     DWORD n, w;
     const CHAR *needle;
     OSVERSIONINFOA oi;
 
+    /* The output handle MUST be created inheritable (bInheritHandle):
+     * on NT, CreateProcess with bInheritHandles=TRUE only passes on
+     * handles marked inheritable, and a non-inheritable stdout leaves the
+     * child writing to its console buffer - measured on win2k-ts98
+     * 2026-12-21, T98ADPCHK.OUT stayed 0 bytes twice (with and without
+     * CREATE_NEW_CONSOLE) while the same code fills the file on 9x. */
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = NULL;
+    sa.bInheritHandle = TRUE;
     DeleteFileA(ADPOUT_F);
-    hf = CreateFileA(ADPOUT_F, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+    hf = CreateFileA(ADPOUT_F, GENERIC_WRITE, 0, &sa, CREATE_ALWAYS,
                      FILE_ATTRIBUTE_NORMAL, NULL);
     if (hf == INVALID_HANDLE_VALUE) return -1;
     memset(&si, 0, sizeof(si));
