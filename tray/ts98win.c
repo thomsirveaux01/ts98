@@ -60,6 +60,7 @@
 #define IDM_OPT_ACCOUNTS  204  /* main-window Options menu -> Accounts tab */
 #define IDM_LSEXITUSE  205   /* sidebar right-click: Use exit node (2026-12-18) */
 #define IDM_LSEXITDISC 206   /* sidebar right-click: Disconnect exit node */
+#define IDM_OPT_TOGGLE 207   /* Options menu top item: Connect/Disconnect toggle */
 /* About/Settings window child IDs (g98#84; Apply g98#85) */
 #define IDA_TAB       301   /* the Settings tab strip (g98#84) */
 #define IDA_PING      307   /* detail-pane Ping button (g98#87) */
@@ -73,6 +74,7 @@
 #define IDA_SU_KEY      315 /* first-run setup: Authenticate button (g98#102) */
 #define IDA_SU_CLOSE    316 /* first-run setup: Close button (g98#102) */
 #define IDA_SEARCH      317 /* main-window sidebar search box (2026-12-18) */
+#define IDA_CONNECT     318 /* disconnected view's Connect button (2026-12-21) */
 #define IDA_AUTO      302
 #define IDA_RECV      303
 #define IDA_DIR       304
@@ -560,6 +562,34 @@ static const CHAR *active_dir(void)
 
 static void spawn_node(void) { spawn_node_in(active_dir()); }
 
+/* Connect/Disconnect toggle, shared by the tray menu, the main window's
+ * Options menu, and the disconnected view's Connect button (human
+ * 2026-12-21). Branch order is the tray handler's, root-caused 2026-12-16
+ * (the "toggle trap"): Disconnect persists WantRunning=false, so a PAUSED
+ * daemon still answers /status — the daemon-up branch must come before the
+ * pending-spawn branch or every click terminates the node instead of
+ * unpausing it. */
+static void toggle_connect(void)
+{
+    if (g_state == 1) {
+        post_down();       /* node offline, daemon stays up; the poll
+                            * flips the icon within 5 s */
+    } else if (g_daemon) {
+        /* ANY responding daemon means the process is up: unpause it
+         * (WantRunning=true) instead of killing it */
+        post_up();
+    } else if (g_pending && g_hNode) {
+        /* spawned but nothing listening yet: still coming up - stop
+         * it rather than double-spawn */
+        TerminateProcess(g_hNode, 0);
+        g_pending = 0;
+        blog("pending: node terminated");
+    } else if (!g_pending) {
+        g_pending = 1;
+        spawn_node();
+    }
+}
+
 /* Record which token ("DEFAULT" or "NN") a launch should use. */
 static void write_active(const CHAR *token)
 {
@@ -713,6 +743,8 @@ static void tray_remove(HWND hwnd)
     Shell_NotifyIconA(2 /* NIM_DELETE */, &nid);
 }
 
+static void down_view_sync(void);   /* defined with the down-view block */
+
 static void set_state(HWND hwnd, int state)
 {
     if (state == g_state) return;
@@ -722,6 +754,7 @@ static void set_state(HWND hwnd, int state)
     if (g_hMain && IsWindow(g_hMain) && IsWindowVisible(g_hMain))
         InvalidateRect(g_hMain, NULL, TRUE);   /* keep the status line honest */
     maybe_reicon(hwnd);
+    down_view_sync();
 }
 
 /* ---- node list data (g98#71) ---------------------------------------------
@@ -794,6 +827,119 @@ static HFONT    g_fontHead = NULL;
  * text line of the list font; row height = two lines. */
 static HFONT g_fontBold = NULL;
 static int   g_lineH    = 0;
+
+/* ---- Disconnected view (human 2026-12-21) --------------------------------
+ * While the node is offline the main window stops pretending: the two panes
+ * hide and a centered "Not Connected" panel takes their place, with a Connect
+ * button running the same toggle the tray menu runs. macOS-app shaped (human
+ * screenshot), Win9x-dressed: system face, system font, one button. */
+static HWND     g_hDown     = NULL;
+static HWND     g_hConnBtn  = NULL;
+static HMENU    g_hMenuOpts = NULL;   /* the Options popup, for the label */
+
+static LRESULT CALLBACK down_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC      dc;
+        RECT     rc;
+        SIZE     sz;
+        const CHAR *t;
+        HGDIOBJ ob;
+        dc = BeginPaint(hwnd, &ps);
+        GetClientRect(hwnd, &rc);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
+        /* "Not Connected" in the header face, tailnet name under it */
+        ob = SelectObject(dc, g_fontHead ? g_fontHead
+                                         : GetStockObject(DEFAULT_GUI_FONT));
+        t = "Not Connected";
+        GetTextExtentPoint32(dc, t, (int)lstrlenA(t), &sz);
+        TextOutA(dc, (rc.right - sz.cx) / 2, rc.bottom / 2 - 52, t, (int)lstrlenA(t));
+        if (g_tailnet[0]) {
+            SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+            GetTextExtentPoint32(dc, g_tailnet, (int)lstrlenA(g_tailnet), &sz);
+            TextOutA(dc, (rc.right - sz.cx) / 2, rc.bottom / 2 - 26,
+                     g_tailnet, (int)lstrlenA(g_tailnet));
+        }
+        SelectObject(dc, ob);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    }
+    return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+/* The down view's layout: panel fills the client area, button centered
+ * under the text block. Shared by WM_SIZE and the sync. */
+static void down_layout(int w, int h)
+{
+    if (w <= 0 || h <= 0) return;
+    if (g_hDown)    MoveWindow(g_hDown, 0, 0, w, h, TRUE);
+    if (g_hConnBtn) MoveWindow(g_hConnBtn, w / 2 - 50, h / 2 + 6, 100, 26, TRUE);
+}
+
+/* Create the pane and button on first need (the main window must exist).
+ * The button is a SIBLING of the pane, child of the main window, so its
+ * WM_COMMAND reaches main_wndproc directly. */
+static void down_ensure(void)
+{
+    WNDCLASSA wc;
+    HINSTANCE hm = GetModuleHandleA(NULL);
+    if (g_hDown && IsWindow(g_hDown)) return;
+    if (!g_hMain || !IsWindow(g_hMain)) return;
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc   = down_wndproc;
+    wc.hInstance     = hm;
+    wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
+    wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
+    wc.lpszClassName = "Ts98Down";
+    RegisterClassA(&wc);   /* duplicate registration is harmless (1410) */
+    /* WS_CLIPSIBLINGS is load-bearing (measured 2026-12-21): without it the
+     * pane's background erase runs OVER the Connect button's pixels -- a
+     * sibling that paints later covers an earlier sibling -- leaving an
+     * invisible-but-clickable button. With it, the pane's paint clips at the
+     * button's rect. */
+    g_hDown = CreateWindowExA(0, "Ts98Down", NULL,
+                              WS_CHILD | WS_CLIPSIBLINGS,
+                              0, 0, 0, 0, g_hMain, NULL, hm, NULL);
+    g_hConnBtn = CreateWindowExA(0, "BUTTON", "Connect", WS_CHILD,
+                                 0, 0, 0, 0, g_hMain, (HMENU)IDA_CONNECT, hm, NULL);
+    if (g_hConnBtn)
+        SendMessageA(g_hConnBtn, WM_SETFONT,
+                     (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
+}
+
+/* Show or hide the down view to match g_state, and keep the Options menu's
+ * top item reading Connect/Disconnect. Runs on every state change and once
+ * when the main window opens (the first state may not CHANGE). */
+static void down_view_sync(void)
+{
+    int show;
+    RECT rc;
+    if (!g_hMain || !IsWindow(g_hMain)) return;
+    down_ensure();
+    if (!g_hDown || !g_hConnBtn) return;
+    show = (g_state != 1);
+    ShowWindow(g_hList,    show ? SW_HIDE : SW_SHOWNORMAL);
+    ShowWindow(g_hDetail,  show ? SW_HIDE : SW_SHOWNORMAL);
+    ShowWindow(g_hSearch,  show ? SW_HIDE : SW_SHOWNORMAL);
+    ShowWindow(g_hConnBtn, show ? SW_SHOWNORMAL : SW_HIDE);
+    ShowWindow(g_hDown,    show ? SW_SHOWNORMAL : SW_HIDE);
+    /* the pane is shown LAST above; put the button back on top of it so the
+     * click target is the hit-test winner (2026-12-21) */
+    if (show && g_hConnBtn) {
+        SetWindowPos(g_hConnBtn, HWND_TOP, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        InvalidateRect(g_hConnBtn, NULL, TRUE);   /* paint over any pane erase */
+    }
+    if (g_hMenuOpts)
+        ModifyMenuA(g_hMenuOpts, 0, MF_BYPOSITION | MF_STRING,
+                    IDM_OPT_TOGGLE, g_state == 1 ? "Disconnect" : "Connect");
+    GetClientRect(g_hMain, &rc);
+    down_layout(rc.right, rc.bottom);
+}
 
 /* List-row mapping: a row is either a user-group header (g_rowEnt = -1) or a
  * node (index into g_nodes). */
@@ -3569,6 +3715,7 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_COMMAND:
+        blog("main cmd w=%lx", (unsigned long)wp);
         if (LOWORD(wp) == IDM_ABOUT) {
             show_about(2);
             return 0;
@@ -3579,6 +3726,12 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (LOWORD(wp) == IDM_OPT_ACCOUNTS) {
             show_about(1);
+            return 0;
+        }
+        /* the Options toggle and the down view's Connect button run the
+         * same node-lifecycle branch (human 2026-12-21) */
+        if (LOWORD(wp) == IDM_OPT_TOGGLE || LOWORD(wp) == IDA_CONNECT) {
+            toggle_connect();
             return 0;
         }
         if (LOWORD(wp) == IDM_VIEWLOG) {
@@ -3655,6 +3808,7 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_SIZE: {
         int w = LOWORD(lp), h = HIWORD(lp);
         int lw;
+        if (g_hDown && IsWindowVisible(g_hDown)) { down_layout(w, h); break; }
         if (!g_hList || w <= 0 || h <= 0) break;
         lw = w * 2 / 5;
         /* the search box owns the sidebar's TOP strip (human 2026-12-18,
@@ -3708,8 +3862,10 @@ static void open_main_window(void)
              * in the TS98 Settings window; the tray menu keeps only
              * Settings, so the main window owns the Accounts entry point. */
             HMENU opts = CreatePopupMenu();
+            AppendMenuA(opts, MF_STRING, IDM_OPT_TOGGLE, "Disconnect");
             AppendMenuA(opts, MF_STRING, IDM_OPT_SETTINGS, "Settings");
             AppendMenuA(opts, MF_STRING, IDM_OPT_ACCOUNTS, "Accounts");
+            g_hMenuOpts = opts;
             AppendMenuA(menu, MF_POPUP, (UINT_PTR)opts, "Options");
         }
         AppendMenuA(menu, MF_POPUP, (UINT_PTR)view, "View");
@@ -3847,6 +4003,7 @@ static void open_main_window(void)
     SetForegroundWindow(g_hMain);
     if (!g_hList) return;
     SetTimer(g_hMain, NODES_TIMER, NODES_MS, NULL);
+    down_view_sync();   /* the opening state may already be "offline" */
     refresh_nodes();
     blog("main window shown");
 }
@@ -4053,29 +4210,8 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_COMMAND:
         blog("cmd w=%lx", (unsigned long)wp);
         if (LOWORD(wp) == IDT_DISCONN) {
-            if (g_state == 1) {
-                post_down();       /* node offline, daemon stays up; the poll
-                                    * flips the icon within 5 s */
-            } else if (g_daemon) {
-                /* ANY responding daemon means the process is up: unpause it
-                 * (WantRunning=true) instead of killing it. The old order
-                 * checked the pending-spawn branch first, and a daemon that
-                 * came up PAUSED (Disconnect persists WantRunning=false; a
-                 * respawn then loads those prefs and never reaches state 1,
-                 * so g_pending stays 1) was terminated on every click — the
-                 * node became unreachable from the tray (the "toggle trap",
-                 * hit and root-caused 2026-12-16). */
-                post_up();
-            } else if (g_pending && g_hNode) {
-                /* spawned but nothing listening yet: still coming up — stop
-                 * it rather than double-spawn */
-                TerminateProcess(g_hNode, 0);
-                g_pending = 0;
-                blog("pending: node terminated");
-            } else if (!g_pending) {
-                g_pending = 1;
-                spawn_node();
-            }
+            toggle_connect();   /* shared with the Options menu and the
+                                 * down view's Connect button */
             return 0;
         }
         if (LOWORD(wp) == IDT_OPEN) {
@@ -4115,6 +4251,14 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         break;
+
+    case WM_CLOSE:
+        /* Ignore close requests: Alt+F4 with this hidden popup in the
+         * foreground (e.g. right after a tray menu closes) must not exit
+         * the app. Measured on win2k-ts98 2026-12-21: menu open + Alt+F4
+         * destroyed this window -> WM_DESTROY -> PostQuitMessage -> silent
+         * app exit, no log, daemon left running. Only Exit can end the app. */
+        return 0;
 
     case WM_QUERYENDSESSION:
         /* Stop the daemon through the tray API FIRST — this is the channel we
