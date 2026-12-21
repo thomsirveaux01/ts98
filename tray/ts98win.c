@@ -2794,9 +2794,14 @@ static void su_note(const CHAR *msg)
  * unverifiable check must not block setup). A devnode with a problem code
  * binds no transport and gets no ipconfig block — the Code-10 case this
  * catches; the not-seen branch is inference from that model, the seen
- * branch is measured. The child is the su_submit_key construction
- * (CREATE_NEW_CONSOLE + SW_HIDE, output to a file); the wait is bounded
- * so a hung ipconfig can never freeze the dialog. */
+ * branch is measured. The child is spawned like the daemon's hidden
+ * console children (g98#82): STARTF_USESTDHANDLES + SW_HIDE and NO
+ * CREATE_NEW_CONSOLE - measured on win2k-ts98 2026-12-21, a child
+ * created with CREATE_NEW_CONSOLE writes nothing to the redirected file
+ * (T98ADPCHK.OUT stayed 0 bytes, check read "NOT seen" on a healthy
+ * adapter); without the flag the system allocates the console and the
+ * redirection is honored. The wait is bounded so a hung ipconfig can
+ * never freeze the dialog. */
 static int su_adapter_running(void)
 {
     CHAR out[8192];
@@ -2819,7 +2824,7 @@ static int su_adapter_running(void)
     si.hStdError = hf;
     memset(&pi, 0, sizeof(pi));
     if (!CreateProcessA(NULL, "ipconfig.exe /all", NULL, NULL, TRUE,
-                        CREATE_NEW_CONSOLE, NULL, NULL, &si, &pi)) {
+                        0, NULL, NULL, &si, &pi)) {
         DWORD e = GetLastError();
         CloseHandle(hf);
         blog("setup: adapter-run check: ipconfig spawn failed err=%lu", (unsigned long)e);
