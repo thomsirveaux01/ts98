@@ -35,6 +35,7 @@
 #include <stdarg.h>
 #include <string.h>
 #include <ctype.h>     /* toupper (g98#112 adapter check) */
+#include <time.h>      /* time/localtime/strftime (blog log cap, g98#117) */
 #include <shlobj.h>    /* SHGetSpecialFolderLocation / SHBrowseForFolder (shell32, g98#84) */
 
 /* the 98 SDK headers this toolchain ships do not declare it; it exists on 98
@@ -117,12 +118,36 @@
 
 /* diagnostics: breadcrumb every event to a file (open-write-close, 9x-safe).
  * All logs live in INSTALL_DIR\Logs (g98#99; the directory is created once in
- * WinMain before the first blog can run). */
+ * WinMain before the first blog can run).
+ *
+ * g98#117: size cap, mirroring internal/uplog's writer (same 4 MB, same
+ * truncate-plus-marker shape) - measured 2026-12-21, win2k-ts98's
+ * TS98WIN.LOG had grown to 9.4 MB with nothing capping it. Rotation by
+ * rename is not an option on 9x (MoveFileEx W is a #120 stub; see uplog's
+ * header), so over the cap the file is truncated in place and the next line
+ * carries the marker. One writer (the GUI thread), no lock needed. */
+#define BLOG_MAX (4096 * 1024)
 static void blog(const char *fmt, ...)
 {
-    FILE *f = fopen(INSTALL_DIR "\\Logs\\TS98WIN.LOG", "a");
+    FILE *f;
     va_list ap;
+    long sz;
+    time_t t;
+    struct tm *lt;
+    char ts[24];
+
+    f = fopen(INSTALL_DIR "\\Logs\\TS98WIN.LOG", "a");
     if (!f) return;
+    sz = ftell(f);            /* "a" opens at end of file; ftell is the size */
+    if (sz > BLOG_MAX) {
+        fclose(f);
+        f = fopen(INSTALL_DIR "\\Logs\\TS98WIN.LOG", "w"); /* truncate */
+        if (!f) return;
+        t = time(NULL);
+        lt = localtime(&t);
+        strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", lt);
+        fprintf(f, "--- log truncated at %ld bytes, %s ---\n", sz, ts);
+    }
     va_start(ap, fmt);
     vfprintf(f, fmt, ap);
     va_end(ap);
