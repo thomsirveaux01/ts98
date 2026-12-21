@@ -75,6 +75,7 @@
 #define IDA_SU_CLOSE    316 /* first-run setup: Close button (g98#102) */
 #define IDA_SEARCH      317 /* main-window sidebar search box (2026-12-18) */
 #define IDA_CONNECT     318 /* disconnected view's Connect button (2026-12-21) */
+#define IDA_SU_CONT     321 /* first-run setup: page-1 Continue button (g98#111) */
 #define IDA_AUTO      302
 #define IDA_RECV      303
 #define IDA_DIR       304
@@ -2597,6 +2598,11 @@ static void open_main_window(void);   /* defined below with the main window */
 
 static HWND   g_hSetup = NULL;
 static HWND   g_hSuUrl = NULL, g_hSuKey = NULL, g_hSuStat = NULL;
+/* g98#111: the two-page setup flow. P1 = welcome header, subtitle, Continue;
+ * P2 = everything auth-related (intro, URL, key label, key field, Authenticate,
+ * status, Close). Page 2 children are created hidden and shown explicitly by
+ * su_show_page2 (the g98#91b lesson). */
+static HWND   g_hSuP1[3], g_hSuP2[7];
 static CHAR   g_suUrlSeen[480] = "";  /* last authUrl shown, to not re-set it */
 static int    g_suUpSent = 0;         /* POST /up fired once (issues the URL) */
 static int    g_suKeyPending = 0;     /* a T98CLI key run is still in flight */
@@ -2687,10 +2693,23 @@ static void su_submit_key(HWND hwnd)
     blog("setup: auth key submitted");
 }
 
+/* g98#111: advance to the auth page. The status poll timer starts HERE, not
+ * at window creation: reading the welcome page costs no HTTP, and /up (which
+ * issues the auth URL) fires on the first tick after the user is looking. */
+static void su_show_page2(HWND hwnd)
+{
+    int i;
+    for (i = 0; i < 3; i++) ShowWindow(g_hSuP1[i], SW_HIDE);
+    for (i = 0; i < 7; i++) ShowWindow(g_hSuP2[i], SW_SHOWNORMAL);
+    SetWindowTextA(hwnd, "TS98 - Set up this node");
+    SetTimer(hwnd, 1, 2000, NULL);
+}
+
 static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_COMMAND:
+        if (LOWORD(wp) == IDA_SU_CONT) { su_show_page2(hwnd); return 0; }
         if (LOWORD(wp) == IDA_SU_KEY)   { su_submit_key(hwnd); return 0; }
         if (LOWORD(wp) == IDA_SU_CLOSE) { DestroyWindow(hwnd); return 0; }
         break;
@@ -2783,6 +2802,8 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         KillTimer(hwnd, 1);
         g_hSetup = NULL;
         g_hSuUrl = g_hSuKey = g_hSuStat = NULL;
+        memset(g_hSuP1, 0, sizeof(g_hSuP1));
+        memset(g_hSuP2, 0, sizeof(g_hSuP2));
         g_suUrlSeen[0] = 0;
         g_suUpSent = 0;
         g_suKeyPending = 0;
@@ -2804,8 +2825,9 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 static void show_setup(void)
 {
     WNDCLASSA wc;
-    HFONT f;
+    HFONT f, fh;
     HWND c;
+    int sw, sh, ww = 500, wh = 334;
     if (g_hSetup && IsWindow(g_hSetup)) {
         SetForegroundWindow(g_hSetup);
         return;
@@ -2817,51 +2839,76 @@ static void show_setup(void)
     wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     wc.lpszClassName = "Ts98Setup";
     RegisterClassA(&wc);   /* duplicate registration is harmless (1410) */
+    /* Centered on screen - CW_USEDEFAULT parked it in the corner
+     * (human 2026-12-21). */
+    sw = GetSystemMetrics(SM_CXSCREEN);
+    sh = GetSystemMetrics(SM_CYSCREEN);
     g_hSetup = CreateWindowExA(WS_EX_DLGMODALFRAME, "Ts98Setup",
-                               "TS98 - Set up this node",
+                               "Welcome to TS98",
                                WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-                               CW_USEDEFAULT, CW_USEDEFAULT, 500, 330,
+                               (sw - ww) / 2, (sh - wh) / 2, ww, wh,
                                NULL, NULL, GetModuleHandleA(NULL), NULL);
     if (!g_hSetup) {
         blog("setup dialog create failed err=%lu", (unsigned long)GetLastError());
         return;
     }
     f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
-    /* WS_VISIBLE on every child (the g98#91b lesson: an invisible child
-     * stays invisible; nothing ShowWindows these later). */
-    c = CreateWindowExA(0, "STATIC",
-                        "Welcome to TS98. This node is not signed in yet.\r\n"
-                        "Authorize it on ANY device (this machine's browser cannot):",
-                        WS_CHILD | WS_VISIBLE, 16, 12, 468, 34, g_hSetup, NULL,
+
+    /* ---- page 1: the welcome (g98#111) ---- */
+    fh = CreateFontA(-26, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                     DEFAULT_QUALITY, DEFAULT_PITCH | FF_SWISS, "MS Sans Serif");
+    g_hSuP1[0] = CreateWindowExA(0, "STATIC", "Welcome to TS98",
+                        WS_CHILD | WS_VISIBLE | SS_CENTER, 16, 90, 468, 44,
+                        g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
+    SendMessageA(g_hSuP1[0], WM_SETFONT, (WPARAM)fh, TRUE);
+    DeleteObject(fh);
+    g_hSuP1[1] = CreateWindowExA(0, "STATIC",
+                        "An experimental Tailscale client for Windows 98 Second Edition, ME, and 2000.",
+                        WS_CHILD | WS_VISIBLE | SS_CENTER, 40, 146, 420, 48,
+                        g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
+    SendMessageA(g_hSuP1[1], WM_SETFONT, (WPARAM)f, TRUE);
+    g_hSuP1[2] = CreateWindowExA(0, "BUTTON", "Continue",
+                        WS_CHILD | WS_VISIBLE, 200, 218, 100, 28, g_hSetup,
+                        (HMENU)IDA_SU_CONT, GetModuleHandleA(NULL), NULL);
+    SendMessageA(g_hSuP1[2], WM_SETFONT, (WPARAM)f, TRUE);
+
+    /* ---- page 2: authentication (created hidden; su_show_page2 shows) ---- */
+    g_hSuP2[0] = CreateWindowExA(0, "STATIC",
+                        "To add this system to your tailnet, you'll need to authenticate.\r\n"
+                        "Type the URL below into a modern browser (NOT the installed copy of\r\n"
+                        "Internet Explorer) and log in as you normally would.",
+                        WS_CHILD, 16, 12, 468, 52, g_hSetup, NULL,
                         GetModuleHandleA(NULL), NULL);
-    SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
-    g_hSuUrl = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT",
+    SendMessageA(g_hSuP2[0], WM_SETFONT, (WPARAM)f, TRUE);
+    g_hSuP2[1] = g_hSuUrl = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT",
                         "(waiting for the address from Tailscale...)",
-                        WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY |
+                        WS_CHILD | ES_MULTILINE | ES_READONLY |
                         ES_AUTOVSCROLL | ES_NOHIDESEL,
-                        16, 50, 468, 86, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
+                        16, 70, 468, 80, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuUrl, WM_SETFONT, (WPARAM)f, TRUE);
-    c = CreateWindowExA(0, "STATIC", "- or paste an auth key:",
-                        WS_CHILD | WS_VISIBLE, 16, 148, 468, 18, g_hSetup, NULL,
+    g_hSuP2[2] = CreateWindowExA(0, "STATIC",
+                        "You may also use an auth key. In the Tailscale console, navigate to\r\n"
+                        "Settings, then Keys, then generate a new key.",
+                        WS_CHILD, 16, 158, 468, 34, g_hSetup, NULL,
                         GetModuleHandleA(NULL), NULL);
-    SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
-    g_hSuKey = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "",
-                        WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-                        16, 168, 368, 24, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
+    SendMessageA(g_hSuP2[2], WM_SETFONT, (WPARAM)f, TRUE);
+    g_hSuP2[3] = g_hSuKey = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "",
+                        WS_CHILD | ES_AUTOHSCROLL,
+                        16, 196, 368, 24, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuKey, WM_SETFONT, (WPARAM)f, TRUE);
-    c = CreateWindowExA(0, "BUTTON", "Authenticate",
-                        WS_CHILD | WS_VISIBLE, 392, 167, 92, 26, g_hSetup,
+    g_hSuP2[4] = c = CreateWindowExA(0, "BUTTON", "Authenticate",
+                        WS_CHILD, 392, 195, 92, 26, g_hSetup,
                         (HMENU)IDA_SU_KEY, GetModuleHandleA(NULL), NULL);
     SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
-    g_hSuStat = CreateWindowExA(0, "STATIC", "Starting the node...",
-                        WS_CHILD | WS_VISIBLE, 16, 204, 468, 40, g_hSetup, NULL,
+    g_hSuP2[5] = g_hSuStat = CreateWindowExA(0, "STATIC", "Starting the node...",
+                        WS_CHILD, 16, 230, 468, 36, g_hSetup, NULL,
                         GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuStat, WM_SETFONT, (WPARAM)f, TRUE);
-    c = CreateWindowExA(0, "BUTTON", "Close",
-                        WS_CHILD | WS_VISIBLE, 200, 252, 100, 26, g_hSetup,
+    g_hSuP2[6] = c = CreateWindowExA(0, "BUTTON", "Close",
+                        WS_CHILD, 200, 284, 100, 26, g_hSetup,
                         (HMENU)IDA_SU_CLOSE, GetModuleHandleA(NULL), NULL);
     SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
-    SetTimer(g_hSetup, 1, 2000, NULL);
     blog("setup dialog shown");
 }
 
