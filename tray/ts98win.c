@@ -2615,8 +2615,15 @@ static int    g_suUpSent = 0;         /* POST /up fired once (issues the URL) */
 static int    g_suKeyPending = 0;     /* a T98CLI key run is still in flight */
 static int    g_suDone = 0;           /* closed BECAUSE auth succeeded */
 static DWORD  g_suKeyAt = 0;
-static HWND   g_hSuNote = NULL;       /* g98#112: page-1 note line (adapter check) */
+static HWND   g_hSuNote = NULL;       /* g98#112: page-1a status line (adapter check) */
 static int    g_suDeadTicks = 0;      /* g98#112: consecutive failed /status polls */
+/* g98#114: page 1a — the adapter check as its own screen (human
+ * 2026-12-21): header, status line (g_hSuNote), screenshot area,
+ * Continue. Created hidden; su_show_adapter_page shows and runs the check.
+ * The screenshot is TS98ADAPTER.BMP in the install dir — dropping the file
+ * there fills the area, no rebuild needed (art arrives from the human). */
+static HWND   g_hSuAd[3];
+static int    g_suPage = 0;           /* 1 = welcome, 15 = adapter, 2 = auth, 3 = options */
 
 static void su_status(const CHAR *msg)
 {
@@ -2756,6 +2763,45 @@ static void su_note(const CHAR *msg)
     if (g_hSuNote) SetWindowTextA(g_hSuNote, msg);
 }
 
+/* g98#114: run the installed-check and put the verdict on the page-1a
+ * status line. Returns 1 when the adapter is installed. */
+static int su_check_adapter(void)
+{
+    if (su_adapter_installed()) {
+        su_note("TS98 adapter detected.");
+        blog("setup: adapter check ok");
+        return 1;
+    }
+    su_note("The TS98 virtual adapter is not installed. Install the "
+            "driver first (Network applet), then click Continue.");
+    blog("setup: adapter check FAILED");
+    return 0;
+}
+
+/* g98#114: page 1a — the check gets its own screen so the Device Manager
+ * screenshot has a home (human 2026-12-21). The check runs on entry AND on
+ * every Continue click: installing the driver while this page is open needs
+ * no relaunch. */
+static void su_show_adapter_page(HWND hwnd)
+{
+    CHAR path[260];
+    HBITMAP hb;
+    int i;
+    for (i = 0; i < 3; i++) ShowWindow(g_hSuP1[i], SW_HIDE);
+    ShowWindow(g_hSuNote, SW_SHOWNORMAL);
+    for (i = 0; i < 3; i++) ShowWindow(g_hSuAd[i], SW_SHOWNORMAL);
+    su_check_adapter();
+    wsprintfA(path, "%s\\TS98ADAPTER.BMP", INSTALL_DIR);
+    hb = (HBITMAP)LoadImageA(NULL, path, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE);
+    if (hb) {
+        /* STM_SETIMAGE hands ownership to the static — no DeleteObject */
+        SendMessageA(g_hSuAd[1], STM_SETIMAGE, IMAGE_BITMAP, (LPARAM)hb);
+        blog("setup: adapter screenshot loaded");
+    } else {
+        blog("setup: no TS98ADAPTER.BMP (%lu)", (unsigned long)GetLastError());
+    }
+}
+
 /* g98#113: after auth the flow lands here instead of closing: the two
  * Settings-page options, presented once, with current state as the initial
  * checkbox values (autostart from the Run key, Taildrop from the daemon —
@@ -2823,6 +2869,8 @@ static void su_show_page2(HWND hwnd)
     for (i = 0; i < 3; i++) ShowWindow(g_hSuP1[i], SW_HIDE);
     for (i = 0; i < 7; i++) ShowWindow(g_hSuP2[i], SW_SHOWNORMAL);
     ShowWindow(g_hSuNote, SW_HIDE);
+    for (i = 0; i < 3; i++) ShowWindow(g_hSuAd[i], SW_HIDE);
+    g_suPage = 2;
     SetWindowTextA(hwnd, "TS98 - Set up this node");
     SetTimer(hwnd, 1, 2000, NULL);
 }
@@ -2832,15 +2880,17 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     switch (msg) {
     case WM_COMMAND:
         if (LOWORD(wp) == IDA_SU_CONT) {
-            if (!su_adapter_installed()) {
-                su_note("The TS98 virtual adapter is not installed. Install the "
-                        "driver first (Network applet), then click Continue again.");
-                blog("setup: adapter check FAILED - auth page held");
+            if (g_suPage == 1) {
+                g_suPage = 15;
+                su_show_adapter_page(hwnd);
                 return 0;
             }
-            blog("setup: adapter check ok");
-            su_show_page2(hwnd);
-            return 0;
+            if (g_suPage == 15) {
+                /* re-check every click: the driver can be installed while
+                 * this page is open, no relaunch needed */
+                if (su_check_adapter()) su_show_page2(hwnd);
+                return 0;
+            }
         }
         if (LOWORD(wp) == IDA_SU_KEY)   { su_submit_key(hwnd); return 0; }
         if (LOWORD(wp) == IDA_SU_FINISH){ su_finish(hwnd); return 0; }
@@ -2948,6 +2998,8 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_hSuUrl = g_hSuKey = g_hSuStat = NULL;
         g_hSuNote = NULL;
         g_suDeadTicks = 0;
+        g_suPage = 0;
+        memset(g_hSuAd, 0, sizeof(g_hSuAd));
         memset(g_hSuP1, 0, sizeof(g_hSuP1));
         memset(g_hSuP2, 0, sizeof(g_hSuP2));
         memset(g_hSuP3, 0, sizeof(g_hSuP3));
@@ -3019,12 +3071,7 @@ static void show_setup(void)
                         WS_CHILD | WS_VISIBLE, 200, 218, 100, 28, g_hSetup,
                         (HMENU)IDA_SU_CONT, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuP1[2], WM_SETFONT, (WPARAM)f, TRUE);
-    /* g98#112: the adapter-check result line (empty until a failed Continue) */
-    g_hSuNote = CreateWindowExA(0, "STATIC", "",
-                        WS_CHILD | WS_VISIBLE | SS_CENTER,
-                        16, 256, 468, 56, g_hSetup, NULL,
-                        GetModuleHandleA(NULL), NULL);
-    SendMessageA(g_hSuNote, WM_SETFONT, (WPARAM)f, TRUE);
+    g_suPage = 1;
 
     /* ---- page 2: authentication (created hidden; su_show_page2 shows) ---- */
     g_hSuP2[0] = CreateWindowExA(0, "STATIC",
@@ -3084,6 +3131,26 @@ static void show_setup(void)
     g_hSuP3[4] = c = CreateWindowExA(0, "BUTTON", "Finish",
                         WS_CHILD, 200, 236, 100, 28, g_hSetup,
                         (HMENU)IDA_SU_FINISH, GetModuleHandleA(NULL), NULL);
+    SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
+
+    /* ---- page 1a: the adapter check (g98#114; created hidden; the
+     * status line is g_hSuNote, shown by su_show_adapter_page) ---- */
+    g_hSuAd[0] = CreateWindowExA(0, "STATIC", "TS98 virtual adapter",
+                        WS_CHILD | SS_CENTER, 16, 24, 468, 24, g_hSetup, NULL,
+                        GetModuleHandleA(NULL), NULL);
+    SendMessageA(g_hSuAd[0], WM_SETFONT, (WPARAM)f, TRUE);
+    g_hSuNote = CreateWindowExA(0, "STATIC", "",
+                        WS_CHILD | SS_CENTER, 16, 56, 468, 40, g_hSetup, NULL,
+                        GetModuleHandleA(NULL), NULL);
+    SendMessageA(g_hSuNote, WM_SETFONT, (WPARAM)f, TRUE);
+    /* the screenshot area: TS98ADAPTER.BMP draws here at real size;
+     * no file, no picture (the status line still tells the truth) */
+    g_hSuAd[1] = CreateWindowExA(0, "STATIC", "",
+                        WS_CHILD | SS_REALSIZEIMAGE, 100, 102, 300, 158,
+                        g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
+    g_hSuAd[2] = c = CreateWindowExA(0, "BUTTON", "Continue",
+                        WS_CHILD, 200, 276, 100, 26, g_hSetup,
+                        (HMENU)IDA_SU_CONT, GetModuleHandleA(NULL), NULL);
     SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
     blog("setup dialog shown");
 }
