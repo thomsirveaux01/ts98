@@ -2596,6 +2596,7 @@ static void show_auth_wait(void)
  * /status is the honest source, per spawn.go's measured notes. */
 #define KEYOUT_F INSTALL_DIR "\\Logs\\T98AUTHK.OUT"
 #define NAMEOUT_F INSTALL_DIR "\\Logs\\T98NAME.OUT"   /* g98#115: rename output */
+#define ADPOUT_F  INSTALL_DIR "\\Logs\\T98ADPCHK.OUT" /* g98#116: adapter load-check output */
 
 static void open_main_window(void);   /* defined below with the main window */
 static void json_escape_dir(char *dst, size_t dstsz, const char *src); /* g98#113: defined with the Settings code */
@@ -2770,26 +2771,90 @@ static void su_note(const CHAR *msg)
     if (g_hSuNote) SetWindowTextA(g_hSuNote, msg);
 }
 
-/* g98#114: run the installed-check and put the verdict on the page-1a
- * status line. Returns 1 when the adapter is installed. */
-static int su_check_adapter(void)
+/* g98#116: page-1a verdict lines. The screen is only SHOWN for the two
+ * failure cases (human 2026-12-21: a healthy machine must never see it,
+ * not even a flash). */
+#define SU_MSG_NOTINSTALLED \
+    "The TS98 virtual adapter is not installed. Install the " \
+    "driver first (Network applet), then click Continue."
+#define SU_MSG_NOTRUNNING \
+    "The TS98 adapter is installed but is not responding. Check " \
+    "Device Manager for an error on the ts98 adapter, fix it, " \
+    "then click Continue."
+
+/* g98#116: is the adapter LOADED, not just installed? Installed is a
+ * registry fact; loaded shows up where the IP stack sees it: ipconfig /all.
+ * Measured 2026-12-21 on healthy boxes (both VMs):
+ *   NT — the adapter block carries the INF's description string.
+ *   9x — the block carries NO name (9x prints none, measured) but the
+ *        station MAC, which stays in the 02-54-39 family: the driver
+ *        default is 02-54-39-38-00-01 and provisioning keeps the prefix
+ *        (netconf mac.go; ts98-dev shows 02-54-39-68-30).
+ * Returns 1 seen, 0 not seen, -1 unknown (ipconfig could not run — an
+ * unverifiable check must not block setup). A devnode with a problem code
+ * binds no transport and gets no ipconfig block — the Code-10 case this
+ * catches; the not-seen branch is inference from that model, the seen
+ * branch is measured. The child is the su_submit_key construction
+ * (CREATE_NEW_CONSOLE + SW_HIDE, output to a file); the wait is bounded
+ * so a hung ipconfig can never freeze the dialog. */
+static int su_adapter_running(void)
 {
-    if (su_adapter_installed()) {
-        su_note("TS98 adapter detected.");
-        blog("setup: adapter check ok");
+    CHAR out[8192];
+    HANDLE hf;
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    DWORD n, w;
+    const CHAR *needle;
+    OSVERSIONINFOA oi;
+
+    DeleteFileA(ADPOUT_F);
+    hf = CreateFileA(ADPOUT_F, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                     FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf == INVALID_HANDLE_VALUE) return -1;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdOutput = hf;
+    si.hStdError = hf;
+    memset(&pi, 0, sizeof(pi));
+    if (!CreateProcessA(NULL, "ipconfig.exe /all", NULL, NULL, TRUE,
+                        CREATE_NEW_CONSOLE, NULL, NULL, &si, &pi)) {
+        DWORD e = GetLastError();
+        CloseHandle(hf);
+        blog("setup: adapter-run check: ipconfig spawn failed err=%lu", (unsigned long)e);
+        return -1;
+    }
+    CloseHandle(hf);   /* the child inherited its own duplicate */
+    CloseHandle(pi.hThread);
+    w = WaitForSingleObject(pi.hProcess, 10000);
+    CloseHandle(pi.hProcess);
+    if (w != 0) {
+        blog("setup: adapter-run check: ipconfig wait=%lu", w);
+        return -1;
+    }
+    hf = CreateFileA(ADPOUT_F, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                     FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf == INVALID_HANDLE_VALUE) return -1;
+    if (!ReadFile(hf, out, sizeof(out) - 1, &n, NULL)) n = 0;
+    CloseHandle(hf);
+    out[n] = 0;
+
+    oi.dwOSVersionInfoSize = sizeof(oi);
+    GetVersionExA(&oi);
+    needle = (oi.dwMajorVersion < 5) ? "02-54-39" : "ts98 Virtual Network Adapter";
+    if (strstr(out, needle)) {
+        blog("setup: adapter-run check: seen");
         return 1;
     }
-    su_note("The TS98 virtual adapter is not installed. Install the "
-            "driver first (Network applet), then click Continue.");
-    blog("setup: adapter check FAILED");
+    blog("setup: adapter-run check: NOT seen");
     return 0;
 }
 
-/* g98#114: page 1a — the check gets its own screen so the Device Manager
- * screenshot has a home (human 2026-12-21). The check runs on entry AND on
- * every Continue click: installing the driver while this page is open needs
- * no relaunch. */
-static void su_show_adapter_page(HWND hwnd)
+/* g98#114/#116: page 1a — shown ONLY on a failure verdict, with the reason.
+ * Installing the driver while the page is open needs no relaunch: every
+ * Continue click re-runs the full check. */
+static void su_show_adapter_page(HWND hwnd, const CHAR *msg)
 {
     CHAR path[260];
     HBITMAP hb;
@@ -2797,7 +2862,7 @@ static void su_show_adapter_page(HWND hwnd)
     for (i = 0; i < 3; i++) ShowWindow(g_hSuP1[i], SW_HIDE);
     ShowWindow(g_hSuNote, SW_SHOWNORMAL);
     for (i = 0; i < 3; i++) ShowWindow(g_hSuAd[i], SW_SHOWNORMAL);
-    su_check_adapter();
+    su_note(msg);
     wsprintfA(path, "%s\\TS98ADAPTER.BMP", INSTALL_DIR);
     hb = (HBITMAP)LoadImageA(NULL, path, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE);
     if (hb) {
@@ -2944,15 +3009,24 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     switch (msg) {
     case WM_COMMAND:
         if (LOWORD(wp) == IDA_SU_CONT) {
-            if (g_suPage == 1) {
-                g_suPage = 15;
-                su_show_adapter_page(hwnd);
-                return 0;
-            }
-            if (g_suPage == 15) {
-                /* re-check every click: the driver can be installed while
-                 * this page is open, no relaunch needed */
-                if (su_check_adapter()) su_show_page2(hwnd);
+            if (g_suPage == 1 || g_suPage == 15) {
+                /* g98#116: a healthy machine NEVER sees page 1a — the check
+                 * runs here and only a failure verdict shows the screen.
+                 * Page 15 re-runs everything on every click, so installing
+                 * or fixing the driver while the page is open needs no
+                 * relaunch. */
+                if (!su_adapter_installed()) {
+                    g_suPage = 15;
+                    su_show_adapter_page(hwnd, SU_MSG_NOTINSTALLED);
+                    return 0;
+                }
+                if (su_adapter_running() == 0) {
+                    g_suPage = 15;
+                    su_show_adapter_page(hwnd, SU_MSG_NOTRUNNING);
+                    return 0;
+                }
+                blog("setup: adapter healthy - auth page shown directly");
+                su_show_page2(hwnd);
                 return 0;
             }
         }
