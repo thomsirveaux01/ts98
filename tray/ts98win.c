@@ -2718,8 +2718,12 @@ static void su_submit_key(HWND hwnd)
  *         DeviceVxDs contains TS98MIN.SYS. DeviceVxDs is the discriminator,
  *         not DriverDesc: it is what the loader loads, and the description is
  *         renameable in the Network applet.
- *   NT  - the w2k INF enumerates root\Ts98Miniport, so a successful install
- *         creates Enum\Root\Ts98Miniport; its presence is the install signal.
+ *   NT  - the w2k INF's AddService creates Services\Ts98Miniport; that key's
+ *         presence is the install signal.
+ * Paths measured with a read-only probe on both OSes 2026-12-21 (the first
+ * version of this check had both wrong — 9x missing the Services\ segment,
+ * NT looking for Enum\Root\Ts98Miniport, which W2K never creates for a
+ * root-enumerated node; the probe output is in the transcript).
  * An unreadable OS version does NOT block: refusing setup on uncertainty is
  * worse than one honest failed auth attempt. */
 static int su_adapter_installed(void)
@@ -2736,7 +2740,7 @@ static int su_adapter_installed(void)
     if (oi.dwMajorVersion < 5) {
         for (i = 0; i < 32; i++) {
             wsprintfA(name, "%04u", i);
-            wsprintfA(path, "SYSTEM\\CurrentControlSet\\Class\\Net\\%s", name);
+            wsprintfA(path, "SYSTEM\\CurrentControlSet\\Services\\Class\\Net\\%s", name);
             if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, path,
                     0, KEY_READ, &h) != ERROR_SUCCESS)
                 continue;
@@ -2757,7 +2761,7 @@ static int su_adapter_installed(void)
         return 0;
     }
     return RegOpenKeyExA(HKEY_LOCAL_MACHINE,
-            "SYSTEM\\CurrentControlSet\\Enum\\Root\\Ts98Miniport",
+            "SYSTEM\\CurrentControlSet\\Services\\Ts98Miniport",
             0, KEY_READ, &h) == ERROR_SUCCESS;
 }
 
