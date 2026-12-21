@@ -2595,6 +2595,7 @@ static void show_auth_wait(void)
  * of that file becomes the status text. No process-handle waits anywhere:
  * /status is the honest source, per spawn.go's measured notes. */
 #define KEYOUT_F INSTALL_DIR "\\Logs\\T98AUTHK.OUT"
+#define NAMEOUT_F INSTALL_DIR "\\Logs\\T98NAME.OUT"   /* g98#115: rename output */
 
 static void open_main_window(void);   /* defined below with the main window */
 static void json_escape_dir(char *dst, size_t dstsz, const char *src); /* g98#113: defined with the Settings code */
@@ -2605,7 +2606,9 @@ static HWND   g_hSuUrl = NULL, g_hSuKey = NULL, g_hSuStat = NULL;
  * P2 = everything auth-related (intro, URL, key label, key field, Authenticate,
  * status, Close). Page 2 children are created hidden and shown explicitly by
  * su_show_page2 (the g98#91b lesson). */
-static HWND   g_hSuP1[3], g_hSuP2[7];
+static HWND   g_hSuP1[3], g_hSuP2[9];
+static HWND   g_hSuNameEdit = NULL;   /* g98#115: node-name field (auth page) */
+static int    g_suNameSent = 0;       /* g98#115: rename fired once */
 /* g98#113: page 3 — the options page shown after auth succeeds: autostart
  * checkbox, Taildrop-accept checkbox, the "change later in Settings" note,
  * Finish. Created hidden; su_show_page3 initializes and shows. */
@@ -2802,6 +2805,63 @@ static void su_show_adapter_page(HWND hwnd)
     }
 }
 
+/* g98#115: if the user typed a node name different from the machine name,
+ * apply it the way T98SETUP's -name does: T98CLI up --hostname=<name>,
+ * hidden, output to Logs\T98NAME.OUT. Fire-and-forget — the rename lands
+ * seconds later and /status reflects it. An invalid name is rejected by the
+ * CLI's own DNS-rule validation and the node keeps the machine name; the
+ * output file is the record. */
+static void su_apply_nodename(void)
+{
+    CHAR want[64], args[384], comp[MAX_COMPUTERNAME_LENGTH + 1];
+    HANDLE hf;
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    DWORD cl = sizeof(comp), i, j;
+
+    if (g_suNameSent) return;
+    g_suNameSent = 1;
+
+    GetWindowTextA(g_hSuNameEdit, want, (int)sizeof(want));
+    /* lowercase + strip spaces: the normalization T98SETUP applies to -name */
+    j = 0;
+    for (i = 0; want[i]; i++)
+        if (want[i] != ' ') want[j++] = (CHAR)tolower((unsigned char)want[i]);
+    want[j] = 0;
+
+    comp[0] = 0;
+    GetComputerNameA(comp, &cl);
+    for (i = 0; comp[i]; i++) comp[i] = (CHAR)tolower((unsigned char)comp[i]);
+    if (!want[0] || !strcmp(want, comp)) return;   /* untouched default: nothing to do */
+
+    DeleteFileA(NAMEOUT_F);
+    hf = CreateFileA(NAMEOUT_F, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                     FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf == INVALID_HANDLE_VALUE) {
+        blog("setup: name apply: cannot open name-out err=%lu", (unsigned long)GetLastError());
+        return;
+    }
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdOutput = hf;
+    si.hStdError = hf;
+    memset(&pi, 0, sizeof(pi));
+    wsprintfA(args, "\"%s\" up --hostname=%s", CLI_EXE, want);
+    if (!CreateProcessA(CLI_EXE, args, NULL, NULL, TRUE, CREATE_NEW_CONSOLE,
+                        NULL, INSTALL_DIR, &si, &pi)) {
+        DWORD e = GetLastError();
+        CloseHandle(hf);
+        blog("setup: name apply: T98CLI spawn failed err=%lu", (unsigned long)e);
+        return;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    CloseHandle(hf);
+    blog("setup: node name %s applying via up --hostname (Logs\\T98NAME.OUT)", want);
+}
+
 /* g98#113: after auth the flow lands here instead of closing: the two
  * Settings-page options, presented once, with current state as the initial
  * checkbox values (autostart from the Run key, Taildrop from the daemon —
@@ -2867,7 +2927,7 @@ static void su_show_page2(HWND hwnd)
 {
     int i;
     for (i = 0; i < 3; i++) ShowWindow(g_hSuP1[i], SW_HIDE);
-    for (i = 0; i < 7; i++) ShowWindow(g_hSuP2[i], SW_SHOWNORMAL);
+    for (i = 0; i < 9; i++) ShowWindow(g_hSuP2[i], SW_SHOWNORMAL);
     ShowWindow(g_hSuNote, SW_HIDE);
     for (i = 0; i < 3; i++) ShowWindow(g_hSuAd[i], SW_HIDE);
     g_suPage = 2;
@@ -2930,6 +2990,7 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (p && !strncmp(p + 16, "Running", 7)) {
                 blog("setup: authorized and running");
                 g_suDone = 1;
+                su_apply_nodename();   /* g98#115: rename if the user changed it */
                 su_show_page3(hwnd);   /* g98#113: options page before done */
                 return 0;
             }
@@ -2999,6 +3060,7 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_hSuNote = NULL;
         g_suDeadTicks = 0;
         g_suPage = 0;
+        g_suNameSent = 0;
         memset(g_hSuAd, 0, sizeof(g_hSuAd));
         memset(g_hSuP1, 0, sizeof(g_hSuP1));
         memset(g_hSuP2, 0, sizeof(g_hSuP2));
@@ -3085,28 +3147,44 @@ static void show_setup(void)
                         "(waiting for the address from Tailscale...)",
                         WS_CHILD | ES_MULTILINE | ES_READONLY |
                         ES_AUTOVSCROLL | ES_NOHIDESEL,
-                        16, 70, 468, 80, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
+                        16, 68, 468, 74, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuUrl, WM_SETFONT, (WPARAM)f, TRUE);
+    /* g98#115: node name, auto-populated with the computer name */
+    g_hSuP2[7] = CreateWindowExA(0, "STATIC", "Node name:",
+                        WS_CHILD, 16, 152, 76, 20, g_hSetup, NULL,
+                        GetModuleHandleA(NULL), NULL);
+    SendMessageA(g_hSuP2[7], WM_SETFONT, (WPARAM)f, TRUE);
+    {
+        CHAR comp[MAX_COMPUTERNAME_LENGTH + 1];
+        DWORD cl = sizeof(comp);
+        comp[0] = 0;
+        GetComputerNameA(comp, &cl);
+        g_hSuP2[8] = g_hSuNameEdit = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT",
+                        comp, WS_CHILD | ES_AUTOHSCROLL,
+                        96, 150, 388, 24, g_hSetup, NULL,
+                        GetModuleHandleA(NULL), NULL);
+        SendMessageA(g_hSuNameEdit, WM_SETFONT, (WPARAM)f, TRUE);
+    }
     g_hSuP2[2] = CreateWindowExA(0, "STATIC",
                         "You may also use an auth key. In the Tailscale console, navigate to\r\n"
                         "Settings, then Keys, then generate a new key.",
-                        WS_CHILD, 16, 158, 468, 34, g_hSetup, NULL,
+                        WS_CHILD, 16, 184, 468, 30, g_hSetup, NULL,
                         GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuP2[2], WM_SETFONT, (WPARAM)f, TRUE);
     g_hSuP2[3] = g_hSuKey = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "",
                         WS_CHILD | ES_AUTOHSCROLL,
-                        16, 196, 368, 24, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
+                        16, 218, 368, 24, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuKey, WM_SETFONT, (WPARAM)f, TRUE);
     g_hSuP2[4] = c = CreateWindowExA(0, "BUTTON", "Authenticate",
-                        WS_CHILD, 392, 195, 92, 26, g_hSetup,
+                        WS_CHILD, 392, 217, 92, 26, g_hSetup,
                         (HMENU)IDA_SU_KEY, GetModuleHandleA(NULL), NULL);
     SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
     g_hSuP2[5] = g_hSuStat = CreateWindowExA(0, "STATIC", "Starting the node...",
-                        WS_CHILD, 16, 230, 468, 36, g_hSetup, NULL,
+                        WS_CHILD, 16, 250, 468, 32, g_hSetup, NULL,
                         GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuStat, WM_SETFONT, (WPARAM)f, TRUE);
     g_hSuP2[6] = c = CreateWindowExA(0, "BUTTON", "Close",
-                        WS_CHILD, 200, 284, 100, 26, g_hSetup,
+                        WS_CHILD, 200, 290, 100, 26, g_hSetup,
                         (HMENU)IDA_SU_CLOSE, GetModuleHandleA(NULL), NULL);
     SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
 
