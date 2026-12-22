@@ -44,6 +44,7 @@
 #define EM_SETBKGNDCOLOR (WM_USER + 41)
 #endif
 #include <commctrl.h>  /* tab control (comctl32 v4.72 ships with 98, g98#84) */
+#include <commdlg.h>   /* GetOpenFileNameA — the OS file dialog (g98#118) */
 
 #ifndef CSIDL_PERSONAL
 #define CSIDL_PERSONAL 0x0005
@@ -78,6 +79,7 @@
 #define IDA_SEARCH      317 /* main-window sidebar search box (2026-12-18) */
 #define IDA_CONNECT     318 /* disconnected view's Connect button (2026-12-21) */
 #define IDA_SU_CONT     321 /* first-run setup: page-1 Continue button (g98#111) */
+#define IDA_SEND      323   /* detail-pane Send File button (g98#118) */
 #define IDA_SU_FINISH   322 /* first-run setup: page-3 Finish button (g98#113) */
 #define IDA_AUTO      302
 #define IDA_RECV      303
@@ -805,6 +807,7 @@ typedef struct {
     char osname[16];
     char lastSeen[32];
     char user[48];
+    char stableID[64];   /* the file-put target id; "-" = daemon has no column (g98#118) */
     int  online;
     int  exit_opt;
     int  exit_sel;
@@ -1489,6 +1492,217 @@ static void start_ping(void)
     CreateThread(NULL, 32768, ping_worker, NULL, 0, NULL);
 }
 
+/* ---- Taildrop send (g98#118): the daemon already ships the sender side
+ * (feature/taildrop/localapi.go): PUT /localapi/v0/file-put/<stableID>/<escaped-
+ * name> streams the request body to the peer and answers only once the
+ * transfer finished. So sending is the same loopback-HTTP shape as ping, with
+ * a request body, on its own thread. The target's stableID arrives as the 10th
+ * /nodes column (trayapi9x.go, g98#118); "-" means an older daemon without the
+ * column and the button explains that instead of failing mysteriously.
+ * Progress is bytes-already-sent on the socket, posted every 2% — the daemon
+ * only answers at the end, so without this a big file looks frozen. ------ */
+#define WM_SEND_DONE  (WM_APP + 4)
+#define WM_SEND_PROG  (WM_APP + 5)
+static CHAR  g_sendResult[360] = "";
+static CHAR  g_sendName[260] = "";    /* base name, what the receiver saves */
+static CHAR  g_sendPath[260] = "";    /* full path on disk */
+static CHAR  g_sendStableID[64] = "";
+static int   g_sendActive = 0;
+static int   g_sendIdx = -1;   /* the node the in-flight send belongs to */
+static HWND  g_hSend = NULL;
+
+static void send_set_text(const CHAR *s)
+{
+    lstrcpynA(g_sendResult, s, sizeof(g_sendResult));
+    if (g_hDetail) InvalidateRect(g_hDetail, NULL, TRUE);
+}
+
+/* Percent-encode everything outside the URL unreserved set, so names with
+ * spaces, '#' etc. survive the path (the daemon unescapes into the receiver's
+ * file name). Output needs 3x the input. */
+static void url_escape(const CHAR *in, CHAR *out, int outsz)
+{
+    static const CHAR hex[] = "0123456789ABCDEF";
+    int o = 0;
+    for (; *in && o + 3 < outsz; in++) {
+        unsigned char c = (unsigned char)*in;
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '.' || c == '-' ||
+            c == '_' || c == '~') {
+            out[o++] = (CHAR)c;
+        } else {
+            out[o++] = '%';
+            out[o++] = hex[c >> 4];
+            out[o++] = hex[c & 15];
+        }
+    }
+    out[o] = 0;
+}
+
+static void send_post_fail(const CHAR *msg)
+{
+    CHAR *heap = (CHAR *)LocalAlloc(LMEM_FIXED, 128);
+    blog("send: %s", msg);
+    if (heap) lstrcpynA(heap, msg, 128);
+    PostMessageA(g_hDetail, WM_SEND_DONE, (WPARAM)heap, 0);
+}
+
+static DWORD WINAPI send_worker(LPVOID pv)
+{
+    SOCKET s;
+    struct sockaddr_in sa;
+    HANDLE hf;
+    CHAR req[1400], esc[820], buf[512], blob[16384];
+    DWORD size, done = 0;
+    int n, w, off, pct, lastPct = -1;
+    fd_set rd;
+    struct timeval tv;
+    (void)pv;
+
+    hf = CreateFileA(g_sendPath, GENERIC_READ, FILE_SHARE_READ, NULL,
+                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hf == INVALID_HANDLE_VALUE) {
+        send_post_fail("Can't open the file");
+        return 0;
+    }
+    size = GetFileSize(hf, NULL);
+    if (size == INVALID_FILE_SIZE || size == 0) {
+        CloseHandle(hf);
+        send_post_fail("File is empty or unreadable");
+        return 0;
+    }
+    s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) {
+        CloseHandle(hf);
+        send_post_fail("send failed (daemon)");
+        return 0;
+    }
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(API_PORT);
+    sa.sin_addr.s_addr = inet_addr(API_ADDR);
+    if (connect(s, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+        closesocket(s); CloseHandle(hf);
+        send_post_fail("send failed (daemon)");
+        return 0;
+    }
+    url_escape(g_sendName, esc, (int)sizeof(esc));
+    n = wsprintfA(req,
+                  "PUT /localapi/v0/file-put/%s/%s HTTP/1.0\r\n"
+                  "Content-Length: %lu\r\n\r\n",
+                  g_sendStableID, esc, (unsigned long)size);
+    if (send(s, req, n, 0) <= 0) {
+        closesocket(s); CloseHandle(hf);
+        send_post_fail("send failed (daemon)");
+        return 0;
+    }
+    /* the body: read in 16 KB chunks, send() until each chunk is fully out —
+     * a blocked send is the daemon applying backpressure, which is what we
+     * want on these links. If the daemon answers early (bad target) it closes
+     * and the next send() errors out instead of hanging. */
+    while (done < size) {
+        DWORD want = size - done;
+        if (want > sizeof(blob)) want = sizeof(blob);
+        if (!ReadFile(hf, blob, want, (LPDWORD)&n, NULL) || n == 0) {
+            closesocket(s); CloseHandle(hf);
+            send_post_fail("send failed (file read)");
+            return 0;
+        }
+        for (off = 0; off < (int)n; off += w) {
+            w = send(s, blob + off, n - off, 0);
+            if (w <= 0) {
+                closesocket(s); CloseHandle(hf);
+                send_post_fail("send failed (daemon)");
+                return 0;
+            }
+        }
+        done += n;
+        pct = (int)(done * 100 / size);
+        if (pct != lastPct && (pct % 2 == 0 || pct >= 99)) {
+            lastPct = pct;
+            PostMessageA(g_hDetail, WM_SEND_PROG, (WPARAM)pct, 0);
+        }
+    }
+    CloseHandle(hf);
+    /* the response comes only after the whole transfer; wait generously */
+    FD_ZERO(&rd);
+    FD_SET(s, &rd);
+    tv.tv_sec = 120;
+    tv.tv_usec = 0;
+    if (select(0, &rd, NULL, NULL, &tv) != 1) {
+        closesocket(s);
+        send_post_fail("send failed (no response)");
+        return 0;
+    }
+    n = recv(s, buf, (int)sizeof(buf) - 1, 0);
+    closesocket(s);
+    if (n <= 0) {
+        send_post_fail("send failed (no response)");
+        return 0;
+    }
+    buf[n] = 0;
+    if (strstr(buf, " 200 ")) {
+        CHAR *heap = (CHAR *)LocalAlloc(LMEM_FIXED, 384);
+        if (heap) {
+            if (size < 1024 * 1024)
+                wsprintfA(heap, "Sent %s (%lu KB)", g_sendName,
+                          (unsigned long)((size + 1023) / 1024));
+            else
+                wsprintfA(heap, "Sent %s (%d.%d MB)", g_sendName,
+                          (int)(size / (1024 * 1024)),
+                          (int)((size % (1024 * 1024)) * 10 / (1024 * 1024)));
+        }
+        PostMessageA(g_hDetail, WM_SEND_DONE, (WPARAM)heap, 0);
+    } else {
+        /* name the reason when the daemon gave one ("node not found", ...) */
+        CHAR *rb = strstr(buf, "\r\n\r\n");
+        CHAR *heap = (CHAR *)LocalAlloc(LMEM_FIXED, 160);
+        if (heap) {
+            if (rb && rb[4]) wsprintfA(heap, "Send failed: %.60s", rb + 4);
+            else             wsprintfA(heap, "Send failed (%.40s)", buf);
+        }
+        PostMessageA(g_hDetail, WM_SEND_DONE, (WPARAM)heap, 0);
+    }
+    return 0;
+}
+
+static void start_send(void)
+{
+    node_ent *e;
+    OPENFILENAMEA ofn;
+    CHAR file[MAX_PATH] = "";
+    CHAR *b;
+    if (g_sendActive) return;
+    if (g_detIdx < 0 || g_detIdx >= g_nNodes) return;
+    e = &g_nodes[g_detIdx];
+    if (e->is_self)          { send_set_text("Can't send to this node"); return; }
+    if (!e->online)          { send_set_text("node is offline"); return; }
+    if (!e->stableID[0] || e->stableID[0] == '-') {
+        send_set_text("daemon has no send support");
+        return;
+    }
+    memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner   = g_hDetail;
+    ofn.lpstrFilter = "All files\0*.*\0\0";
+    ofn.lpstrFile   = file;
+    ofn.nMaxFile    = sizeof(file);
+    ofn.Flags       = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY;
+    ofn.lpstrTitle  = "Send a file to this node";
+    if (!GetOpenFileNameA(&ofn)) return;   /* Cancel closes the dialog */
+    lstrcpynA(g_sendPath, file, sizeof(g_sendPath));
+    b = strrchr(g_sendPath, '\\');
+    lstrcpynA(g_sendName, b ? b + 1 : g_sendPath, sizeof(g_sendName));
+    lstrcpynA(g_sendStableID, e->stableID, sizeof(g_sendStableID));
+    blog("send: start '%s' -> %s (%s)", g_sendName, e->name, g_sendStableID);
+    g_sendActive = 1;
+    g_sendIdx = g_detIdx;
+    if (g_hSend) EnableWindow(g_hSend, FALSE);
+    wsprintfA(g_sendResult, "Sending %s...", g_sendName);
+    InvalidateRect(g_hDetail, NULL, TRUE);
+    CreateThread(NULL, 65536, send_worker, NULL, 0, NULL);
+}
+
 static void detail_paint(HWND hwnd)
 {
     PAINTSTRUCT ps;
@@ -1647,6 +1861,23 @@ static void detail_paint(HWND hwnd)
                  g_pingResult, lstrlenA(g_pingResult));
     }
 
+    /* --- Send File (g98#118): a row under Ping, same pattern — the button
+     * rides the flow and the result prints to its RIGHT. */
+    if (g_hSend) {
+        static int lastSY = -1;
+        int sy = y + 32;
+        if (lastSY != sy) {
+            MoveWindow(g_hSend, 16, sy, 96, 24, TRUE);
+            lastSY = sy;
+        }
+    }
+    if (g_sendResult[0]) {
+        GetTextExtentPoint32(dc, g_sendResult, lstrlenA(g_sendResult), &ts);
+        SetTextColor(dc, COLOR_WINDOWTEXT);
+        TextOutA(dc, 16 + 96 + 12, y + 32 + (24 - ts.cy) / 2,
+                 g_sendResult, lstrlenA(g_sendResult));
+    }
+
     SetTextColor(dc, oc);
     SelectObject(dc, def);
     EndPaint(hwnd, &ps);
@@ -1661,7 +1892,31 @@ static LRESULT CALLBACK detail_wndproc(HWND hwnd, UINT msg,
     case WM_PAINT:
         detail_paint(hwnd);
         return 0;
+    case WM_SEND_PROG:
+        /* g98#118: only the node the send belongs to shows progress */
+        if (g_detIdx == g_sendIdx && g_sendActive) {
+            wsprintfA(g_sendResult, "Sending %s... %d%%",
+                      g_sendName, (int)wp);
+            InvalidateRect(g_hDetail, NULL, TRUE);
+        }
+        return 0;
+    case WM_SEND_DONE:
+        /* worker finished: wParam is a LocalAlloc'd result string, shown
+         * only while the pane still shows the node it sent to */
+        blog("send done: det=%d inflight=%d txt='%s'",
+             g_detIdx, g_sendIdx, wp ? (CHAR *)wp : "(null)");
+        if ((CHAR *)wp && g_detIdx == g_sendIdx)
+            send_set_text((CHAR *)wp);
+        if (wp) LocalFree((HLOCAL)wp);
+        g_sendActive = 0;
+        g_sendIdx = -1;
+        if (g_hSend) EnableWindow(g_hSend, TRUE);
+        return 0;
     case WM_COMMAND:
+        if (LOWORD(wp) == IDA_SEND) {
+            start_send();
+            return 0;
+        }
         if (LOWORD(wp) == IDA_PING) {
             start_ping();
             return 0;
@@ -1737,8 +1992,10 @@ static void update_detail(int idx)
     if (idx != g_detIdx) {
         /* a different node: its ping result (if any) is not this node's.
          * An in-flight ping is retired by g_pingIdx no longer matching in
-         * WM_PING_DONE — the worker's late result just gets freed. */
+         * WM_PING_DONE — the worker's late result just gets freed. Same for
+         * the send result (g98#118). */
         g_pingResult[0] = 0;
+        g_sendResult[0] = 0;
     }
     g_detIdx = (idx >= 0 && idx < g_nNodes) ? idx : -1;
     InvalidateRect(g_hDetail, NULL, TRUE);
@@ -1765,13 +2022,13 @@ static void refresh_nodes(void)
     line = p;
     while (*line && g_tmpN < MAX_NODES) {
         CHAR *nl = strchr(line, '\n');
-        CHAR *f[9];
+        CHAR *f[10];
         node_ent *e;
         CHAR *t;
         if (nl) *nl = 0;
         e = &g_tmpNodes[g_tmpN];
         nf = 0; t = line;
-        while (nf < 9) {
+        while (nf < 10) {
             f[nf++] = t;
             t = strchr(t, '\t');
             if (!t) break;
@@ -1784,6 +2041,7 @@ static void refresh_nodes(void)
             lstrcpynA(e->osname, f[7], sizeof(e->osname));
             lstrcpynA(e->lastSeen, f[4], sizeof(e->lastSeen));
             lstrcpynA(e->user, nf >= 9 ? f[8] : "-", sizeof(e->user));
+            lstrcpynA(e->stableID, nf >= 10 ? f[9] : "-", sizeof(e->stableID));
             e->online   = (strcmp(f[3], "true") == 0);
             e->exit_opt = (strcmp(f[5], "true") == 0);
             e->exit_sel = (strcmp(f[6], "true") == 0);
@@ -4400,6 +4658,11 @@ static void open_main_window(void)
         g_hPing = CreateWindowExA(0, "BUTTON", "Ping", WS_CHILD | WS_VISIBLE,
                                   16, 292, 84, 24, g_hDetail, (HMENU)IDA_PING,
                                   hm, NULL);
+        /* the Send File button (g98#118): same child-rides-the-flow pattern;
+         * detail_paint positions it a row under Ping */
+        g_hSend = CreateWindowExA(0, "BUTTON", "Send File...", WS_CHILD | WS_VISIBLE,
+                                  16, 324, 96, 24, g_hDetail, (HMENU)IDA_SEND,
+                                  hm, NULL);
         /* the pin button (g98#104): owner-drawn thumbtack, positioned on
          * the status line by detail_paint like Ping; a comctl32 tooltip
          * carries "Pin node" / "Unpin node" (pin_button_sync) */
@@ -4464,6 +4727,7 @@ static void open_main_window(void)
         }
         if (g_hList)   SendMessageA(g_hList, WM_SETFONT, (WPARAM)f, TRUE);
         if (g_hPing)   SendMessageA(g_hPing, WM_SETFONT, (WPARAM)f, TRUE);
+        if (g_hSend)   SendMessageA(g_hSend, WM_SETFONT, (WPARAM)f, TRUE);
         /* MEASURED 2026-12-15: the parent's WM_SIZE fires DURING
          * CreateWindowExA — before the children exist — so the panes would
          * stay at 0,0,0,0 forever. Lay them out once, here. Flush to the
