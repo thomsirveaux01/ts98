@@ -3455,10 +3455,21 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
+/* the welcome header font: created once, NEVER deleted. The original
+ * g98#111 pattern deleted the handle immediately after WM_SETFONT; measured
+ * 2026-12-22 (user screenshot, both VMs) that breaks on Win98 only — 9x GDI
+ * frees the deleted font's data and the static falls back to the plain
+ * default font (header renders at body size), while NT GDI's server-side
+ * reference counting keeps it alive and paints the intended 26px bold. The
+ * face name stays EMPTY so each OS's mapper picks its own native bold UI
+ * face (98: MS Sans Serif, 2K: Tahoma); "MS Sans Serif" is not a name that
+ * exists on NT ("Microsoft Sans Serif" is). */
+static HFONT g_hSuHead = NULL;
+
 static void show_setup(void)
 {
     WNDCLASSA wc;
-    HFONT f, fh;
+    HFONT f;
     HWND c;
     int sw, sh, ww = 500, wh = 334;
     if (g_hSetup && IsWindow(g_hSetup)) {
@@ -3488,14 +3499,14 @@ static void show_setup(void)
     f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
 
     /* ---- page 1: the welcome (g98#111) ---- */
-    fh = CreateFontA(-26, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+    if (!g_hSuHead)
+        g_hSuHead = CreateFontA(-26, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                     DEFAULT_QUALITY, DEFAULT_PITCH | FF_SWISS, "MS Sans Serif");
+                     DEFAULT_QUALITY, DEFAULT_PITCH | FF_SWISS, "");
     g_hSuP1[0] = CreateWindowExA(0, "STATIC", "Welcome to TS98",
                         WS_CHILD | WS_VISIBLE | SS_CENTER, 16, 90, 468, 44,
                         g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
-    SendMessageA(g_hSuP1[0], WM_SETFONT, (WPARAM)fh, TRUE);
-    DeleteObject(fh);
+    SendMessageA(g_hSuP1[0], WM_SETFONT, (WPARAM)g_hSuHead, TRUE);
     g_hSuP1[1] = CreateWindowExA(0, "STATIC",
                         "An experimental Tailscale client for Windows 98 Second Edition, ME, and 2000.",
                         WS_CHILD | WS_VISIBLE | SS_CENTER, 40, 146, 420, 48,
