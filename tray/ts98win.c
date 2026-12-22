@@ -102,6 +102,12 @@
 #define POLL_MS       5000
 #define API_ADDR      "127.0.0.1"
 #define API_PORT      41112
+/* The REAL LocalAPI (the /localapi/v0/* routes, incl. taildrop file-put)
+ * lives on safesocket's 9x loopback-fallback port, not on the tray API's
+ * 41112 -- measured on ts98-dev 2026-12-22: file-put on 41112 gets a bare
+ * mux 404 and closes without reading the body, which surfaced as the worker's
+ * body send() failing; on 41200 the route answers normally. */
+#define LOCALAPI_PORT 41200
 #define INSTALL_DIR   "C:\\Program Files\\TS98"
 #define NODE_EXE      INSTALL_DIR "\\TS98.EXE"
 #define CLI_EXE       INSTALL_DIR "\\T98CLI.EXE"
@@ -1617,7 +1623,7 @@ static DWORD WINAPI send_worker(LPVOID pv)
     }
     memset(&sa, 0, sizeof(sa));
     sa.sin_family = AF_INET;
-    sa.sin_port = htons(API_PORT);
+    sa.sin_port = htons(LOCALAPI_PORT);
     sa.sin_addr.s_addr = inet_addr(API_ADDR);
     if (connect(s, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
         closesocket(s); CloseHandle(hf);
