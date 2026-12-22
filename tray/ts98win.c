@@ -3017,11 +3017,11 @@ static HWND   g_hSuUrl = NULL, g_hSuKey = NULL, g_hSuStat = NULL;
  * su_show_page2 (the g98#91b lesson). */
 static HWND   g_hSuP1[4], g_hSuP2[9];   /* P1[3] is the welcome image (g98#121) */
 static HWND   g_hSuNameEdit = NULL;   /* g98#115: node-name field (auth page) */
-static int    g_suNameSent = 0;       /* g98#115: rename fired once */
+static char   g_suNameLast[64] = "";  /* g98#127: last hostname value sent to the daemon */
 /* g98#113: page 3 — the options page shown after auth succeeds: autostart
  * checkbox, Taildrop-accept checkbox, the "change later in Settings" note,
  * Finish. Created hidden; su_show_page3 initializes and shows. */
-static HWND   g_hSuP3[5];
+static HWND   g_hSuP3[7];   /* g98#127: slots 5/6 = Taildrop folder edit + Browse */
 static CHAR   g_suUrlSeen[480] = "";  /* last authUrl shown, to not re-set it */
 static int    g_suUpSent = 0;         /* POST /up fired once (issues the URL) */
 static int    g_suKeyPending = 0;     /* a T98CLI key run is still in flight */
@@ -3322,6 +3322,7 @@ static int su_adapter_running(void)
 #define SU_TXT_H 40
 static int g_suHdrSlot = 30;
 static int g_suP2ClientH = 270;  /* g98#127: measured auth-page client height */
+static int g_suP3ClientH = 260;  /* g98#127: measured options-page client height */
 /* page-1 stack (g98#121, layout per human 2026-12-22): image flush to the
  * client top/left/right (embedded 500 wide -- wider than any client width
  * these frames leave -- so the frame clips a few pixels of sky instead of
@@ -3422,9 +3423,6 @@ static void su_apply_nodename(void)
     PROCESS_INFORMATION pi;
     DWORD cl = sizeof(comp), i, j;
 
-    if (g_suNameSent) return;
-    g_suNameSent = 1;
-
     GetWindowTextA(g_hSuNameEdit, want, (int)sizeof(want));
     /* lowercase + strip spaces: the normalization the old T98SETUP -name applied */
     j = 0;
@@ -3436,6 +3434,12 @@ static void su_apply_nodename(void)
     GetComputerNameA(comp, &cl);
     for (i = 0; comp[i]; i++) comp[i] = (CHAR)tolower((unsigned char)comp[i]);
     if (!want[0] || !strcmp(want, comp)) return;   /* untouched default: nothing to do */
+    /* g98#127: change-based, not one-shot -- the page-2 timer calls this
+     * while login is still pending, so the name the user typed reaches the
+     * daemon BEFORE the browser approval instead of only after it (the old
+     * post-Running call is why the console kept the machine name until the
+     * user had already authenticated -- human 2026-12-22). */
+    if (!strcmp(want, g_suNameLast)) return;       /* this value already sent */
 
     DeleteFileA(NAMEOUT_F);
     hf = CreateFileA(NAMEOUT_F, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
@@ -3462,6 +3466,7 @@ static void su_apply_nodename(void)
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     CloseHandle(hf);
+    lstrcpynA(g_suNameLast, want, sizeof(g_suNameLast));
     blog("setup: node name %s applying via up --hostname (Logs\\T98NAME.OUT)", want);
 }
 
@@ -3471,7 +3476,7 @@ static void su_apply_nodename(void)
  * the same reads the Settings tab makes). */
 static void su_show_page3(HWND hwnd)
 {
-    CHAR resp[256], *p;
+    CHAR resp[256], dir[260], *p;
     int i;
     KillTimer(hwnd, 1);
     /* ALL nine page-2 controls hide: the loop used to stop at 7 and the
@@ -3481,13 +3486,24 @@ static void su_show_page3(HWND hwnd)
     SendMessageA(g_hSuP3[1], BM_SETCHECK,
                  run_ts98_exists() ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageA(g_hSuP3[2], BM_SETCHECK, BST_UNCHECKED, 0);
+    dir[0] = 0;
     if (api_http("GET /settings", NULL, resp, sizeof(resp))) {
         /* \"recvFiles\": is 12 bytes — the value starts right after the colon */
         p = strstr(resp, "\"recvFiles\":");
         SendMessageA(g_hSuP3[2], BM_SETCHECK,
                      (p && strncmp(p + 12, "true", 4) == 0) ? BST_CHECKED : BST_UNCHECKED, 0);
+        /* g98#127: the current Taildrop folder seeds the picker field */
+        p = strstr(resp, "\"taildropDir\":\"");
+        if (p) {
+            p += 15;
+            json_unescape_str((const CHAR **)&p, dir, sizeof(dir));
+        }
     }
-    for (i = 0; i < 5; i++) ShowWindow(g_hSuP3[i], SW_SHOWNORMAL);
+    if (!dir[0]) mydocs_taildrop_path(dir, sizeof(dir));
+    SetWindowTextA(g_hSuP3[5], dir);
+    for (i = 0; i < 7; i++) ShowWindow(g_hSuP3[i], SW_SHOWNORMAL);
+    su_size(hwnd, SU_H);
+    su_fit_client(hwnd, g_suP3ClientH);
     blog("setup: options page shown");
 }
 
@@ -3506,7 +3522,8 @@ static void su_finish(HWND hwnd)
     if (autoOn && !run_ts98_exists()) run_ts98_set();
     else if (!autoOn && run_ts98_exists()) run_ts98_del();
     dir[0] = 0;
-    if (!mydocs_taildrop_path(dir, sizeof(dir))) dir[0] = 0;   /* empty dir, as Settings does */
+    GetWindowTextA(g_hSuP3[5], dir, (int)sizeof(dir));   /* g98#127: the user's pick */
+    if (!dir[0] && !mydocs_taildrop_path(dir, sizeof(dir))) dir[0] = 0;
     src = "{\"recvFiles\":";
     for (; *src; ) body[el++] = *src++;
     if (recvOn) { body[el++] = 't'; body[el++] = 'r'; body[el++] = 'u'; body[el++] = 'e'; }
@@ -3576,6 +3593,15 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (LOWORD(wp) == IDA_SU_KEY)   { su_submit_key(hwnd); return 0; }
         if (LOWORD(wp) == IDA_SU_FINISH){ su_finish(hwnd); return 0; }
         if (LOWORD(wp) == IDA_SU_CLOSE) { DestroyWindow(hwnd); return 0; }
+        /* g98#127: the options page's Taildrop folder picker (same shell
+         * dialog the Settings tab uses) */
+        if (LOWORD(wp) == IDA_BROWSE) {
+            CHAR cur[260], pick[260];
+            GetWindowTextA(g_hSuP3[5], cur, sizeof(cur));
+            if (browse_folder(hwnd, cur, pick, sizeof(pick)))
+                SetWindowTextA(g_hSuP3[5], pick);
+            return 0;
+        }
         break;
     case WM_TIMER:
         /* g98#127: while the adapter page shows a failure, re-run the check
@@ -3595,6 +3621,10 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
              * peers) runs past a kilobyte and truncated at 1023 bytes in
              * testing (g98#102, measured on ts98-dev) */
             CHAR resp[8192], url[480], *p;
+            /* g98#127: push a node-name change while the page is open --
+             * change-based inside, so this is a no-op unless the field
+             * moved since the last send */
+            su_apply_nodename();
             if (!api_http("GET /status", NULL, resp, sizeof(resp))) {
                 /* g98#112: the daemon refuses to start without the driver, so
                  * silence stretching past a passed pre-flight check means the
@@ -3721,7 +3751,7 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_hSuNote = NULL;
         g_suDeadTicks = 0;
         g_suPage = 0;
-        g_suNameSent = 0;
+        g_suNameLast[0] = 0;   /* g98#127: a fresh wizard run re-sends the name */
         memset(g_hSuAd, 0, sizeof(g_hSuAd));
         memset(g_hSuP1, 0, sizeof(g_hSuP1));
         memset(g_hSuP2, 0, sizeof(g_hSuP2));
@@ -3907,7 +3937,7 @@ static void show_setup(void)
                         "This may take a minute.",
                         WS_CHILD | ES_MULTILINE | ES_READONLY |
                         ES_AUTOVSCROLL | ES_NOHIDESEL,
-                        8, suY, 484, 38, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
+                        16, suY, 468, 38, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuUrl, WM_SETFONT, (WPARAM)f, TRUE);
     suY += 38 + 8;
     /* g98#115: node name, auto-populated with the computer name */
@@ -3958,27 +3988,49 @@ static void show_setup(void)
          suTopH, suKeyH, g_suP2ClientH);
 
     /* ---- page 3: options after auth (g98#113; created hidden) ---- */
-    g_hSuP3[0] = CreateWindowExA(0, "STATIC", "You're all set.",
-                        WS_CHILD | SS_CENTER, 16, 56, 468, 28, g_hSetup, NULL,
-                        GetModuleHandleA(NULL), NULL);
-    SendMessageA(g_hSuP3[0], WM_SETFONT, (WPARAM)f, TRUE);
-    g_hSuP3[1] = CreateWindowExA(0, "BUTTON", "Start TS98 when Windows starts",
-                        WS_CHILD | BS_AUTOCHECKBOX, 40, 110, 420, 22, g_hSetup,
-                        NULL, GetModuleHandleA(NULL), NULL);
-    SendMessageA(g_hSuP3[1], WM_SETFONT, (WPARAM)f, TRUE);
-    g_hSuP3[2] = CreateWindowExA(0, "BUTTON", "Accept files over Taildrop",
-                        WS_CHILD | BS_AUTOCHECKBOX, 40, 140, 420, 22, g_hSetup,
-                        NULL, GetModuleHandleA(NULL), NULL);
-    SendMessageA(g_hSuP3[2], WM_SETFONT, (WPARAM)f, TRUE);
-    g_hSuP3[3] = CreateWindowExA(0, "STATIC",
-                        "You can change these selections later in Settings.",
-                        WS_CHILD | SS_CENTER, 16, 186, 468, 20, g_hSetup, NULL,
-                        GetModuleHandleA(NULL), NULL);
-    SendMessageA(g_hSuP3[3], WM_SETFONT, (WPARAM)f, TRUE);
-    g_hSuP3[4] = c = CreateWindowExA(0, "BUTTON", "Finish",
-                        WS_CHILD, 200, 236, 100, 28, g_hSetup,
-                        (HMENU)IDA_SU_FINISH, GetModuleHandleA(NULL), NULL);
-    SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
+    /* g98#127 layout (human): "You're all set!" in the welcome page's big
+     * font, the two options, and a folder picker for Taildrop (the daemon
+     * default is My Documents\Taildrop; Browse overrides it). Chained off
+     * the shared header slot; su_show_page3 fits the window to g_suP3ClientH. */
+    {
+        int y3 = 24;
+        g_hSuP3[0] = CreateWindowExA(0, "STATIC", "You're all set!",
+                            WS_CHILD | SS_CENTER, 16, y3, 468, g_suHdrSlot,
+                            g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
+        SendMessageA(g_hSuP3[0], WM_SETFONT, (WPARAM)g_hSuHead, TRUE);
+        y3 += g_suHdrSlot + 20;
+        g_hSuP3[1] = CreateWindowExA(0, "BUTTON", "Start TS98 when Windows starts",
+                            WS_CHILD | BS_AUTOCHECKBOX, 40, y3, 420, 22, g_hSetup,
+                            NULL, GetModuleHandleA(NULL), NULL);
+        SendMessageA(g_hSuP3[1], WM_SETFONT, (WPARAM)f, TRUE);
+        y3 += 22 + 10;
+        g_hSuP3[2] = CreateWindowExA(0, "BUTTON", "Accept files over Taildrop",
+                            WS_CHILD | BS_AUTOCHECKBOX, 40, y3, 420, 22, g_hSetup,
+                            NULL, GetModuleHandleA(NULL), NULL);
+        SendMessageA(g_hSuP3[2], WM_SETFONT, (WPARAM)f, TRUE);
+        y3 += 22 + 6;
+        g_hSuP3[5] = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "",
+                            WS_CHILD | ES_AUTOHSCROLL,
+                            40, y3, 330, 24, g_hSetup, NULL,
+                            GetModuleHandleA(NULL), NULL);
+        SendMessageA(g_hSuP3[5], WM_SETFONT, (WPARAM)f, TRUE);
+        g_hSuP3[6] = c = CreateWindowExA(0, "BUTTON", "Browse...",
+                            WS_CHILD, 378, y3 - 1, 90, 26, g_hSetup,
+                            (HMENU)IDA_BROWSE, GetModuleHandleA(NULL), NULL);
+        SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
+        y3 += 24 + 14;
+        g_hSuP3[3] = CreateWindowExA(0, "STATIC",
+                            "You can change these selections later in Settings.",
+                            WS_CHILD | SS_CENTER, 16, y3, 468, 20, g_hSetup, NULL,
+                            GetModuleHandleA(NULL), NULL);
+        SendMessageA(g_hSuP3[3], WM_SETFONT, (WPARAM)f, TRUE);
+        y3 += 20 + 16;
+        g_hSuP3[4] = c = CreateWindowExA(0, "BUTTON", "Finish",
+                            WS_CHILD, 200, y3, 100, 28, g_hSetup,
+                            (HMENU)IDA_SU_FINISH, GetModuleHandleA(NULL), NULL);
+        SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
+        g_suP3ClientH = y3 + 28 + 16;
+    }
 
     /* ---- page 1a: the adapter check (g98#114; created hidden; the
      * status line is g_hSuNote, shown by su_show_adapter_page). Layout
@@ -5548,12 +5600,24 @@ static int ipfix_fail_modal(HWND owner)
             WS_CHILD | WS_VISIBLE | SS_LEFT, 16, 14, 308, 52,
             dlg, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(txt, WM_SETFONT, (WPARAM)f, TRUE);
-    CreateWindowExA(0, "BUTTON", "View Log", WS_CHILD | WS_VISIBLE,
+    /* g98#127: the buttons get the app's font like every other control
+     * (unfonted BUTTON controls render in the raw system font), and the
+     * window gets the app's icon instead of the generic default
+     * (human 2026-12-22). */
+    {
+        HWND b1 = CreateWindowExA(0, "BUTTON", "View Log", WS_CHILD | WS_VISIBLE,
                     54, 78, 110, 24, dlg, (HMENU)IDA_IPFIXLOG,
                     GetModuleHandleA(NULL), NULL);
-    CreateWindowExA(0, "BUTTON", "Relaunch TS98", WS_CHILD | WS_VISIBLE,
+        HWND b2 = CreateWindowExA(0, "BUTTON", "Relaunch TS98", WS_CHILD | WS_VISIBLE,
                     176, 78, 110, 24, dlg, (HMENU)IDA_IPFIXRELAUNCH,
                     GetModuleHandleA(NULL), NULL);
+        SendMessageA(b1, WM_SETFONT, (WPARAM)f, TRUE);
+        SendMessageA(b2, WM_SETFONT, (WPARAM)f, TRUE);
+        if (g_hIconSm)
+            SendMessageA(dlg, WM_SETICON, ICON_SMALL, (LPARAM)g_hIconSm);
+        if (g_hIconApp)
+            SendMessageA(dlg, WM_SETICON, ICON_BIG, (LPARAM)g_hIconApp);
+    }
 
     /* center on screen (same choice as the setup window), then run the
      * modal loop with the owner disabled */
