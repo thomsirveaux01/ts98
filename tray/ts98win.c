@@ -3234,7 +3234,10 @@ static void su_show_page3(HWND hwnd)
     CHAR resp[256], *p;
     int i;
     KillTimer(hwnd, 1);
-    for (i = 0; i < 7; i++) ShowWindow(g_hSuP2[i], SW_HIDE);
+    /* ALL nine page-2 controls hide: the loop used to stop at 7 and the
+     * node-name label + field (g98#115, slots 7-8) stayed visible on top of
+     * the options page - the garbled page measured on ts98-dev 2026-12-22. */
+    for (i = 0; i < 9; i++) ShowWindow(g_hSuP2[i], SW_HIDE);
     SendMessageA(g_hSuP3[1], BM_SETCHECK,
                  run_ts98_exists() ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageA(g_hSuP3[2], BM_SETCHECK, BST_UNCHECKED, 0);
@@ -3383,13 +3386,18 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             /* Auth-key follow-up: the child holds KEYOUT_F exclusively while
              * it runs, so a sharing violation means "still working" and a
-             * successful open means it exited - then the file's first line is
-             * the answer. */
+             * successful open means it exited - then the file's first
+             * MEANINGFUL line is the answer. Measured 2026-12-22 on ts98-dev:
+             * the first line was a Go-runtime banner ("runtime.minit:
+             * DuplicateHandle ... win98se-fork ..."), which wrapped to three
+             * lines in the status box and poured over the Close button to the
+             * window's bottom edge. Runtime diagnostics and version Warning:
+             * lines are skipped; the survivor is capped so two lines always
+             * fit the 32px box. */
             if (g_suKeyPending) {
                 CHAR buf[640], line[160], m[220];
                 DWORD n = 0, e;
                 HANDLE hf;
-                int i;
                 hf = CreateFileA(KEYOUT_F, GENERIC_READ,
                                  FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                                  OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -3398,20 +3406,37 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     ReadFile(hf, buf, (int)sizeof(buf) - 1, &n, NULL);
                     CloseHandle(hf);
                     buf[n] = 0;
-                    i = 0;
-                    while (buf[i] == '\r' || buf[i] == '\n' || buf[i] == ' ') i++;
-                    n = (DWORD)i;
-                    while (n > 0 && buf[n-1] != '\r' && buf[n-1] != '\n') n--;
-                    buf[n] = 0;
-                    lstrcpynA(line, buf + i, sizeof(line));
+                    line[0] = 0;
+                    {
+                        CHAR *lp = buf;
+                        while (*lp && !line[0]) {
+                            CHAR *nl = strchr(lp, '\n');
+                            CHAR *s = lp;
+                            int len;
+                            if (nl) *nl = 0;
+                            while (*s == '\r' || *s == ' ') s++;
+                            len = (int)strlen(s);
+                            while (len > 0 && s[len-1] == '\r') s[--len] = 0;
+                            if (len > 0 && strncmp(s, "runtime", 7) != 0 &&
+                                     !strstr(s, "win98se-fork") &&
+                                     strncmp(s, "Warning:", 8) != 0)
+                                lstrcpynA(line, s, sizeof(line));
+                            if (!nl) break;
+                            lp = nl + 1;
+                        }
+                    }
                     g_suKeyPending = 0;
                     if (line[0]) {
+                        if ((int)strlen(line) > 84) {
+                            line[84] = 0;
+                            strcat(line, "...");
+                        }
                         wsprintfA(m, "Key result: %s", line);
                         su_status(m);
                         blog("setup: key result: %s", line);
                     } else {
                         su_status("Key accepted; waiting for the node to come up...");
-                        blog("setup: key run exited silent");
+                        blog("setup: key run had no readable result line");
                     }
                 } else if (e != ERROR_SHARING_VIOLATION &&
                            GetTickCount() - g_suKeyAt > 20000) {
