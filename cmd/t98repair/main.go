@@ -88,12 +88,12 @@ func rebootNow(r *rep) {
 	user32 := syscall.NewLazyDLL("user32.dll")
 	ewe := user32.NewProc("ExitWindowsEx")
 	if err := ewe.Find(); err != nil {
-		r.f("ExitWindowsEx not found: %v — reboot manually", err)
+		r.f("ExitWindowsEx not found: %v -- reboot manually", err)
 		return
 	}
 	res, _, e := syscall.SyscallN(ewe.Addr(), 0x00000002 /*EWX_REBOOT*/, 0)
 	if res == 0 {
-		r.f("ExitWindowsEx failed: %v — reboot manually", e)
+		r.f("ExitWindowsEx failed: %v -- reboot manually", e)
 		return
 	}
 	r.f("rebooting now")
@@ -125,7 +125,7 @@ func main() {
 	// the old t98setup) spawning one is not this tool's job any more.
 	st, ok := getStatus()
 	if !ok {
-		r.f("ERROR daemon not answering on %s — nothing to repair against", apiBase)
+		r.f("ERROR daemon not answering on %s -- nothing to repair against", apiBase)
 		finish(r, 1)
 	}
 
@@ -147,7 +147,7 @@ func main() {
 		}
 	}
 	if nodeIP == "" {
-		r.f("ERROR backend %s but the status has no IPv4 — refusing to guess", st.BackendState)
+		r.f("ERROR backend %s but the status has no IPv4 -- refusing to guess", st.BackendState)
 		finish(r, 1)
 	}
 
@@ -167,12 +167,12 @@ func main() {
 		found, iface, mac, oerr := netconf.OnStack(nodeIP)
 		switch {
 		case oerr != nil:
-			r.f("could not check the live stack (%v) — assuming NOT bound: REBOOT REQUIRED", oerr)
+			r.f("could not check the live stack (%v) -- assuming NOT bound: REBOOT REQUIRED", oerr)
 		case found:
-			r.f("and the live stack has it on %s (mac %s) — nothing to write, NO reboot needed",
+			r.f("and the live stack has it on %s (mac %s) -- nothing to write, NO reboot needed",
 				iface, mac)
 		default:
-			r.f("but the LIVE stack does not hold it — the value was written without a reboot since, and Windows binds this only at boot. REBOOT REQUIRED.")
+			r.f("but the LIVE stack does not hold it -- the value was written without a reboot since, and Windows binds this only at boot. REBOOT REQUIRED.")
 		}
 		finish(r, 0)
 	}
@@ -184,7 +184,7 @@ func main() {
 		// (Find() proved the key belongs to our MAC). That is exactly the case
 		// force exists for; anything else stays a hard failure.
 		if !*force && strings.Contains(err.Error(), "already holds") {
-			r.f("guard saw a stale address on our own adapter — retrying with force")
+			r.f("guard saw a stale address on our own adapter -- retrying with force")
 			if _, err2 := netconf.Apply(nodeIP, adapterMask, true, r.f); err2 != nil {
 				r.f("ERROR applying IP even with force: %v", err2)
 				finish(r, 1)

@@ -735,7 +735,7 @@ static void restart_node(const CHAR *token)
         lstrcpynA(dir, DEF_STATEDIR, sizeof(dir));
     write_active(token && token[0] ? token : "DEFAULT");
     if (!stop_daemon()) {
-        blog("accounts: daemon would not stop — switch aborted");
+        blog("accounts: daemon would not stop -- switch aborted");
         return;
     }
     g_pending = 1;
@@ -2870,7 +2870,7 @@ static void accounts_info(void)
         if (g_acctLoggedIn)
             ACCT_ADD("Status: Logged in");
         else if (!strcmp(g_acctState, "NeedsLogin"))
-            ACCT_ADD("Status: Logged out - run TS98SETUP.EXE to sign in.");
+            ACCT_ADD("Status: Logged out - use Sign in to reconnect.");
         else
             ACCT_ADD("Status: Not logged in");
     } else {
@@ -3246,14 +3246,15 @@ static void su_note(const CHAR *msg)
  * console children (g98#82): STARTF_USESTDHANDLES + SW_HIDE, no
  * CREATE_NEW_CONSOLE. The wait is bounded so a hung ipconfig can never
  * freeze the dialog. */
-static int su_adapter_running(void)
+static int su_adapter_running_impl(void)
 {
     CHAR out[8192];
     HANDLE hf;
     STARTUPINFOA si;
     PROCESS_INFORMATION pi;
     SECURITY_ATTRIBUTES sa;
-    DWORD n, w;
+    MSG m;
+    DWORD n, w, t0;
     const CHAR *needle;
     OSVERSIONINFOA oi;
 
@@ -3286,9 +3287,21 @@ static int su_adapter_running(void)
     }
     CloseHandle(hf);   /* the child inherited its own duplicate */
     CloseHandle(pi.hThread);
-    w = WaitForSingleObject(pi.hProcess, 10000);
+    /* g98#128: pump messages while waiting -- a dead WaitForSingleObject in
+     * the Continue handler froze the wizard for ipconfig's whole runtime. */
+    t0 = GetTickCount();
+    for (;;) {
+        w = MsgWaitForMultipleObjectsEx(1, &pi.hProcess, 100,
+                        QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (w == WAIT_OBJECT_0) break;
+        while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&m);
+            DispatchMessageA(&m);
+        }
+        if (GetTickCount() - t0 >= 10000) { w = WAIT_TIMEOUT; break; }
+    }
     CloseHandle(pi.hProcess);
-    if (w != 0) {
+    if (w != WAIT_OBJECT_0) {
         blog("setup: adapter-run check: ipconfig wait=%lu", w);
         return -1;
     }
@@ -3308,6 +3321,19 @@ static int su_adapter_running(void)
     }
     blog("setup: adapter-run check: NOT seen");
     return 0;
+}
+
+/* g98#128: re-entrancy guard -- the pumping wait lets the wizard's timers
+ * re-enter the check while the first ipconfig still runs. */
+static int g_suAdpChecking;
+static int su_adapter_running(void)
+{
+    int r;
+    if (g_suAdpChecking) return -1;
+    g_suAdpChecking = 1;
+    r = su_adapter_running_impl();
+    g_suAdpChecking = 0;
+    return r;
 }
 
 /* g98#121: page geometry. Every page except the welcome is SU_H tall;
@@ -4316,7 +4342,7 @@ static LRESULT CALLBACK about_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (MessageBoxA(hwnd,
                     "Log out of the current account?\r\n\r\n"
                     "The node goes offline and must sign in again\r\n"
-                    "(TS98SETUP.EXE) before it reconnects.",
+                    "before it reconnects.",
                     "TS98", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
                 return 0;
             if (api_http("POST /logout", NULL, resp, sizeof(resp)))
@@ -4409,19 +4435,20 @@ static void show_about(int tab)
     wc.lpszClassName = "Ts98About";
     RegisterClassA(&wc);   /* duplicate registration is harmless (1410) */
 
+    /* g98#128: no hand-placed line breaks -- the read-only EDIT wraps each
+     * paragraph at the control width, same approach as the wizard pages. */
     wsprintfA(txt,
-              "TS98 builds on Tailscale (BSD 3-Clause,\r\n"
-              "(c) 2020 Tailscale Inc & contributors). This project is\r\n"
-              "not affiliated with or endorsed by Tailscale Inc.\r\n"
-              "\"Tailscale\" is a trademark of Tailscale Inc.\r\n"
+              "TS98 builds on Tailscale (BSD 3-Clause, (c) 2020 Tailscale Inc & "
+              "contributors). This project is not affiliated with or endorsed by "
+              "Tailscale Inc. \"Tailscale\" is a trademark of Tailscale Inc.\r\n"
               "\r\n"
-              "TS98 uses wireguard-go (MIT). \"WireGuard\" is a\r\n"
-              "registered trademark of Jason A. Donenfeld.\r\n"
+              "TS98 uses wireguard-go (MIT). \"WireGuard\" is a registered "
+              "trademark of Jason A. Donenfeld.\r\n"
               "\r\n"
               "%s\r\n"
               "\r\n"
-              "Vibe-coded locally using open-weight Apache 2.0 models on\r\n"
-              "Apple Silicon Macs.\r\n",
+              "Vibe-coded locally using open-weight Apache 2.0 models on Apple "
+              "Silicon Macs.\r\n",
               TS98_AUTHOR);
 
     hwnd = CreateWindowExA(WS_EX_DLGMODALFRAME, "Ts98About", "TS98 Settings",
@@ -5352,9 +5379,6 @@ static int    g_ipFixAsked = 0;   /* repair ran this session; a still-stale
                                      adapter re-triggers on the next launch */
 static int    g_ipFixNoDll = 0;   /* IPHLPAPI unavailable: detection off for good */
 static int    g_ipFixListed = 0;  /* one-time enumeration dump for observability */
-static int    g_ipFixAuto  = 0;   /* Run-key presence before the repair; the old T98SETUP
-                                     rewrites the Run key unconditionally, so the
-                                     user's autostart choice is restored after */
 static HANDLE g_hIpFix     = NULL;/* the repair child, while it runs */
 static DWORD  g_ipFixAt    = 0;   /* tick at spawn */
 
@@ -5518,7 +5542,6 @@ static void ipfix_start(HWND hwnd)
 
     blog("ipfix: adapter/node IP mismatch twice - running T98REPAIR");
     DeleteFileA(IPFIXLOG_F);   /* a stale log from a past run must not read as success */
-    g_ipFixAuto = run_ts98_exists();
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
     /* console child of a GUI process: STARTF_USESHOWWINDOW/SW_HIDE is the
@@ -5650,11 +5673,6 @@ static void ipfix_finish(HWND hwnd)
             already had the right address; only the boot-time bind is missing */
     else if (strstr(log, "NO reboot needed")) noop = 1;
 
-    /* (g98#123: kept as defense -- the old T98SETUP rewrote the Run key
-     * unconditionally; T98REPAIR no longer does, so this restore is now a
-     * no-op in practice.) If the user had
-     * autostart OFF, put their choice back. */
-    if (!g_ipFixAuto && run_ts98_exists()) run_ts98_del();
     g_ipFixAsked = 1;
 
     if (wrote) {

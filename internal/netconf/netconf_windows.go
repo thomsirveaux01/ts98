@@ -478,7 +478,7 @@ func findNetTransForBinding(binding int) (string, error) {
 	dv, _ := regString(h2, "DeviceVxDs")
 	regClose(h2)
 	if strings.TrimSpace(dv) == "" {
-		return "", fmt.Errorf("%s\\%s (named by %s Driver=%q) has no DeviceVxDs — an orphan instance "+
+		return "", fmt.Errorf("%s\\%s (named by %s Driver=%q) has no DeviceVxDs -- an orphan instance "+
 			"cannot be this adapter's TCP/IP binding; refusing to write through it", pathClassNetTr, inst, p, drv)
 	}
 	return inst, nil
