@@ -505,6 +505,24 @@ static int mydocs_taildrop_path(char *out, int outsz)
     return 1;
 }
 
+/* My Documents itself, for the Send File dialog's initial folder (g98#118
+ * follow-up): without it the dialog opens in the process's working directory,
+ * which is the install dir when autostart or a bare Run launch starts the
+ * app. 1 on success. */
+static int mydocs_path(CHAR *out, int outsz)
+{
+    LPITEMIDLIST pidl = NULL;
+    CHAR path[260];
+    if (SHGetSpecialFolderLocation(NULL, CSIDL_PERSONAL, &pidl) != 0 || !pidl)
+        return 0;
+    if (!SHGetPathFromIDListA(pidl, path))
+        return 0;
+    if ((int)strlen(path) + 1 > outsz)
+        return 0;
+    strcpy(out, path);
+    return 1;
+}
+
 /* Folder picker (shell32). The returned PIDL is shell-allocated and 98 has
  * no CoTaskMemFree in reach; one leak per Browse click is the accepted cost. */
 static int browse_folder(HWND owner, const CHAR *initial, char *out, int outsz)
@@ -1593,6 +1611,7 @@ static DWORD WINAPI send_worker(LPVOID pv)
     s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) {
         CloseHandle(hf);
+        blog("send: worker socket err=%lu", (unsigned long)WSAGetLastError());
         send_post_fail("send failed (daemon)");
         return 0;
     }
@@ -1602,6 +1621,7 @@ static DWORD WINAPI send_worker(LPVOID pv)
     sa.sin_addr.s_addr = inet_addr(API_ADDR);
     if (connect(s, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
         closesocket(s); CloseHandle(hf);
+        blog("send: worker connect err=%lu", (unsigned long)WSAGetLastError());
         send_post_fail("send failed (daemon)");
         return 0;
     }
@@ -1612,6 +1632,7 @@ static DWORD WINAPI send_worker(LPVOID pv)
                   g_sendStableID, esc, (unsigned long)size);
     if (send(s, req, n, 0) <= 0) {
         closesocket(s); CloseHandle(hf);
+        blog("send: worker request err=%lu", (unsigned long)WSAGetLastError());
         send_post_fail("send failed (daemon)");
         return 0;
     }
@@ -1700,7 +1721,11 @@ static void start_send(void)
         send_set_text("daemon has no send support");
         return;
     }
+    CHAR mydocs[MAX_PATH] = "";
     memset(&ofn, 0, sizeof(ofn));
+    /* open in My Documents, not the process working dir (g98#118 follow-up) */
+    if (mydocs_path(mydocs, (int)sizeof(mydocs)))
+        ofn.lpstrInitialDir = mydocs;
     /* g98#118 follow-up: 98's comdlg32 REJECTS the full 88-byte struct size
      * with CDERR_STRUCTSIZE (1) and no dialog -- measured on ts98-dev
      * 2026-12-22 with a probe EXE: size=88 -> instant fail, size=76 -> the
