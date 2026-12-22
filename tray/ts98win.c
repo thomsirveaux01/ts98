@@ -3229,7 +3229,14 @@ static int su_adapter_running(void)
  * window re-sizes and re-centers on every page switch. */
 #define SU_W  500
 #define SU_H  334
-#define SU_H1 543
+/* page-1 stack (g98#121, layout per human 2026-12-22): image flush to the
+ * client top/left/right (embedded 500 wide -- wider than any client width
+ * these frames leave -- so the frame clips a few pixels of sky instead of
+ * leaving a gray margin), then ONE gap value (SU_GAP) between image->header,
+ * header->subtitle, subtitle->button, and button->window bottom. */
+#define SU_IMG_H 375
+#define SU_GAP   16
+#define SU_H1 (SU_IMG_H + 4 * SU_GAP + 32 + 36 + 28)   /* = 535 */
 
 static void su_size(HWND hwnd, int wh)
 {
@@ -3620,11 +3627,12 @@ static void show_setup(void)
     f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
 
     /* ---- page 1: the welcome (g98#111; art added g98#121) ---- */
-    /* the welcome art: 468x351 (the source 1024x768 at the content width,
-     * same 4:3), embedded as a 24-bit DIB resource -- self-contained, no
-     * install-dir file to ship */
+    /* the welcome art: 500x375 (the source 1024x768, same 4:3), embedded as
+     * a 24-bit DIB resource -- self-contained, no install-dir file to ship.
+     * Placed at the client origin and wider than the client area on purpose:
+     * the frame clips the right edge instead of leaving a gray border. */
     g_hSuP1[3] = CreateWindowExA(0, "STATIC", "",
-                        WS_CHILD | WS_VISIBLE | SS_BITMAP, 16, 12, 468, 351,
+                        WS_CHILD | WS_VISIBLE | SS_BITMAP, 0, 0, 500, SU_IMG_H,
                         g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
     {
         HBITMAP hb = (HBITMAP)LoadImageA(GetModuleHandleA(NULL),
@@ -3642,18 +3650,21 @@ static void show_setup(void)
         g_hSuHead = CreateFontA(-26, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                      DEFAULT_QUALITY, DEFAULT_PITCH | FF_SWISS, "");
+    /* header y = SU_IMG_H + SU_GAP; the three text rows stack with SU_GAP
+     * between them; the window ends SU_GAP below the button. Heights hug the
+     * text (26px bold header; the subtitle wraps to two 12px lines at 420px). */
     g_hSuP1[0] = CreateWindowExA(0, "STATIC", "Welcome to TS98",
-                        WS_CHILD | WS_VISIBLE | SS_CENTER, 16, 371, 468, 44,
+                        WS_CHILD | WS_VISIBLE | SS_CENTER, 16, SU_IMG_H + SU_GAP, 468, 32,
                         g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuP1[0], WM_SETFONT, (WPARAM)g_hSuHead, TRUE);
     g_hSuP1[1] = CreateWindowExA(0, "STATIC",
                         "An experimental Tailscale client for Windows 98 Second Edition, ME, and 2000.",
-                        WS_CHILD | WS_VISIBLE | SS_CENTER, 40, 427, 420, 48,
+                        WS_CHILD | WS_VISIBLE | SS_CENTER, 40, SU_IMG_H + 2 * SU_GAP + 32, 420, 36,
                         g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuP1[1], WM_SETFONT, (WPARAM)f, TRUE);
     g_hSuP1[2] = CreateWindowExA(0, "BUTTON", "Continue",
-                        WS_CHILD | WS_VISIBLE, 200, 499, 100, 28, g_hSetup,
-                        (HMENU)IDA_SU_CONT, GetModuleHandleA(NULL), NULL);
+                        WS_CHILD | WS_VISIBLE, 200, SU_IMG_H + 3 * SU_GAP + 32 + 36, 100, 28,
+                        g_hSetup, (HMENU)IDA_SU_CONT, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuP1[2], WM_SETFONT, (WPARAM)f, TRUE);
     g_suPage = 1;
 
