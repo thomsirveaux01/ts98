@@ -3374,6 +3374,13 @@ static void su_show_adapter_page(HWND hwnd, const CHAR *hdr, const CHAR *msg)
      * actual verdict (human 2026-12-22). */
     SetWindowTextA(g_hSuAd[0], hdr);
     su_fit_client(hwnd, g_suAdClientH);
+    /* g98#127: Continue is dead while the verdict is a failure (human
+     * 2026-12-22) -- a click could only bounce back to this page. The 5 s
+     * timer re-runs the check instead, and the button lights up the moment
+     * the adapter is healthy, so installing the driver still needs no
+     * relaunch. */
+    EnableWindow(g_hSuAd[2], FALSE);
+    SetTimer(hwnd, 2, 5000, NULL);
     ShowWindow(g_hSuNote, SW_SHOWNORMAL);
     for (i = 0; i < 3; i++) ShowWindow(g_hSuAd[i], SW_SHOWNORMAL);
     su_note(msg);
@@ -3524,6 +3531,7 @@ static void su_finish(HWND hwnd)
 static void su_show_page2(HWND hwnd)
 {
     int i;
+    KillTimer(hwnd, 2);   /* g98#127: the adapter re-check stops with the page */
     for (i = 0; i < 4; i++) ShowWindow(g_hSuP1[i], SW_HIDE);
     su_size(hwnd, SU_H);
     for (i = 0; i < 9; i++) ShowWindow(g_hSuP2[i], SW_SHOWNORMAL);
@@ -3567,6 +3575,18 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (LOWORD(wp) == IDA_SU_CLOSE) { DestroyWindow(hwnd); return 0; }
         break;
     case WM_TIMER:
+        /* g98#127: while the adapter page shows a failure, re-run the check
+         * every 5 s; a healthy result enables Continue (clicking it then
+         * takes the normal path to the auth page). */
+        if (wp == 2) {
+            if (g_suPage != 15) { KillTimer(hwnd, 2); return 0; }
+            if (su_adapter_installed() && su_adapter_running() == 1) {
+                EnableWindow(g_hSuAd[2], TRUE);
+                KillTimer(hwnd, 2);
+                blog("setup: adapter healthy - Continue enabled");
+            }
+            return 0;
+        }
         if (wp == 1) {
             /* 8192, not 1024: an AUTHORIZED node's /status (self block +
              * peers) runs past a kilobyte and truncated at 1023 bytes in
