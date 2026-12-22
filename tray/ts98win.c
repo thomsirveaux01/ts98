@@ -99,6 +99,7 @@
 #define IDI_SEARCHI   108   /* 8x8 magnifier, the search box's left edge (2026-12-18) */
 #define IDI_SELF      109   /* 8x8 desktop monitor, the self node in the sidebar (2026-12-18) */
 #define IDB_WELCOME   210   /* the first-run wizard's welcome art (g98#121) */
+#define IDB_ADAPTER   211   /* the adapter-page Device Manager screenshot (g98#121) */
 #define WM_TRAYCB     (WM_APP + 1)
 #define POLL_MS       5000
 #define API_ADDR      "127.0.0.1"
@@ -3236,6 +3237,10 @@ static int su_adapter_running(void)
  * header->subtitle, subtitle->button, and button->window bottom. */
 #define SU_IMG_H 375
 #define SU_GAP   16
+/* page 15 (the adapter-failure page) client height: image + header(24) +
+ * note(40) + Continue(26), SU_GAP between each and at the bottom. Its
+ * screenshot is the same 500x375 as the welcome art. */
+#define SU_AD_CLIENTH (SU_IMG_H + SU_GAP + 24 + SU_GAP + 40 + SU_GAP + 26 + SU_GAP)
 /* provisional page-1 window height; the real one comes from su_fit_client
  * after the text rows are measured (see below). */
 #define SU_H1_EST 535
@@ -3273,18 +3278,33 @@ static void su_show_adapter_page(HWND hwnd, const CHAR *msg)
     HBITMAP hb;
     int i;
     for (i = 0; i < 4; i++) ShowWindow(g_hSuP1[i], SW_HIDE);
-    su_size(hwnd, SU_H);
+    /* g98#121: the page grew to the welcome page's geometry -- image flush
+     * at the top, then header, note, Continue, all SU_GAP apart. */
+    su_size(hwnd, SU_AD_CLIENTH + 30);   /* provisional window height */
+    su_fit_client(hwnd, SU_AD_CLIENTH);
     ShowWindow(g_hSuNote, SW_SHOWNORMAL);
     for (i = 0; i < 3; i++) ShowWindow(g_hSuAd[i], SW_SHOWNORMAL);
     su_note(msg);
-    wsprintfA(path, "%s\\TS98ADAPTER.BMP", INSTALL_DIR);
-    hb = (HBITMAP)LoadImageA(NULL, path, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE);
+    /* the embedded screenshot first; a dropped TS98ADAPTER.BMP still wins
+     * for anyone who wants to override it (the pre-embedding mechanism) */
+    hb = (HBITMAP)LoadImageA(GetModuleHandleA(NULL),
+                             MAKEINTRESOURCEA(IDB_ADAPTER), IMAGE_BITMAP, 0, 0,
+                             LR_DEFAULTCOLOR);
+    if (hb) {
+        wsprintfA(path, "%s\\TS98ADAPTER.BMP", INSTALL_DIR);
+        {
+            HBITMAP fb = (HBITMAP)LoadImageA(NULL, path, IMAGE_BITMAP, 0, 0,
+                                             LR_LOADFROMFILE);
+            if (fb) hb = fb;   /* the file overrides the resource */
+        }
+    }
     if (hb) {
         /* STM_SETIMAGE hands ownership to the static — no DeleteObject */
         SendMessageA(g_hSuAd[1], STM_SETIMAGE, IMAGE_BITMAP, (LPARAM)hb);
         blog("setup: adapter screenshot loaded");
     } else {
-        blog("setup: no TS98ADAPTER.BMP (%lu)", (unsigned long)GetLastError());
+        blog("setup: no adapter screenshot (resource or TS98ADAPTER.BMP; last err=%lu)",
+             (unsigned long)GetLastError());
     }
 }
 
@@ -3788,23 +3808,24 @@ static void show_setup(void)
     SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
 
     /* ---- page 1a: the adapter check (g98#114; created hidden; the
-     * status line is g_hSuNote, shown by su_show_adapter_page) ---- */
+     * status line is g_hSuNote, shown by su_show_adapter_page). Layout
+     * (g98#121): the Device Manager screenshot flush at the top, then
+     * header, note and Continue stacked SU_GAP apart -- the same geometry
+     * as the welcome page. ---- */
+    g_hSuAd[1] = CreateWindowExA(0, "STATIC", "",
+                        WS_CHILD | SS_REALSIZEIMAGE, 0, 0, 500, SU_IMG_H,
+                        g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
     g_hSuAd[0] = CreateWindowExA(0, "STATIC", "TS98 virtual adapter",
-                        WS_CHILD | SS_CENTER, 16, 24, 468, 24, g_hSetup, NULL,
-                        GetModuleHandleA(NULL), NULL);
+                        WS_CHILD | SS_CENTER, 16, SU_IMG_H + SU_GAP, 468, 24,
+                        g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuAd[0], WM_SETFONT, (WPARAM)f, TRUE);
     g_hSuNote = CreateWindowExA(0, "STATIC", "",
-                        WS_CHILD | SS_CENTER, 16, 56, 468, 40, g_hSetup, NULL,
-                        GetModuleHandleA(NULL), NULL);
+                        WS_CHILD | SS_CENTER, 16, SU_IMG_H + 2 * SU_GAP + 24,
+                        468, 40, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuNote, WM_SETFONT, (WPARAM)f, TRUE);
-    /* the screenshot area: TS98ADAPTER.BMP draws here at real size;
-     * no file, no picture (the status line still tells the truth) */
-    g_hSuAd[1] = CreateWindowExA(0, "STATIC", "",
-                        WS_CHILD | SS_REALSIZEIMAGE, 100, 102, 300, 158,
-                        g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
     g_hSuAd[2] = c = CreateWindowExA(0, "BUTTON", "Continue",
-                        WS_CHILD, 200, 276, 100, 26, g_hSetup,
-                        (HMENU)IDA_SU_CONT, GetModuleHandleA(NULL), NULL);
+                        WS_CHILD, 200, SU_IMG_H + 3 * SU_GAP + 64, 100, 26,
+                        g_hSetup, (HMENU)IDA_SU_CONT, GetModuleHandleA(NULL), NULL);
     SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
     blog("setup dialog shown");
 }
