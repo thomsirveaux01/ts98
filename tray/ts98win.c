@@ -98,6 +98,7 @@
 #define IDI_EXITB     107   /* 16x16 blue arrow, the exit-node toggle (g98#106) */
 #define IDI_SEARCHI   108   /* 8x8 magnifier, the search box's left edge (2026-12-18) */
 #define IDI_SELF      109   /* 8x8 desktop monitor, the self node in the sidebar (2026-12-18) */
+#define IDB_WELCOME   210   /* the first-run wizard's welcome art (g98#121) */
 #define WM_TRAYCB     (WM_APP + 1)
 #define POLL_MS       5000
 #define API_ADDR      "127.0.0.1"
@@ -2968,7 +2969,7 @@ static HWND   g_hSuUrl = NULL, g_hSuKey = NULL, g_hSuStat = NULL;
  * P2 = everything auth-related (intro, URL, key label, key field, Authenticate,
  * status, Close). Page 2 children are created hidden and shown explicitly by
  * su_show_page2 (the g98#91b lesson). */
-static HWND   g_hSuP1[3], g_hSuP2[9];
+static HWND   g_hSuP1[4], g_hSuP2[9];   /* P1[3] is the welcome image (g98#121) */
 static HWND   g_hSuNameEdit = NULL;   /* g98#115: node-name field (auth page) */
 static int    g_suNameSent = 0;       /* g98#115: rename fired once */
 /* g98#113: page 3 — the options page shown after auth succeeds: autostart
@@ -3223,6 +3224,21 @@ static int su_adapter_running(void)
     return 0;
 }
 
+/* g98#121: page geometry. Every page except the welcome is SU_H tall;
+ * the welcome page carries the hero image above the header (SU_H1) and the
+ * window re-sizes and re-centers on every page switch. */
+#define SU_W  500
+#define SU_H  334
+#define SU_H1 543
+
+static void su_size(HWND hwnd, int wh)
+{
+    MoveWindow(hwnd,
+               (GetSystemMetrics(SM_CXSCREEN) - SU_W) / 2,
+               (GetSystemMetrics(SM_CYSCREEN) - wh) / 2,
+               SU_W, wh, TRUE);
+}
+
 /* g98#114/#116: page 1a — shown ONLY on a failure verdict, with the reason.
  * Installing the driver while the page is open needs no relaunch: every
  * Continue click re-runs the full check. */
@@ -3231,7 +3247,8 @@ static void su_show_adapter_page(HWND hwnd, const CHAR *msg)
     CHAR path[260];
     HBITMAP hb;
     int i;
-    for (i = 0; i < 3; i++) ShowWindow(g_hSuP1[i], SW_HIDE);
+    for (i = 0; i < 4; i++) ShowWindow(g_hSuP1[i], SW_HIDE);
+    su_size(hwnd, SU_H);
     ShowWindow(g_hSuNote, SW_SHOWNORMAL);
     for (i = 0; i < 3; i++) ShowWindow(g_hSuAd[i], SW_SHOWNORMAL);
     su_note(msg);
@@ -3370,7 +3387,8 @@ static void su_finish(HWND hwnd)
 static void su_show_page2(HWND hwnd)
 {
     int i;
-    for (i = 0; i < 3; i++) ShowWindow(g_hSuP1[i], SW_HIDE);
+    for (i = 0; i < 4; i++) ShowWindow(g_hSuP1[i], SW_HIDE);
+    su_size(hwnd, SU_H);
     for (i = 0; i < 9; i++) ShowWindow(g_hSuP2[i], SW_SHOWNORMAL);
     ShowWindow(g_hSuNote, SW_HIDE);
     for (i = 0; i < 3; i++) ShowWindow(g_hSuAd[i], SW_HIDE);
@@ -3574,7 +3592,7 @@ static void show_setup(void)
     WNDCLASSA wc;
     HFONT f;
     HWND c;
-    int sw, sh, ww = 500, wh = 334;
+    int sw, sh, ww = SU_W, wh = SU_H1;
     if (g_hSetup && IsWindow(g_hSetup)) {
         SetForegroundWindow(g_hSetup);
         return;
@@ -3601,22 +3619,40 @@ static void show_setup(void)
     }
     f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
 
-    /* ---- page 1: the welcome (g98#111) ---- */
+    /* ---- page 1: the welcome (g98#111; art added g98#121) ---- */
+    /* the welcome art: 468x351 (the source 1024x768 at the content width,
+     * same 4:3), embedded as a 24-bit DIB resource -- self-contained, no
+     * install-dir file to ship */
+    g_hSuP1[3] = CreateWindowExA(0, "STATIC", "",
+                        WS_CHILD | WS_VISIBLE | SS_BITMAP, 16, 12, 468, 351,
+                        g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
+    {
+        HBITMAP hb = (HBITMAP)LoadImageA(GetModuleHandleA(NULL),
+                        MAKEINTRESOURCEA(IDB_WELCOME), IMAGE_BITMAP, 0, 0,
+                        LR_DEFAULTCOLOR);
+        if (hb) {
+            /* STM_SETIMAGE hands ownership to the static -- no DeleteObject */
+            SendMessageA(g_hSuP1[3], STM_SETIMAGE, IMAGE_BITMAP, (LPARAM)hb);
+            blog("setup: welcome image loaded");
+        } else {
+            blog("setup: welcome image load failed err=%lu", (unsigned long)GetLastError());
+        }
+    }
     if (!g_hSuHead)
         g_hSuHead = CreateFontA(-26, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                      DEFAULT_QUALITY, DEFAULT_PITCH | FF_SWISS, "");
     g_hSuP1[0] = CreateWindowExA(0, "STATIC", "Welcome to TS98",
-                        WS_CHILD | WS_VISIBLE | SS_CENTER, 16, 90, 468, 44,
+                        WS_CHILD | WS_VISIBLE | SS_CENTER, 16, 371, 468, 44,
                         g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuP1[0], WM_SETFONT, (WPARAM)g_hSuHead, TRUE);
     g_hSuP1[1] = CreateWindowExA(0, "STATIC",
                         "An experimental Tailscale client for Windows 98 Second Edition, ME, and 2000.",
-                        WS_CHILD | WS_VISIBLE | SS_CENTER, 40, 146, 420, 48,
+                        WS_CHILD | WS_VISIBLE | SS_CENTER, 40, 427, 420, 48,
                         g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuP1[1], WM_SETFONT, (WPARAM)f, TRUE);
     g_hSuP1[2] = CreateWindowExA(0, "BUTTON", "Continue",
-                        WS_CHILD | WS_VISIBLE, 200, 218, 100, 28, g_hSetup,
+                        WS_CHILD | WS_VISIBLE, 200, 499, 100, 28, g_hSetup,
                         (HMENU)IDA_SU_CONT, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuP1[2], WM_SETFONT, (WPARAM)f, TRUE);
     g_suPage = 1;
