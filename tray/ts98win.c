@@ -3236,7 +3236,9 @@ static int su_adapter_running(void)
  * header->subtitle, subtitle->button, and button->window bottom. */
 #define SU_IMG_H 375
 #define SU_GAP   16
-#define SU_H1 (SU_IMG_H + 4 * SU_GAP + 32 + 36 + 28)   /* = 535 */
+/* provisional page-1 window height; the real one comes from su_fit_client
+ * after the text rows are measured (see below). */
+#define SU_H1_EST 535
 
 static void su_size(HWND hwnd, int wh)
 {
@@ -3244,6 +3246,22 @@ static void su_size(HWND hwnd, int wh)
                (GetSystemMetrics(SM_CXSCREEN) - SU_W) / 2,
                (GetSystemMetrics(SM_CYSCREEN) - wh) / 2,
                SU_W, wh, TRUE);
+}
+
+/* g98#121: a CreateWindow height is WINDOW height -- the caption and frame
+ * eat ~25-30px of it (measured on win2k-ts98 2026-12-22: a button placed at
+ * a fixed client offset hung over the bottom border). Grow or shrink the
+ * window so the CLIENT area is exactly needH tall, keeping it centered. */
+static void su_fit_client(HWND hwnd, int needH)
+{
+    RECT rc;
+    int delta;
+    GetClientRect(hwnd, &rc);
+    delta = needH - (rc.bottom - rc.top);
+    if (delta == 0) return;
+    GetWindowRect(hwnd, &rc);
+    MoveWindow(hwnd, rc.left, rc.top - delta / 2,
+               rc.right - rc.left, (rc.bottom - rc.top) + delta, TRUE);
 }
 
 /* g98#114/#116: page 1a — shown ONLY on a failure verdict, with the reason.
@@ -3599,7 +3617,7 @@ static void show_setup(void)
     WNDCLASSA wc;
     HFONT f;
     HWND c;
-    int sw, sh, ww = SU_W, wh = SU_H1;
+    int sw, sh, ww = SU_W, wh = SU_H1_EST;
     if (g_hSetup && IsWindow(g_hSetup)) {
         SetForegroundWindow(g_hSetup);
         return;
@@ -3650,22 +3668,47 @@ static void show_setup(void)
         g_hSuHead = CreateFontA(-26, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                      DEFAULT_QUALITY, DEFAULT_PITCH | FF_SWISS, "");
-    /* header y = SU_IMG_H + SU_GAP; the three text rows stack with SU_GAP
-     * between them; the window ends SU_GAP below the button. Heights hug the
-     * text (26px bold header; the subtitle wraps to two 12px lines at 420px). */
-    g_hSuP1[0] = CreateWindowExA(0, "STATIC", "Welcome to TS98",
-                        WS_CHILD | WS_VISIBLE | SS_CENTER, 16, SU_IMG_H + SU_GAP, 468, 32,
-                        g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
-    SendMessageA(g_hSuP1[0], WM_SETFONT, (WPARAM)g_hSuHead, TRUE);
-    g_hSuP1[1] = CreateWindowExA(0, "STATIC",
-                        "An experimental Tailscale client for Windows 98 Second Edition, ME, and 2000.",
-                        WS_CHILD | WS_VISIBLE | SS_CENTER, 40, SU_IMG_H + 2 * SU_GAP + 32, 420, 36,
-                        g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
-    SendMessageA(g_hSuP1[1], WM_SETFONT, (WPARAM)f, TRUE);
-    g_hSuP1[2] = CreateWindowExA(0, "BUTTON", "Continue",
-                        WS_CHILD | WS_VISIBLE, 200, SU_IMG_H + 3 * SU_GAP + 32 + 36, 100, 28,
-                        g_hSetup, (HMENU)IDA_SU_CONT, GetModuleHandleA(NULL), NULL);
-    SendMessageA(g_hSuP1[2], WM_SETFONT, (WPARAM)f, TRUE);
+    /* g98#121: the rows stack on MEASURED text heights, so SU_GAP is the
+     * visible padding between rendered ink -- image -> header -> subtitle ->
+     * button -> window bottom all use the same 16px. Fixed box guesses left
+     * the one-line subtitle floating and clipped the button (win2k-ts98,
+     * measured 2026-12-22). */
+    {
+        RECT r;
+        HDC dc = GetDC(NULL);
+        HGDIOBJ old;
+        int hdrH, subH, yH, yS, yB;
+        const CHAR *subtxt =
+            "An experimental Tailscale client for Windows 98 Second Edition, ME, and 2000.";
+        old = SelectObject(dc, g_hSuHead);
+        r.left = 0; r.top = 0; r.right = 468; r.bottom = 0;
+        DrawTextA(dc, "Welcome to TS98", -1, &r, DT_CALCRECT | DT_CENTER);
+        hdrH = r.bottom - r.top;
+        old = SelectObject(dc, f);
+        r.left = 0; r.top = 0; r.right = 420; r.bottom = 0;
+        DrawTextA(dc, subtxt, -1, &r, DT_CALCRECT | DT_CENTER | DT_WORDBREAK);
+        subH = r.bottom - r.top;
+        SelectObject(dc, old);
+        ReleaseDC(NULL, dc);
+        blog("setup: welcome text metrics hdr=%d sub=%d", hdrH, subH);
+
+        yH = SU_IMG_H + SU_GAP;
+        yS = yH + hdrH + SU_GAP;
+        yB = yS + subH + SU_GAP;
+        g_hSuP1[0] = CreateWindowExA(0, "STATIC", "Welcome to TS98",
+                            WS_CHILD | WS_VISIBLE | SS_CENTER, 16, yH, 468, hdrH,
+                            g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
+        SendMessageA(g_hSuP1[0], WM_SETFONT, (WPARAM)g_hSuHead, TRUE);
+        g_hSuP1[1] = CreateWindowExA(0, "STATIC", subtxt,
+                            WS_CHILD | WS_VISIBLE | SS_CENTER, 40, yS, 420, subH,
+                            g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
+        SendMessageA(g_hSuP1[1], WM_SETFONT, (WPARAM)f, TRUE);
+        g_hSuP1[2] = CreateWindowExA(0, "BUTTON", "Continue",
+                            WS_CHILD | WS_VISIBLE, 200, yB, 100, 28, g_hSetup,
+                            (HMENU)IDA_SU_CONT, GetModuleHandleA(NULL), NULL);
+        SendMessageA(g_hSuP1[2], WM_SETFONT, (WPARAM)f, TRUE);
+        su_fit_client(g_hSetup, yB + 28 + SU_GAP);
+    }
     g_suPage = 1;
 
     /* ---- page 2: authentication (created hidden; su_show_page2 shows) ---- */
