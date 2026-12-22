@@ -1489,7 +1489,22 @@ static void start_ping(void)
     if (g_hPing) EnableWindow(g_hPing, FALSE);
     ping_set_text("pinging...");
     blog("ping: start %s", g_pingIP);
-    CreateThread(NULL, 32768, ping_worker, NULL, 0, NULL);
+    {
+        /* 9x rule (g98#118 follow-up): 98's CreateThread fails with
+         * ERROR_INVALID_PARAMETER (87) on a NULL lpThreadId -- MSDN (Win95/98):
+         * "This parameter may not be NULL"; probe-measured on ts98-dev
+         * 2026-12-22. And the result must be checked: when this call failed
+         * the button stayed disabled on "pinging..." forever. */
+        DWORD tid;
+        if (!CreateThread(NULL, 32768, ping_worker, NULL, 0, &tid)) {
+            blog("ping: CreateThread failed err=%lu",
+                 (unsigned long)GetLastError());
+            g_pingActive = 0;
+            g_pingIdx = -1;
+            if (g_hPing) EnableWindow(g_hPing, TRUE);
+            ping_set_text("ping failed (thread start)");
+        }
+    }
 }
 
 /* ---- Taildrop send (g98#118): the daemon already ships the sender side
@@ -1510,6 +1525,10 @@ static CHAR  g_sendStableID[64] = "";
 static int   g_sendActive = 0;
 static int   g_sendIdx = -1;   /* the node the in-flight send belongs to */
 static HWND  g_hSend = NULL;
+/* the worker's transfer buffer lives HERE, not on its stack: g_sendActive
+ * allows exactly one send in flight, so a single static is safe, and it
+ * leaves the worker's 32 KB stack room to spare. */
+static CHAR  g_sendBlob[16384];
 
 static void send_set_text(const CHAR *s)
 {
@@ -1552,12 +1571,12 @@ static DWORD WINAPI send_worker(LPVOID pv)
     SOCKET s;
     struct sockaddr_in sa;
     HANDLE hf;
-    CHAR req[1400], esc[820], buf[512], blob[16384];
+    CHAR req[1400], esc[820], buf[512];
+    CHAR *blob = g_sendBlob;
     DWORD size, done = 0;
     int n, w, off, pct, lastPct = -1;
     fd_set rd;
     struct timeval tv;
-    (void)pv;
 
     hf = CreateFileA(g_sendPath, GENERIC_READ, FILE_SHARE_READ, NULL,
                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -1696,11 +1715,6 @@ static void start_send(void)
     ofn.Flags       = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY;
     ofn.lpstrTitle  = "Send a file to this node";
     {
-        /* g98#118 follow-up: measured a dead click (no dialog, no text);
-         * log the entry state and the dialog's return+error to find which
-         * step ends it. */
-        blog("send: click det=%d self=%d online=%d sid='%.8s'",
-             g_detIdx, (int)e->is_self, (int)e->online, e->stableID);
         if (!GetOpenFileNameA(&ofn)) {
             /* the common dialog reports through CommDlgExtendedError,
              * not GetLastError (MS docs: Open and Save As dialog boxes) */
@@ -1709,7 +1723,6 @@ static void start_send(void)
                  (unsigned long)CommDlgExtendedError());
             return;   /* Cancel closes the dialog */
         }
-        blog("send: dialog OK file='%s'", file);
     }
     lstrcpynA(g_sendPath, file, sizeof(g_sendPath));
     b = strrchr(g_sendPath, '\\');
@@ -1721,7 +1734,20 @@ static void start_send(void)
     if (g_hSend) EnableWindow(g_hSend, FALSE);
     wsprintfA(g_sendResult, "Sending %s...", g_sendName);
     InvalidateRect(g_hDetail, NULL, TRUE);
-    CreateThread(NULL, 65536, send_worker, NULL, 0, NULL);
+    {
+        /* 9x rule (g98#118 follow-up): a NULL lpThreadId makes 98's
+         * CreateThread fail with ERROR_INVALID_PARAMETER (87) -- MSDN
+         * (Win95/98): "This parameter may not be NULL"; probe-measured on
+         * ts98-dev 2026-12-22 (NULL 4/4 fail, real DWORD 4/4 ok, same
+         * function and stack). Passing NULL is why the worker never ran;
+         * ignoring the result is why it looked like a hang. */
+        DWORD tid;
+        if (!CreateThread(NULL, 32768, send_worker, NULL, 0, &tid)) {
+            blog("send: CreateThread failed err=%lu",
+                 (unsigned long)GetLastError());
+            send_post_fail("send failed (thread start)");
+        }
+    }
 }
 
 static void detail_paint(HWND hwnd)
