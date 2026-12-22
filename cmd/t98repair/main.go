@@ -172,7 +172,7 @@ func main() {
 			r.f("and the live stack has it on %s (mac %s) — nothing to write, NO reboot needed",
 				iface, mac)
 		default:
-			r.f("but the LIVE stack does not hold it — the value was written without a reboot since, and 98 binds this only at boot. REBOOT REQUIRED.")
+			r.f("but the LIVE stack does not hold it — the value was written without a reboot since, and Windows binds this only at boot. REBOOT REQUIRED.")
 		}
 		finish(r, 0)
 	}

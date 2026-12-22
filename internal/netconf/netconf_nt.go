@@ -56,7 +56,7 @@ import (
 
 const (
 	// The network adapters class GUID. Fixed by Plug and Play, not by our INF.
-	pathNetClassNT  = `SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-00002BE10318}`
+	pathNetClassNT  = `SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-08002BE10318}`
 	pathTcpipIfaceNT = `SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces`
 
 	regMultiSZ = 7

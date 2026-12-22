@@ -72,8 +72,10 @@ func EnumKeys(path string) (names []string, want uint32, err error) {
 		buf := make([]byte, enumNameBuf)
 		n := uint32(len(buf))
 		// RegEnumKeyExA(hKey, iSubKey, lpName, lpcchName, lpReserved, lpClass,
-		// lpcchClass, lpftLastWriteTime). lpReserved MUST be NULL; lpClass,
-		// lpcchClass and the time are all optional and passed NULL.
+		// lpcchClass, lpftLastWriteTime) -- EIGHT parameters; lpReserved is real
+		// and MUST be NULL (winreg.h confirms; a 7-argument call measured on
+		// win2k-ts98 2026-12-22 corrupts the stack and dies with 0xC0000005).
+		// lpClass/lpcchClass/time are optional and passed NULL.
 		r, _, _ := syscall.SyscallN(procEnumKeyEx.Addr(), h, uintptr(i),
 			uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&n)),
 			0, 0, 0, 0)
@@ -100,9 +102,15 @@ func subKeyCount(h uintptr) uint32 {
 	if procQueryInfo.proc == nil {
 		return 0
 	}
+	// RegQueryInfoKeyA takes TWELVE parameters (hKey, lpClass, lpcbClass,
+	// lpReserved, lpcSubKeys, lpcbMaxSubKeyLen, lpcbMaxClassLen, lpcValues,
+	// lpcbMaxValueNameLen, lpcbMaxValueLen, lpcbSecurityDescriptor,
+	// lpftLastWriteTime). This call passed eleven until 2026-12-22: 9x tolerated
+	// the missing stdcall word, Windows 2000 corrupted the stack on return
+	// (0xC0000005, measured on win2k-ts98; g98#127).
 	var cSub uint32
 	r, _, _ := syscall.SyscallN(procQueryInfo.proc.Addr(), h,
-		0, 0, 0, uintptr(unsafe.Pointer(&cSub)), 0, 0, 0, 0, 0, 0)
+		0, 0, 0, uintptr(unsafe.Pointer(&cSub)), 0, 0, 0, 0, 0, 0, 0)
 	if r != 0 {
 		return 0
 	}
