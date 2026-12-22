@@ -3321,6 +3321,7 @@ static int su_adapter_running(void)
  * height (the tallest of the three header strings), set in show_setup. */
 #define SU_TXT_H 40
 static int g_suHdrSlot = 30;
+static int g_suP2ClientH = 270;  /* g98#127: measured auth-page client height */
 /* page-1 stack (g98#121, layout per human 2026-12-22): image flush to the
  * client top/left/right (embedded 500 wide -- wider than any client width
  * these frames leave -- so the frame clips a few pixels of sky instead of
@@ -3534,11 +3535,13 @@ static void su_show_page2(HWND hwnd)
     KillTimer(hwnd, 2);   /* g98#127: the adapter re-check stops with the page */
     for (i = 0; i < 4; i++) ShowWindow(g_hSuP1[i], SW_HIDE);
     su_size(hwnd, SU_H);
+    su_fit_client(hwnd, g_suP2ClientH);  /* g98#127: Close stays inside on
+                                          * every OS frame metric */
     for (i = 0; i < 9; i++) ShowWindow(g_hSuP2[i], SW_SHOWNORMAL);
     ShowWindow(g_hSuNote, SW_HIDE);
     for (i = 0; i < 3; i++) ShowWindow(g_hSuAd[i], SW_HIDE);
     g_suPage = 2;
-    SetWindowTextA(hwnd, "TS98 - Set up this node");
+    SetWindowTextA(hwnd, "TS98 - Authenticate this node");
     SetTimer(hwnd, 1, 2000, NULL);
 }
 
@@ -3599,9 +3602,9 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                  * a few dead polls instead of waiting forever. */
                 g_suDeadTicks++;
                 if (g_suDeadTicks >= 5)
-                    su_status("Still waiting for the node daemon... if this persists, "
-                              "the adapter may be installed but not loading - check "
-                              "Device Manager for the ts98 adapter.");
+                    su_status("Still waiting for the node daemon. The TS98 virtual "
+                              "network adapter may not be functional. Check Device "
+                              "Manager, or try restarting your PC.");
                 else
                     su_status("Waiting for the node daemon to come up...");
                 return 0;
@@ -3865,26 +3868,51 @@ static void show_setup(void)
     g_suPage = 1;
 
     /* ---- page 2: authentication (created hidden; su_show_page2 shows) ---- */
-    g_hSuP2[0] = CreateWindowExA(0, "STATIC",
-                        "To add this system to your tailnet, you'll need to authenticate.\r\n"
-                        "Type the URL below into a modern browser (NOT the installed copy of\r\n"
-                        "Internet Explorer) and log in as you normally would.",
-                        WS_CHILD, 16, 12, 468, 52, g_hSetup, NULL,
+    /* g98#127: no hand-placed \r\n line breaks -- the paragraphs wrap at the
+     * full text width (measured line widths showed the top paragraph fits in
+     * TWO lines, not the three the breaks forced), every row chains off
+     * MEASURED text heights, and su_show_page2 fits the client area to
+     * g_suP2ClientH exactly so Close cannot hang off the bottom on any OS
+     * frame metrics (measured on win2k-ts98 2026-12-22: Close was cut off at
+     * SU_H=296 because W2K's frame eats more client than 98's). */
+    const CHAR *suTopTxt =
+        "To add this system to your tailnet, you'll need to authenticate. "
+        "Type the URL below into a modern browser (NOT the installed copy "
+        "of Internet Explorer) and log in as you normally would.";
+    const CHAR *suKeyTxt =
+        "You may also use an auth key. In the Tailscale console, navigate "
+        "to Settings, then Keys, then generate a new key.";
+    int suTopH, suKeyH, suY;
+    {
+        RECT r;
+        HDC dc = GetDC(NULL);
+        r.left = 0; r.top = 0; r.right = 468; r.bottom = 0;
+        DrawTextA(dc, suTopTxt, -1, &r, DT_CALCRECT | DT_WORDBREAK);
+        suTopH = r.bottom - r.top;
+        r.left = 0; r.top = 0; r.right = 468; r.bottom = 0;
+        DrawTextA(dc, suKeyTxt, -1, &r, DT_CALCRECT | DT_WORDBREAK);
+        suKeyH = r.bottom - r.top;
+        ReleaseDC(NULL, dc);
+    }
+    suY = 12;
+    g_hSuP2[0] = CreateWindowExA(0, "STATIC", suTopTxt,
+                        WS_CHILD, 16, suY, 468, suTopH, g_hSetup, NULL,
                         GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuP2[0], WM_SETFONT, (WPARAM)f, TRUE);
-    /* Full-window-width and two lines tall (was 468x74, four lines): the
-     * wide box lets a login URL sit on one line with room to spare, and the
-     * shorter box lifts everything below -- Close included -- back up. The
-     * window shrinks with it via SU_H; the URL never needed the extra rows. */
+    suY += suTopH + 4;   /* g98#127: tighter under the intro paragraph (human) */
+    /* Full-window-width, two lines tall: a login URL sits on one line with
+     * room to spare. */
     g_hSuP2[1] = g_hSuUrl = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT",
-                        "(waiting for the address from Tailscale...)",
+                        "Waiting for authentication address from Tailscale. "
+                        "This may take a minute.",
                         WS_CHILD | ES_MULTILINE | ES_READONLY |
                         ES_AUTOVSCROLL | ES_NOHIDESEL,
-                        8, 68, 484, 38, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
+                        8, suY, 484, 38, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuUrl, WM_SETFONT, (WPARAM)f, TRUE);
+    suY += 38 + 8;
     /* g98#115: node name, auto-populated with the computer name */
     g_hSuP2[7] = CreateWindowExA(0, "STATIC", "Node name:",
-                        WS_CHILD, 16, 114, 76, 20, g_hSetup, NULL,
+                        WS_CHILD, 16, suY + 2, 76, 20, g_hSetup, NULL,
                         GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuP2[7], WM_SETFONT, (WPARAM)f, TRUE);
     {
@@ -3894,32 +3922,40 @@ static void show_setup(void)
         GetComputerNameA(comp, &cl);
         g_hSuP2[8] = g_hSuNameEdit = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT",
                         comp, WS_CHILD | ES_AUTOHSCROLL,
-                        96, 112, 388, 24, g_hSetup, NULL,
+                        96, suY, 388, 24, g_hSetup, NULL,
                         GetModuleHandleA(NULL), NULL);
         SendMessageA(g_hSuNameEdit, WM_SETFONT, (WPARAM)f, TRUE);
     }
-    g_hSuP2[2] = CreateWindowExA(0, "STATIC",
-                        "You may also use an auth key. In the Tailscale console, navigate to\r\n"
-                        "Settings, then Keys, then generate a new key.",
-                        WS_CHILD, 16, 146, 468, 30, g_hSetup, NULL,
+    suY += 24 + 10;
+    g_hSuP2[2] = CreateWindowExA(0, "STATIC", suKeyTxt,
+                        WS_CHILD, 16, suY, 468, suKeyH, g_hSetup, NULL,
                         GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuP2[2], WM_SETFONT, (WPARAM)f, TRUE);
+    suY += suKeyH + 6;
     g_hSuP2[3] = g_hSuKey = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "",
                         WS_CHILD | ES_AUTOHSCROLL,
-                        16, 180, 368, 24, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
+                        16, suY, 368, 24, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuKey, WM_SETFONT, (WPARAM)f, TRUE);
     g_hSuP2[4] = c = CreateWindowExA(0, "BUTTON", "Authenticate",
-                        WS_CHILD, 392, 179, 92, 26, g_hSetup,
+                        WS_CHILD, 392, suY - 1, 92, 26, g_hSetup,
                         (HMENU)IDA_SU_KEY, GetModuleHandleA(NULL), NULL);
     SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
+    suY += 26 + 8;
+    /* the status box is three lines tall (g98#127): the dead-daemon message
+     * runs to three wrapped lines at this width, and a clipped status is how
+     * the last one read on win2k-ts98 */
     g_hSuP2[5] = g_hSuStat = CreateWindowExA(0, "STATIC", "Starting the node...",
-                        WS_CHILD, 16, 212, 468, 32, g_hSetup, NULL,
+                        WS_CHILD, 16, suY, 468, 44, g_hSetup, NULL,
                         GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuStat, WM_SETFONT, (WPARAM)f, TRUE);
+    suY += 44 + 6;
     g_hSuP2[6] = c = CreateWindowExA(0, "BUTTON", "Close",
-                        WS_CHILD, 200, 252, 100, 26, g_hSetup,
+                        WS_CHILD, 200, suY, 100, 26, g_hSetup,
                         (HMENU)IDA_SU_CLOSE, GetModuleHandleA(NULL), NULL);
     SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
+    g_suP2ClientH = suY + 26 + 10;
+    blog("setup: auth page metrics topH=%d keyH=%d clientH=%d",
+         suTopH, suKeyH, g_suP2ClientH);
 
     /* ---- page 3: options after auth (g98#113; created hidden) ---- */
     g_hSuP3[0] = CreateWindowExA(0, "STATIC", "You're all set.",
