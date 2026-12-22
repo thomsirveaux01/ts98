@@ -4904,6 +4904,363 @@ static void menu_draw(LPDRAWITEMSTRUCT di)
     DrawTextA(di->hDC, txt, -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
+/* ---- g98#120: stale adapter IP -- detect, repair, ask to reboot ----------------
+ * A re-auth (or any re-issue of the node key) gives the node a NEW tailnet
+ * IP, but the ts98 virtual adapter's IP is bound from the registry only at
+ * boot, so it keeps the OLD one: the control plane and tray say "connected"
+ * while every outbound packet sources an address no peer answers (measured
+ * on ts98-dev 2026-12-22: adapter .79, node .102, ping 100% loss). T98SETUP
+ * already knows HOW to repair this (guard -> force retry -> netconf write);
+ * what was missing is WHEN: this runs from the tray poller.
+ *
+ * Detect: while connected, compare the daemon's current IP (g_ip) with the
+ * IP the ts98 adapter actually holds -- enumerated through GetAdaptersInfo,
+ * the only interface enumeration that works on 98 (win9x #25, probe t29:
+ * the MIB tables return plausible-looking garbage). The adapter is found by
+ * its MAC family prefix 02-54-39-38 (mac.go's macPrefix; the INF and
+ * provisioning both keep it). TWO consecutive mismatches trigger the repair,
+ * so one stale status read can never ask for a reboot.
+ *
+ * Repair: spawn T98SETUP.EXE hidden with -force and its own log
+ * (Logs\T98IPFIX.LOG). A Running backend skips auth instantly, so the child
+ * exits in seconds. The spawn is ASYNC -- the poller must not block -- with
+ * a 60 s kill deadline; success is judged by the child's own log lines.
+ * A written address means "reboot required" (98 binds it only at boot), so
+ * the user is asked to reboot now; yes calls ExitWindowsEx (the only
+ * shutdown API 9x has -- the same call t98setup's rebootNow makes).
+ *
+ * IPHLPAPI.DLL is resolved at RUNTIME (LoadLibrary/GetProcAddress), never
+ * linked: a machine without the DLL loses this one check instead of
+ * TS98WIN.EXE refusing to start at all (gate policy: unproven DLLs WARN,
+ * never FAIL). The struct below is the documented IP_ADAPTER_INFO layout,
+ * which t29 decoded byte-for-byte on this guest (one 640-byte record:
+ * Next an absolute pointer at 0, AddressLength 400, Address 404,
+ * IpAddressList at 428 with the address string at entry+4 -- i.e. the
+ * documented IP_ADDR_STRING). Sizes are compile-time pinned per the
+ * short-struct rule; the toolchain's own <iphlpapi.h> is NOT included
+ * (declare-what-you-use convention, and it drags in the MIB-table
+ * declarations known-broken on 98 that we must never call).
+ */
+#define IPFIXLOG_F INSTALL_DIR "\\Logs\\T98IPFIX.LOG"
+#define IPFIX_KILL_MS 60000
+
+typedef struct ts98_addr_string {
+    struct ts98_addr_string *Next;
+    CHAR IpAddress[16];
+    CHAR IpMask[16];
+    DWORD Context;
+} ts98_addr_string;
+
+typedef struct ts98_adapter_info {
+    struct ts98_adapter_info *Next;
+    DWORD ComboIndex;
+    CHAR  AdapterName[260];   /* t29: EMPTY on 98; Description carries the name */
+    CHAR  Description[132];
+    UINT  AddressLength;      /* offset 400 */
+    BYTE  Address[8];         /* offset 404 */
+    DWORD Index;              /* offset 412; only the low 16 bits are real on 98 */
+    UINT  Type;               /* offset 416 */
+    DWORD DhcpEnabled;
+    ts98_addr_string *CurrentIpAddress;
+    ts98_addr_string IpAddressList;    /* offset 428; address string at +4 */
+    ts98_addr_string GatewayList;
+    ts98_addr_string DhcpServer;
+    WINBOOL HaveWins;
+    ts98_addr_string PrimaryWinsServer;
+    ts98_addr_string SecondaryWinsServer;
+    DWORD LeaseObtained;
+    DWORD LeaseExpires;
+} ts98_adapter_info;
+
+/* the t29-measured single-record size; a short struct here would make the
+ * OS write past our buffer */
+typedef char ts98_adapter_info_pin[(sizeof(ts98_adapter_info) == 640) ? 1 : -1];
+typedef char ts98_addr_string_pin[(sizeof(ts98_addr_string) == 40) ? 1 : -1];
+
+static int    g_ipMismatch = 0;   /* consecutive adapter/node IP mismatches */
+static int    g_ipFixAsked = 0;   /* repair ran this session; a still-stale
+                                     adapter re-triggers on the next launch */
+static int    g_ipFixNoDll = 0;   /* IPHLPAPI unavailable: detection off for good */
+static int    g_ipFixListed = 0;  /* one-time enumeration dump for observability */
+static int    g_ipFixAuto  = 0;   /* Run-key presence before the repair; T98SETUP
+                                     rewrites the Run key unconditionally, so the
+                                     user's autostart choice is restored after */
+static HANDLE g_hIpFix     = NULL;/* the repair child, while it runs */
+static DWORD  g_ipFixAt    = 0;   /* tick at spawn */
+
+typedef ULONG(WINAPI *ts98_gai_fn)(void *, PULONG);
+
+/* GetAdaptersInfo by runtime resolution. Both the plain and the 9x stdcall
+ * decorated export names are tried, so this works whichever one IPHLPAPI.DLL
+ * carries (Go's LazyDLL resolved the plain name on the guest -- win9x #25 --
+ * but a C GetProcAddress gets no decoration help for free). */
+static ts98_gai_fn ipfix_gai(void)
+{
+    static const CHAR *names[] = { "GetAdaptersInfo", "_GetAdaptersInfo@8" };
+    HMODULE dll;
+    int i;
+    ts98_gai_fn fn = NULL;
+    dll = GetModuleHandleA("iphlpapi.dll");
+    if (dll) {
+        for (i = 0; i < 2 && !fn; i++)
+            fn = (ts98_gai_fn)(void *)GetProcAddress(dll, names[i]);
+    }
+    if (!fn) {
+        dll = LoadLibraryA("iphlpapi.dll");
+        if (dll) {
+            for (i = 0; i < 2 && !fn; i++)
+                fn = (ts98_gai_fn)(void *)GetProcAddress(dll, names[i]);
+        }
+    }
+    return fn;
+}
+
+/* strict dotted-quad inside len bytes (a mis-located field must be rejected,
+ * not become an address -- win9x #25's rule) */
+static int ipfix_dotted(const CHAR *s, int len)
+{
+    int dots = 0, digits = 0, val = 0;
+    int i;
+    if (len < 7 || len > 15) return 0;
+    for (i = 0; i < len; i++) {
+        CHAR c = s[i];
+        if (c == '.') {
+            if (digits == 0) return 0;
+            if (val > 255) return 0;
+            dots++; digits = 0; val = 0;
+        } else if (c >= '0' && c <= '9') {
+            if (++digits > 3) return 0;
+            val = val * 10 + (c - '0');
+        } else {
+            return 0;
+        }
+    }
+    return dots == 3 && digits > 0 && val <= 255;
+}
+
+/* copy a bounded, NUL-terminated field out of the raw buffer */
+static int ipfix_field(CHAR *dst, int dstsz, const CHAR *src, int srclen)
+{
+    int n = 0;
+    while (n < srclen && n < dstsz - 1 && src[n]) { dst[n] = src[n]; n++; }
+    dst[n] = 0;
+    return n;
+}
+
+/* The ts98 adapter's bound IPv4, as a string (empty when the adapter is
+ * enumerated but holds no readable address). 1 when the adapter was found.
+ * The Next chain is walked with win9x #25's measured rules: Next is an
+ * ABSOLUTE pointer into our buffer (converted to an offset), sanity-bounded,
+ * and must make forward progress. */
+static int ipfix_adapter_ip(CHAR *out, int outsz)
+{
+    ts98_gai_fn gai = ipfix_gai();
+    CHAR *buf;
+    ULONG sz = 0, cap;
+    ULONG rc;
+    int off = 0, i;
+    CHAR ip[17];
+
+    out[0] = 0;
+    if (g_ipFixNoDll) return 0;
+    if (!gai) {
+        g_ipFixNoDll = 1;
+        blog("ipfix: GetAdaptersInfo unavailable - stale-IP check disabled");
+        return 0;
+    }
+    rc = gai(NULL, &sz);   /* the documented size probe */
+    if (rc != 0 && rc != ERROR_BUFFER_OVERFLOW) {
+        blog("ipfix: size probe rc=%lu", (unsigned long)rc);
+        return 0;
+    }
+    if (sz == 0 || sz > 65536) return 0;
+    buf = (CHAR *)malloc(sz);
+    if (!buf) return 0;
+    cap = sz;
+    rc = gai(buf, &cap);
+    if (rc != 0) {
+        blog("ipfix: GetAdaptersInfo rc=%lu", (unsigned long)rc);
+        free(buf);
+        return 0;
+    }
+    for (i = 0; i < 32 && off >= 0 && off + 468 <= (int)cap; i++) {
+        ts98_adapter_info *pai = (ts98_adapter_info *)(buf + off);
+        DWORD next = 0;
+        int noff;
+        if (!g_ipFixListed) {   /* one-time dump: which adapters do we see? */
+            CHAR m[24]; int mi;
+            CHAR aip[17];
+            int alen = (int)pai->AddressLength;
+            if (alen > 8) alen = 8;
+            for (mi = 0; mi < alen; mi++)
+                wsprintfA(m + mi * 3, "%02X%s", pai->Address[mi],
+                          mi + 1 < alen ? "-" : "");
+            ipfix_field(aip, sizeof(aip), pai->IpAddressList.IpAddress,
+                        (int)sizeof(pai->IpAddressList.IpAddress));
+            blog("ipfix: enum: mac=%s ip=%s", m, aip);
+        }
+        if (pai->AddressLength == 6 &&
+            pai->Address[0] == 0x02 && pai->Address[1] == 0x54 &&
+            pai->Address[2] == 0x39 && pai->Address[3] == 0x38) {
+            ipfix_field(ip, sizeof(ip), pai->IpAddressList.IpAddress,
+                        (int)sizeof(pai->IpAddressList.IpAddress));
+            if (ip[0] && !ipfix_dotted(ip, (int)strlen(ip))) ip[0] = 0;
+            free(buf);
+            if (!g_ipFixListed) {
+                g_ipFixListed = 1;
+                blog("ipfix: ts98 adapter found, holds %s", ip[0] ? ip : "(no IP)");
+            }
+            snprintf(out, outsz, "%s", ip);
+            return 1;
+        }
+        memcpy(&next, buf + off, 4);
+        if (!next) break;
+        noff = (int)((int)next - (int)(INT_PTR)buf);
+        if (noff <= off) break;   /* no forward progress: stop */
+        off = noff;
+    }
+    if (!g_ipFixListed && cap >= 4) {
+        g_ipFixListed = 1;
+        blog("ipfix: enumeration done, no ts98-family adapter seen");
+    }
+    free(buf);
+    return 0;
+}
+
+/* read the repair child's log (small, bounded) for success detection */
+static void ipfix_read_log(CHAR *dst, int dstsz)
+{
+    FILE *f = fopen(IPFIXLOG_F, "rb");
+    if (!f) { dst[0] = 0; return; }
+    dstsz--;
+    {
+        size_t n = fread(dst, 1, (size_t)dstsz, f);
+        dst[n] = 0;
+    }
+    fclose(f);
+}
+
+static void ipfix_start(HWND hwnd)
+{
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    CHAR args[512];
+
+    blog("ipfix: adapter/node IP mismatch twice - running T98SETUP repair");
+    DeleteFileA(IPFIXLOG_F);   /* a stale log from a past run must not read as success */
+    g_ipFixAuto = run_ts98_exists();
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    /* console child of a GUI process: STARTF_USESHOWWINDOW/SW_HIDE is the
+     * measured way to keep its console off screen (g98#82; same construction
+     * as su_run_netconf). No std handles: the child's output is its log. */
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    memset(&pi, 0, sizeof(pi));
+    wsprintfA(args, "\"%s\" -force -out \"%s\"", SETUP_EXE, IPFIXLOG_F);
+    if (!CreateProcessA(SETUP_EXE, args, NULL, NULL, FALSE, CREATE_NEW_CONSOLE,
+                        NULL, INSTALL_DIR, &si, &pi)) {
+        blog("ipfix: T98SETUP spawn failed err=%lu", (unsigned long)GetLastError());
+        g_ipFixAsked = 1;
+        return;
+    }
+    CloseHandle(pi.hThread);
+    g_hIpFix = pi.hProcess;   /* polled from WM_TIMER; never blocked on */
+    g_ipFixAt = GetTickCount();
+    g_ipMismatch = 0;
+}
+
+static void ipfix_finish(HWND hwnd)
+{
+    CHAR log[8192];
+    int wrote = 0, noop = 0;
+    ipfix_read_log(log, sizeof(log));
+    if (strstr(log, "adapter IP written")) wrote = 1;
+    else if (strstr(log, "LIVE stack does not hold it")) wrote = 1; /* registry
+            already had the right address; only the boot-time bind is missing */
+    else if (strstr(log, "NO reboot needed")) noop = 1;
+
+    /* T98SETUP rewrites the Run key unconditionally; if the user had
+     * autostart OFF, put their choice back. */
+    if (!g_ipFixAuto && run_ts98_exists()) run_ts98_del();
+    g_ipFixAsked = 1;
+
+    if (wrote) {
+        blog("ipfix: repair wrote the adapter IP; reboot required");
+        if (MessageBoxA(hwnd,
+                "TS98 wrote this machine's current tailnet IP to the "
+                "TS98 virtual adapter.\r\n\r\n"
+                "Windows binds the adapter's address at boot, so TS98 "
+                "must restart before the new address takes effect.\r\n\r\n"
+                "Restart now?",
+                "TS98", MB_YESNO | MB_ICONINFORMATION) == IDYES) {
+            blog("ipfix: user chose to reboot now");
+            ExitWindowsEx(0x00000002 /* EWX_REBOOT */, 0);
+        }
+    } else if (noop) {
+        blog("ipfix: repair found nothing to write; no reboot needed");
+    } else {
+        blog("ipfix: repair did not report success; log: %.160s", log);
+        MessageBoxA(hwnd,
+                "TS98 found that the virtual adapter no longer holds this "
+                "node's tailnet IP and tried to repair it, but the repair "
+                "did not complete.\r\n\r\n"
+                "See Logs\\T98IPFIX.LOG, then restart TS98.",
+                "TS98", MB_OK | MB_ICONERROR);
+    }
+}
+
+/* One tick of detect-and-repair, from the tray poller. */
+static void ipfix_tick(HWND hwnd)
+{
+    CHAR aip[46];
+
+    if (g_hIpFix) {
+        if (WaitForSingleObject(g_hIpFix, 0) == WAIT_TIMEOUT) {
+            if (GetTickCount() - g_ipFixAt > IPFIX_KILL_MS) {
+                TerminateProcess(g_hIpFix, 1);
+                CloseHandle(g_hIpFix);
+                g_hIpFix = NULL;
+                g_ipFixAsked = 1;
+                blog("ipfix: T98SETUP still running after %lu ms - terminated",
+                     (unsigned long)IPFIX_KILL_MS);
+                MessageBoxA(hwnd,
+                        "The TS98 address repair did not finish in time.\r\n"
+                        "Restart TS98 to try again.",
+                        "TS98", MB_OK | MB_ICONERROR);
+            }
+            return;
+        }
+        CloseHandle(g_hIpFix);
+        g_hIpFix = NULL;
+        ipfix_finish(hwnd);
+        return;
+    }
+
+    if (g_ipFixAsked) return;
+    /* connected, classified, and no setup/auth dialog open: the wizard runs
+     * its own netconf pass when it completes (su_run_netconf), so we stay
+     * out of its way. */
+    if (g_state != 1 || !g_ip[0] || !g_suClassified) return;
+    if ((g_hSetup && IsWindow(g_hSetup)) || (g_hAuth && IsWindow(g_hAuth)))
+        return;
+
+    if (!ipfix_adapter_ip(aip, sizeof(aip))) return;   /* not enumerated: nothing to compare */
+    if (aip[0] && strcmp(aip, g_ip) == 0) {
+        if (g_ipMismatch) blog("ipfix: adapter IP converged (%s)", aip);
+        g_ipMismatch = 0;
+        return;
+    }
+    if (++g_ipMismatch >= 2) {
+        blog("ipfix: adapter holds %s, node holds %s, twice - repairing",
+             aip[0] ? aip : "(no IP)", g_ip);
+        ipfix_start(hwnd);
+    } else {
+        blog("ipfix: adapter holds %s, node holds %s (1/2)",
+             aip[0] ? aip : "(no IP)", g_ip);
+    }
+}
+
 static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     /* Explorer restarting broadcasts TaskbarCreated; assume every icon we
@@ -4939,6 +5296,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             /* Starting / NoState / unparsed: undetermined, re-check next tick */
         }
+        ipfix_tick(hwnd);   /* g98#120: stale adapter IP detect/repair */
         return 0;
     }
 
