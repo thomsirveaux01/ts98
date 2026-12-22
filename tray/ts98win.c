@@ -208,6 +208,7 @@ static CHAR  g_backend[24] = ""; /* the daemon's backendState, from the last /st
  * until the next launch. */
 static int   g_suClassified = 0;
 static int   g_suDismissed  = 0;
+static DWORD g_suReShowAt   = 0;   /* g98#124: last re-show attempt tick */
 static void  show_setup(void);   /* g98#122: toggle_connect may open it */
 static int   setup_needed(void); /* g98#122: toggle_connect's auth gate */
 static int   g_exit = 0;     /* a peer carries "exitNode":true (g98#80) */
@@ -299,6 +300,16 @@ static int poll_status(void)
             char *v = bs + 16, *e = strchr(v, '"');
             int l = e ? (int)(e - v) : 0;
             if (l > (int)sizeof(g_backend) - 1) l = (int)sizeof(g_backend) - 1;
+            /* g98#124: log every CHANGE of the verdict the wizard gate reads
+             * -- win2k-ts98 2026-12-22: wizard never shown, and with the
+             * value unlogged there was no way to tell NeedsLogin from
+             * Stopped from anything else in the log. */
+            if (l != (int)strlen(g_backend) || memcmp(g_backend, v, l) != 0) {
+                CHAR nv[24];
+                memcpy(nv, v, l);
+                nv[l] = 0;
+                blog("poll: backendState '%s' -> '%s'", g_backend, nv);
+            }
             memcpy(g_backend, v, l);
             g_backend[l] = 0;
         }
@@ -3611,6 +3622,12 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
         }
         return 0;
+    case WM_PAINT: {
+        /* g98#124 diagnostics: first paints of the process, capped */
+        static int npaint = 0;
+        if (npaint < 3) { npaint++; blog("setup: WM_PAINT #%d", npaint); }
+        return DefWindowProcA(hwnd, msg, wp, lp);
+    }
     case WM_CLOSE:
         DestroyWindow(hwnd);
         return 0;
@@ -3850,7 +3867,14 @@ static void show_setup(void)
                         WS_CHILD, 200, SU_IMG_H + 3 * SU_GAP + 64, 100, 26,
                         g_hSetup, (HMENU)IDA_SU_CONT, GetModuleHandleA(NULL), NULL);
     SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
-    blog("setup dialog shown");
+    /* g98#124 diagnostics: the W2K "created but not on screen" case needs
+     * the window's actual geometry and mapped state in the log. */
+    {   RECT wr;
+        GetWindowRect(g_hSetup, &wr);
+        blog("setup dialog shown: rect (%ld,%ld)-(%ld,%ld) visible=%d",
+             wr.left, wr.top, wr.right, wr.bottom,
+             (int)IsWindowVisible(g_hSetup));
+    }
 }
 
 /* Show one tab's controls: 0 = Settings, 1 = Accounts, 2 = About. The
@@ -5558,6 +5582,37 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     show_setup();
             }
             /* Starting / NoState / unparsed: undetermined, re-check next tick */
+        }
+        /* g98#124: keep coming back until authed. W2K measured 2026-12-22:
+         * the wizard is created ("setup dialog shown" in the log) and then
+         * is simply not on screen, with no destroy logged; the one-shot
+         * above leaves the machine with no way to auth. While the backend
+         * says NeedsLogin, re-show whenever the window is gone -- throttled
+         * to one attempt per 30 s. An in-run dismissal still holds until
+         * the next launch. */
+        if (g_suClassified && !g_suDismissed && g_daemon &&
+            !strcmp(g_backend, "NeedsLogin") &&
+            GetTickCount() - g_suReShowAt >= 30000) {
+            int alive = g_hSetup && IsWindow(g_hSetup);
+            /* a user minimize is a deliberate "not now", not breakage */
+            int minimized = alive &&
+                (GetWindowLongA(g_hSetup, GWL_STYLE) & WS_MINIMIZE) != 0;
+            int shown = alive && IsWindowVisible(g_hSetup) && !minimized;
+            if ((!alive || !shown) && !minimized) {
+                g_suReShowAt = GetTickCount();
+                if (alive) {
+                    RECT wr;
+                    GetWindowRect(g_hSetup, &wr);
+                    blog("setup: re-show (alive but hidden, rect "
+                         "(%ld,%ld)-(%ld,%ld))", wr.left, wr.top,
+                         wr.right, wr.bottom);
+                    ShowWindow(g_hSetup, SW_SHOWNORMAL);
+                    SetForegroundWindow(g_hSetup);
+                } else {
+                    blog("setup: re-show (window gone, still NeedsLogin)");
+                    show_setup();
+                }
+            }
         }
         ipfix_tick(hwnd);   /* g98#120: stale adapter IP detect/repair */
         return 0;
