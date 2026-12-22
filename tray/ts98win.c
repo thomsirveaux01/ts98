@@ -78,6 +78,8 @@
 #define IDA_SU_CLOSE    316 /* first-run setup: Close button (g98#102) */
 #define IDA_SEARCH      317 /* main-window sidebar search box (2026-12-18) */
 #define IDA_CONNECT     318 /* disconnected view's Connect button (2026-12-21) */
+#define IDA_IPFIXLOG    330 /* repair-failed modal: View Log (g98#122) */
+#define IDA_IPFIXRELAUNCH 331 /* repair-failed modal: Relaunch TS98 (g98#122) */
 #define IDA_SU_CONT     321 /* first-run setup: page-1 Continue button (g98#111) */
 #define IDA_SEND      323   /* detail-pane Send File button (g98#118) */
 #define IDA_SU_FINISH   322 /* first-run setup: page-3 Finish button (g98#113) */
@@ -206,6 +208,8 @@ static CHAR  g_backend[24] = ""; /* the daemon's backendState, from the last /st
  * until the next launch. */
 static int   g_suClassified = 0;
 static int   g_suDismissed  = 0;
+static void  show_setup(void);   /* g98#122: toggle_connect may open it */
+static int   setup_needed(void); /* g98#122: toggle_connect's auth gate */
 static int   g_exit = 0;     /* a peer carries "exitNode":true (g98#80) */
 /* sized so the tooltip's worst case fits szTip[64]:
  * "ts98 - " (7) + tailnet (31+NUL) + " (connected, exit node)" (23) + NUL */
@@ -627,6 +631,18 @@ static void spawn_node(void) { spawn_node_in(active_dir()); }
  * unpausing it. */
 static void toggle_connect(void)
 {
+    /* g98#122: connecting on a machine that has not authed shows the setup
+     * wizard instead of silently POSTing /up at a daemon with no profile --
+     * nothing visible happened before (human 2026-12-22). A missing state
+     * file or the daemon's own NeedsLogin verdict both mean "not set up";
+     * an explicit Connect click overrides a mid-run dismissal. */
+    if (setup_needed() || !strcmp(g_backend, "NeedsLogin")) {
+        blog("connect: not authed - showing setup instead of toggling");
+        g_suClassified = 0;
+        g_suDismissed  = 0;
+        show_setup();
+        return;
+    }
     if (g_state == 1) {
         post_down();       /* node offline, daemon stays up; the poll
                             * flips the icon within 5 s */
@@ -3137,13 +3153,18 @@ static void su_note(const CHAR *msg)
 /* g98#116: page-1a verdict lines. The screen is only SHOWN for the two
  * failure cases (human 2026-12-21: a healthy machine must never see it,
  * not even a flash). */
+/* g98#122: human copy 2026-12-22. NOTE: the not-installed line names an
+ * Install button that arrives with the automatic driver install (phase C);
+ * until then the button does not exist on the page. */
 #define SU_MSG_NOTINSTALLED \
-    "The TS98 virtual adapter is not installed. Install the " \
-    "driver first (Network applet), then click Continue."
+    "TS98 needs a virtual networking adapter installed to connect to " \
+    "your tailnet. Click the Install button to install the driver " \
+    "before continuing."
 #define SU_MSG_NOTRUNNING \
-    "The TS98 adapter is installed but is not responding. Check " \
-    "Device Manager for an error on the ts98 adapter, fix it, " \
-    "then click Continue."
+    "TS98 needs a virtual networking adapter installed to connect to " \
+    "your tailnet. The driver is installed on your system, but the " \
+    "adapter is not responding. Try restarting your computer, or " \
+    "reinstalling the driver."
 
 /* g98#116: is the adapter LOADED, not just installed? Installed is a
  * registry fact; loaded shows up where the IP stack sees it: ipconfig /all.
@@ -4401,6 +4422,9 @@ static void show_about(int tab)
 #define LOG_BAR 30   /* the bottom strip's height */
 
 #define LOG_PATH   INSTALL_DIR "\\Logs\\TS98D.LOG"
+/* the file the viewer tails; show_log_at() re-points it (g98#122: the
+ * repair-failed modal's View Log shows T98IPFIX.LOG here) */
+static const CHAR *g_logPath = LOG_PATH;
 #define LOG_TIMER  2
 #define LOG_MS     2000
 #define LOG_SEED   (32 * 1024)   /* tail shown at open/re-seed */
@@ -4439,7 +4463,7 @@ static void log_append_converted(const CHAR *raw, int n)
 
 static void log_seed(void)
 {
-    FILE *f = fopen(LOG_PATH, "rb");
+    FILE *f = fopen(g_logPath, "rb");
     CHAR buf[LOG_SEED + 2];
     long size, start;
     int n;
@@ -4465,7 +4489,7 @@ static void log_poll(void)
     CHAR buf[LOG_CHUNK + 2];
     int n;
     if (!g_hLogEdit) return;
-    f = fopen(LOG_PATH, "rb");
+    f = fopen(g_logPath, "rb");
     if (!f) return;
     fseek(f, 0, SEEK_END);
     size = ftell(f);
@@ -4522,16 +4546,23 @@ static LRESULT CALLBACK log_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
-static void show_log(void)
+/* path==NULL keeps the daemon log. A different path while the window is
+ * already open re-targets the same window and re-seeds it (g98#122). */
+static void show_log_at(const CHAR *path)
 {
     WNDCLASSA wc;
     HINSTANCE hm = GetModuleHandleA(NULL);
 
     if (g_hLog && IsWindow(g_hLog)) {
+        if (path && strcmp(path, g_logPath)) {
+            g_logPath = path;
+            log_seed();
+        }
         ShowWindow(g_hLog, SW_SHOWNORMAL);
         SetForegroundWindow(g_hLog);
         return;
     }
+    if (path) g_logPath = path;
     memset(&wc, 0, sizeof(wc));
     wc.lpfnWndProc   = log_wndproc;
     wc.hInstance     = hm;
@@ -4618,6 +4649,8 @@ static void show_log(void)
     log_seed();
     SetTimer(g_hLog, LOG_TIMER, LOG_MS, NULL);
 }
+
+static void show_log(void) { show_log_at(NULL); }
 
 /* ---- Sidebar right-click (human 2026-12-18): a stock LISTBOX never reports
  * right-clicks (no NM_RCLICK, no WM_CONTEXTMENU — those are comctl ListView
@@ -5281,6 +5314,94 @@ static void ipfix_start(HWND hwnd)
     g_ipMismatch = 0;
 }
 
+/* g98#122: the repair-failed dialog. Owns a modal message loop like the
+ * setup window does; returns IDA_IPFIXLOG, IDA_IPFIXRELAUNCH, or 0 when
+ * dismissed via the close box. */
+static INT_PTR g_ipfixDlgRet;
+static HWND    g_hIpfixDlg;
+
+static LRESULT CALLBACK ipfixfail_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDA_IPFIXLOG || LOWORD(wp) == IDA_IPFIXRELAUNCH) {
+            g_ipfixDlgRet = LOWORD(wp);
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        break;
+    case WM_CLOSE:
+        g_ipfixDlgRet = 0;
+        DestroyWindow(hwnd);
+        return 0;
+    }
+    return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+static int ipfix_fail_modal(HWND owner)
+{
+    WNDCLASSA wc;
+    MSG msg;
+    RECT rc;
+    HWND dlg, txt;
+    HFONT f;
+    DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME;
+
+    g_ipfixDlgRet = 0;
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc   = ipfixfail_wndproc;
+    wc.hInstance     = GetModuleHandleA(NULL);
+    wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    wc.lpszClassName = "Ts98IpfixFail";
+    RegisterClassA(&wc);   /* duplicate registration is harmless (1410) */
+    f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+
+    /* client 340x116: text block on top, the two buttons below */
+    rc.left = 0; rc.top = 0; rc.right = 340; rc.bottom = 116;
+    AdjustWindowRectEx(&rc, style, FALSE, 0);
+    dlg = CreateWindowExA(0, "Ts98IpfixFail", "TS98", style,
+                          0, 0, rc.right - rc.left, rc.bottom - rc.top,
+                          NULL, NULL, GetModuleHandleA(NULL), NULL);
+    if (!dlg) {
+        blog("ipfix modal create failed err=%lu", (unsigned long)GetLastError());
+        return 0;
+    }
+    txt = CreateWindowExA(0, "STATIC",
+            "Your tailnet IP address has changed. TS98 was unable to "
+            "update the IP address on the virtual networking adapter. "
+            "Please try restarting the app.",
+            WS_CHILD | WS_VISIBLE | SS_LEFT, 16, 14, 308, 52,
+            dlg, NULL, GetModuleHandleA(NULL), NULL);
+    SendMessageA(txt, WM_SETFONT, (WPARAM)f, TRUE);
+    CreateWindowExA(0, "BUTTON", "View Log", WS_CHILD | WS_VISIBLE,
+                    54, 78, 110, 24, dlg, (HMENU)IDA_IPFIXLOG,
+                    GetModuleHandleA(NULL), NULL);
+    CreateWindowExA(0, "BUTTON", "Relaunch TS98", WS_CHILD | WS_VISIBLE,
+                    176, 78, 110, 24, dlg, (HMENU)IDA_IPFIXRELAUNCH,
+                    GetModuleHandleA(NULL), NULL);
+
+    /* center on screen (same choice as the setup window), then run the
+     * modal loop with the owner disabled */
+    {   int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+        MoveWindow(dlg, (sw - (rc.right - rc.left)) / 2,
+                       (sh - (rc.bottom - rc.top)) / 2,
+                       rc.right - rc.left, rc.bottom - rc.top, TRUE);
+    }
+    g_hIpfixDlg = dlg;
+    EnableWindow(owner, FALSE);
+    ShowWindow(dlg, SW_SHOWNORMAL);
+    SetForegroundWindow(dlg);
+    while (GetMessageA(&msg, NULL, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageA(&msg);
+        if (!IsWindow(dlg)) break;
+    }
+    g_hIpfixDlg = NULL;
+    EnableWindow(owner, TRUE);
+    return (int)g_ipfixDlgRet;
+}
+
 static void ipfix_finish(HWND hwnd)
 {
     CHAR log[8192];
@@ -5299,10 +5420,9 @@ static void ipfix_finish(HWND hwnd)
     if (wrote) {
         blog("ipfix: repair wrote the adapter IP; reboot required");
         if (MessageBoxA(hwnd,
-                "TS98 wrote this machine's current tailnet IP to the "
-                "TS98 virtual adapter.\r\n\r\n"
-                "Windows binds the adapter's address at boot, so TS98 "
-                "must restart before the new address takes effect.\r\n\r\n"
+                "Your tailnet IP address has changed. To update the "
+                "virtual networking adapter, you will need to restart "
+                "your computer.\r\n\r\n"
                 "Restart now?",
                 "TS98", MB_YESNO | MB_ICONINFORMATION) == IDYES) {
             blog("ipfix: user chose to reboot now");
@@ -5312,12 +5432,39 @@ static void ipfix_finish(HWND hwnd)
         blog("ipfix: repair found nothing to write; no reboot needed");
     } else {
         blog("ipfix: repair did not report success; log: %.160s", log);
-        MessageBoxA(hwnd,
-                "TS98 found that the virtual adapter no longer holds this "
-                "node's tailnet IP and tried to repair it, but the repair "
-                "did not complete.\r\n\r\n"
-                "See Logs\\T98IPFIX.LOG, then restart TS98.",
-                "TS98", MB_OK | MB_ICONERROR);
+        /* g98#122: the old lone-OK box is now a dialog with the two
+         * actions the human specified (copy 2026-12-22). */
+        switch (ipfix_fail_modal(hwnd)) {
+        case IDA_IPFIXLOG:
+            blog("ipfix: user opened the repair log");
+            show_log_at(IPFIXLOG_F);
+            break;
+        case IDA_IPFIXRELAUNCH: {
+            CHAR self[MAX_PATH];
+            STARTUPINFOA si;
+            PROCESS_INFORMATION pi;
+            blog("ipfix: user chose relaunch");
+            /* the daemon stays up on purpose: the new instance's first
+             * poll finds port 41112 and attaches, so this swaps only the
+             * UI process */
+            GetModuleFileNameA(NULL, self, MAX_PATH);
+            memset(&si, 0, sizeof(si));
+            si.cb = sizeof(si);
+            if (CreateProcessA(self, NULL, NULL, NULL, FALSE, 0, NULL,
+                               INSTALL_DIR, &si, &pi)) {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            } else {
+                blog("ipfix: relaunch spawn failed err=%lu",
+                     (unsigned long)GetLastError());
+            }
+            tray_remove(hwnd);
+            DestroyWindow(hwnd);   /* WM_DESTROY -> PostQuitMessage */
+            break;
+        }
+        default:
+            break;
+        }
     }
 }
 
