@@ -335,12 +335,20 @@ type Target struct {
 
 	// KeyPath is the full HKLM path, for messages and for a human verifying.
 	KeyPath string
+
+	// GUID, when non-empty, marks an NT target (netconf_nt.go): KeyPath is then
+	// the Tcpip\Parameters\Interfaces key and the 9x instance fields above are
+	// unused. 9x targets never set it, so every 9x code path stays as it was.
+	GUID string
 }
 
 // RegFrom names the DLL(s) the registry API came from, which on 98 is not one.
 func RegFrom() string { return reg.from }
 
 func (t *Target) String() string {
+	if t.GUID != "" {
+		return fmt.Sprintf("NT interface %s (adapter %q)", t.GUID, t.AdapterDesc)
+	}
 	return fmt.Sprintf("Class\\NetTrans\\%s (adapter %q mac %s, Class\\Net\\%s, Enum\\Root\\Net\\%s, binding MSTCP\\%04d via Driver pointer)",
 		t.NetTransInst, t.AdapterDesc, t.AdapterMAC, t.ClassNetInst, t.EnumInst, t.MstcpInst)
 }
@@ -498,6 +506,9 @@ func mstcpFamily() ([]string, error) {
 
 // Find resolves the chain. It reads nothing and changes nothing.
 func Find() (*Target, error) {
+	if IsNT() {
+		return findNT() // Windows 2000 and later: netconf_nt.go
+	}
 	if err := openReg(); err != nil {
 		return nil, err
 	}
@@ -565,6 +576,9 @@ func Find() (*Target, error) {
 
 // Read returns the current IPAddress and IPMask on the target key.
 func (t *Target) Read() (ip, mask string, err error) {
+	if t.GUID != "" {
+		return t.ntRead() // NT target: netconf_nt.go
+	}
 	if err := openReg(); err != nil {
 		return "", "", err
 	}
@@ -691,6 +705,9 @@ func Apply(ip, mask string, force bool, logf func(string, ...interface{})) (*Tar
 		if logf != nil {
 			logf(f, a...)
 		}
+	}
+	if IsNT() {
+		return applyNT(ip, mask, force, log) // Windows 2000 and later: netconf_nt.go
 	}
 	t, err := Find()
 	if err != nil {

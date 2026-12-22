@@ -194,7 +194,7 @@ func main() {
 			finish(r, 1)
 		}
 	}
-	r.f("adapter IP written. Windows 9x binds it only at boot: REBOOT REQUIRED.")
+	r.f("adapter IP written. Windows binds this only at boot: REBOOT REQUIRED.")
 	if *doReboot {
 		rebootNow(r)
 	} else {
