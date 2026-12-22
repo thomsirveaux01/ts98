@@ -3263,7 +3263,7 @@ static int su_adapter_running(void)
  * the welcome page carries the hero image above the header (SU_H1) and the
  * window re-sizes and re-centers on every page switch. */
 #define SU_W  500
-#define SU_H  334
+#define SU_H  296   /* page 2; 334 -> 296 when the URL box went 4 lines -> 2 */
 /* page-1 stack (g98#121, layout per human 2026-12-22): image flush to the
  * client top/left/right (embedded 500 wide -- wider than any client width
  * these frames leave -- so the frame clips a few pixels of sky instead of
@@ -3779,15 +3779,19 @@ static void show_setup(void)
                         WS_CHILD, 16, 12, 468, 52, g_hSetup, NULL,
                         GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuP2[0], WM_SETFONT, (WPARAM)f, TRUE);
+    /* Full-window-width and two lines tall (was 468x74, four lines): the
+     * wide box lets a login URL sit on one line with room to spare, and the
+     * shorter box lifts everything below -- Close included -- back up. The
+     * window shrinks with it via SU_H; the URL never needed the extra rows. */
     g_hSuP2[1] = g_hSuUrl = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT",
                         "(waiting for the address from Tailscale...)",
                         WS_CHILD | ES_MULTILINE | ES_READONLY |
                         ES_AUTOVSCROLL | ES_NOHIDESEL,
-                        16, 68, 468, 74, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
+                        8, 68, 484, 38, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuUrl, WM_SETFONT, (WPARAM)f, TRUE);
     /* g98#115: node name, auto-populated with the computer name */
     g_hSuP2[7] = CreateWindowExA(0, "STATIC", "Node name:",
-                        WS_CHILD, 16, 152, 76, 20, g_hSetup, NULL,
+                        WS_CHILD, 16, 114, 76, 20, g_hSetup, NULL,
                         GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuP2[7], WM_SETFONT, (WPARAM)f, TRUE);
     {
@@ -3797,30 +3801,30 @@ static void show_setup(void)
         GetComputerNameA(comp, &cl);
         g_hSuP2[8] = g_hSuNameEdit = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT",
                         comp, WS_CHILD | ES_AUTOHSCROLL,
-                        96, 150, 388, 24, g_hSetup, NULL,
+                        96, 112, 388, 24, g_hSetup, NULL,
                         GetModuleHandleA(NULL), NULL);
         SendMessageA(g_hSuNameEdit, WM_SETFONT, (WPARAM)f, TRUE);
     }
     g_hSuP2[2] = CreateWindowExA(0, "STATIC",
                         "You may also use an auth key. In the Tailscale console, navigate to\r\n"
                         "Settings, then Keys, then generate a new key.",
-                        WS_CHILD, 16, 184, 468, 30, g_hSetup, NULL,
+                        WS_CHILD, 16, 146, 468, 30, g_hSetup, NULL,
                         GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuP2[2], WM_SETFONT, (WPARAM)f, TRUE);
     g_hSuP2[3] = g_hSuKey = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "",
                         WS_CHILD | ES_AUTOHSCROLL,
-                        16, 218, 368, 24, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
+                        16, 180, 368, 24, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuKey, WM_SETFONT, (WPARAM)f, TRUE);
     g_hSuP2[4] = c = CreateWindowExA(0, "BUTTON", "Authenticate",
-                        WS_CHILD, 392, 217, 92, 26, g_hSetup,
+                        WS_CHILD, 392, 179, 92, 26, g_hSetup,
                         (HMENU)IDA_SU_KEY, GetModuleHandleA(NULL), NULL);
     SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
     g_hSuP2[5] = g_hSuStat = CreateWindowExA(0, "STATIC", "Starting the node...",
-                        WS_CHILD, 16, 250, 468, 32, g_hSetup, NULL,
+                        WS_CHILD, 16, 212, 468, 32, g_hSetup, NULL,
                         GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuStat, WM_SETFONT, (WPARAM)f, TRUE);
     g_hSuP2[6] = c = CreateWindowExA(0, "BUTTON", "Close",
-                        WS_CHILD, 200, 290, 100, 26, g_hSetup,
+                        WS_CHILD, 200, 252, 100, 26, g_hSetup,
                         (HMENU)IDA_SU_CLOSE, GetModuleHandleA(NULL), NULL);
     SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
 
