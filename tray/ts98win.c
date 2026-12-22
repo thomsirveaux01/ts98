@@ -209,6 +209,9 @@ static CHAR  g_backend[24] = ""; /* the daemon's backendState, from the last /st
 static int   g_suClassified = 0;
 static int   g_suDismissed  = 0;
 static DWORD g_suReShowAt   = 0;   /* g98#124: last re-show attempt tick */
+static int   g_suAdHdrH     = 24;  /* g98#127: measured adapter-page header height */
+static int   g_suAdClientH  = 0;   /* g98#127: adapter-page client height, from the same measurement */
+static int   g_suNoDaemon   = 0;   /* g98#127: consecutive polls with no daemon answering */
 static void  show_setup(void);   /* g98#122: toggle_connect may open it */
 static int   setup_needed(void); /* g98#122: toggle_connect's auth gate */
 static int   g_exit = 0;     /* a peer carries "exitNode":true (g98#80) */
@@ -1019,9 +1022,23 @@ static void down_view_sync(void)
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         InvalidateRect(g_hConnBtn, NULL, TRUE);   /* paint over any pane erase */
     }
-    if (g_hMenuOpts)
-        ModifyMenuA(g_hMenuOpts, 0, MF_BYPOSITION | MF_STRING,
-                    IDM_OPT_TOGGLE, g_state == 1 ? "Disconnect" : "Connect");
+    /* g98#127: on a machine that has not authed there is nothing to
+     * CONNECT to -- the click opens the wizard (toggle_connect's first
+     * branch), so the label says that instead of hanging (human 2026-12-22).
+     * !g_daemon counts too, measured on win2k-ts98 2026-12-22: a dead daemon
+     * leaves g_backend empty and an empty leftover state file makes
+     * setup_needed() lie -- and a daemon that never answers is exactly the
+     * case the wizard's own gate now handles. */
+    {
+        int unauth = setup_needed() || !strcmp(g_backend, "NeedsLogin") || !g_daemon;
+        if (g_hConnBtn)
+            SetWindowTextA(g_hConnBtn, unauth ? "Sign in" : "Connect");
+        if (g_hMenuOpts)
+            ModifyMenuA(g_hMenuOpts, 0, MF_BYPOSITION | MF_STRING,
+                        IDM_OPT_TOGGLE,
+                        g_state == 1 ? "Disconnect"
+                                     : (unauth ? "Sign in" : "Connect"));
+    }
     GetClientRect(g_hMain, &rc);
     down_layout(rc.right, rc.bottom);
 }
@@ -3154,9 +3171,43 @@ static int su_adapter_installed(void)
         }
         return 0;
     }
-    return RegOpenKeyExA(HKEY_LOCAL_MACHINE,
-            "SYSTEM\\CurrentControlSet\\Services\\Ts98Miniport",
-            0, KEY_READ, &h) == ERROR_SUCCESS;
+    /* g98#127: the SERVICE key is not the device. Measured on win2k-ts98
+     * 2026-12-22 (WMI probe): after the device was uninstalled, the
+     * Services\Ts98Miniport key remained -- state=Running at that -- while
+     * Win32_PnPEntity listed no ts98 device and ipconfig showed no adapter.
+     * A service-key check therefore called a removed driver "installed" and
+     * the wizard said "broken" on a clean machine. What the uninstall DOES
+     * remove is the network class instance key, so scan those for our
+     * description -- the NT twin of the 9x DeviceVxDs scan above. (The
+     * negative case is measured; the positive case -- device installed,
+     * key present -- is inference until the next driver reinstall.) */
+    {
+        for (i = 0; i < 64; i++) {
+            wsprintfA(name, "%04u", i);
+            wsprintfA(path,
+                "SYSTEM\\CurrentControlSet\\Control\\Class"
+                "\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\%s", name);
+            if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &h) != ERROR_SUCCESS)
+                continue;
+            len = sizeof(vxd);
+            if (RegQueryValueExA(h, "DriverDesc", NULL, &type,
+                    (LPBYTE)vxd, &len) == ERROR_SUCCESS &&
+                (type == REG_SZ || type == REG_EXPAND_SZ)) {
+                vxd[sizeof(vxd) - 1] = 0;
+                for (j = 0; vxd[j]; j++)
+                    up[j] = (CHAR)toupper((unsigned char)vxd[j]);
+                up[j] = 0;
+                if (strstr(up, "TS98")) {
+                    RegCloseKey(h);
+                    blog("setup: adapter class-key check: found (%s)", vxd);
+                    return 1;
+                }
+            }
+            RegCloseKey(h);
+        }
+        blog("setup: adapter class-key check: not found");
+        return 0;
+    }
 }
 
 static void su_note(const CHAR *msg)
@@ -3264,6 +3315,12 @@ static int su_adapter_running(void)
  * window re-sizes and re-centers on every page switch. */
 #define SU_W  500
 #define SU_H  296   /* page 2; 334 -> 296 when the URL box went 4 lines -> 2 */
+/* g98#127: the welcome and adapter pages share ONE geometry -- image, header
+ * slot, SU_TXT_H text area, button -- so switching between them never
+ * resizes the window (human 2026-12-22). g_suHdrSlot is the measured header
+ * height (the tallest of the three header strings), set in show_setup. */
+#define SU_TXT_H 40
+static int g_suHdrSlot = 30;
 /* page-1 stack (g98#121, layout per human 2026-12-22): image flush to the
  * client top/left/right (embedded 500 wide -- wider than any client width
  * these frames leave -- so the frame clips a few pixels of sky instead of
@@ -3271,10 +3328,9 @@ static int su_adapter_running(void)
  * header->subtitle, subtitle->button, and button->window bottom. */
 #define SU_IMG_H 375
 #define SU_GAP   16
-/* page 15 (the adapter-failure page) client height: image + header(24) +
- * note(40) + Continue(26), SU_GAP between each and at the bottom. Its
- * screenshot is the same 500x375 as the welcome art. */
-#define SU_AD_CLIENTH (SU_IMG_H + SU_GAP + 24 + SU_GAP + 40 + SU_GAP + 26 + SU_GAP)
+/* page 15 (the adapter-failure page) client height is g_suAdClientH: the
+ * header height is measured at creation (g98#127), so it cannot be a
+ * constant. Its screenshot is the same 500x375 as the welcome art. */
 /* provisional page-1 window height; the real one comes from su_fit_client
  * after the text rows are measured (see below). */
 #define SU_H1_EST 535
@@ -3306,16 +3362,18 @@ static void su_fit_client(HWND hwnd, int needH)
 /* g98#114/#116: page 1a — shown ONLY on a failure verdict, with the reason.
  * Installing the driver while the page is open needs no relaunch: every
  * Continue click re-runs the full check. */
-static void su_show_adapter_page(HWND hwnd, const CHAR *msg)
+static void su_show_adapter_page(HWND hwnd, const CHAR *hdr, const CHAR *msg)
 {
     CHAR path[260];
     HBITMAP hb;
     int i;
     for (i = 0; i < 4; i++) ShowWindow(g_hSuP1[i], SW_HIDE);
-    /* g98#121: the page grew to the welcome page's geometry -- image flush
-     * at the top, then header, note, Continue, all SU_GAP apart. */
-    su_size(hwnd, SU_AD_CLIENTH + 30);   /* provisional window height */
-    su_fit_client(hwnd, SU_AD_CLIENTH);
+    /* g98#127: the page shares the welcome page's geometry, so the window
+     * is already the right size; the fit call only fires if some earlier
+     * page left it a different height. g98#127: the header names the
+     * actual verdict (human 2026-12-22). */
+    SetWindowTextA(g_hSuAd[0], hdr);
+    su_fit_client(hwnd, g_suAdClientH);
     ShowWindow(g_hSuNote, SW_SHOWNORMAL);
     for (i = 0; i < 3; i++) ShowWindow(g_hSuAd[i], SW_SHOWNORMAL);
     su_note(msg);
@@ -3489,12 +3547,14 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                  * relaunch. */
                 if (!su_adapter_installed()) {
                     g_suPage = 15;
-                    su_show_adapter_page(hwnd, SU_MSG_NOTINSTALLED);
+                    su_show_adapter_page(hwnd, "Missing virtual adapter",
+                                         SU_MSG_NOTINSTALLED);
                     return 0;
                 }
                 if (su_adapter_running() == 0) {
                     g_suPage = 15;
-                    su_show_adapter_page(hwnd, SU_MSG_NOTRUNNING);
+                    su_show_adapter_page(hwnd, "Broken virtual adapter",
+                                         SU_MSG_NOTRUNNING);
                     return 0;
                 }
                 blog("setup: adapter healthy - auth page shown directly");
@@ -3737,30 +3797,43 @@ static void show_setup(void)
         RECT r;
         HDC dc = GetDC(NULL);
         HGDIOBJ old;
-        int hdrH, subH, yH, yS, yB;
+        int hdrH, hdrA1, hdrA2, subH, yH, yS, yB;
         const CHAR *subtxt =
             "An experimental Tailscale client for Windows 98 Second Edition, ME, and 2000.";
         old = SelectObject(dc, g_hSuHead);
         r.left = 0; r.top = 0; r.right = 468; r.bottom = 0;
         DrawTextA(dc, "Welcome to TS98", -1, &r, DT_CALCRECT | DT_CENTER);
         hdrH = r.bottom - r.top;
+        /* g98#127: one header slot sized for the tallest of the three
+         * header strings, shared by both pages */
+        r.left = 0; r.top = 0; r.right = 478; r.bottom = 0;
+        DrawTextA(dc, "Missing virtual adapter", -1, &r,
+                  DT_CALCRECT | DT_CENTER | DT_WORDBREAK);
+        hdrA1 = r.bottom - r.top;
+        DrawTextA(dc, "Broken virtual adapter", -1, &r,
+                  DT_CALCRECT | DT_CENTER | DT_WORDBREAK);
+        hdrA2 = r.bottom - r.top;
+        g_suHdrSlot = hdrH;
+        if (hdrA1 > g_suHdrSlot) g_suHdrSlot = hdrA1;
+        if (hdrA2 > g_suHdrSlot) g_suHdrSlot = hdrA2;
         old = SelectObject(dc, f);
         r.left = 0; r.top = 0; r.right = 420; r.bottom = 0;
         DrawTextA(dc, subtxt, -1, &r, DT_CALCRECT | DT_CENTER | DT_WORDBREAK);
         subH = r.bottom - r.top;
         SelectObject(dc, old);
         ReleaseDC(NULL, dc);
-        blog("setup: welcome text metrics hdr=%d sub=%d", hdrH, subH);
+        blog("setup: welcome text metrics hdr=%d sub=%d slot=%d",
+             hdrH, subH, g_suHdrSlot);
 
         yH = SU_IMG_H + SU_GAP;
-        yS = yH + hdrH + SU_GAP;
-        yB = yS + subH + SU_GAP;
+        yS = yH + g_suHdrSlot + SU_GAP;
+        yB = yS + SU_TXT_H + SU_GAP;
         g_hSuP1[0] = CreateWindowExA(0, "STATIC", "Welcome to TS98",
                             WS_CHILD | WS_VISIBLE | SS_CENTER, 16, yH, 468, hdrH,
                             g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
         SendMessageA(g_hSuP1[0], WM_SETFONT, (WPARAM)g_hSuHead, TRUE);
         g_hSuP1[1] = CreateWindowExA(0, "STATIC", subtxt,
-                            WS_CHILD | WS_VISIBLE | SS_CENTER, 40, yS, 420, subH,
+                            WS_CHILD | WS_VISIBLE | SS_CENTER, 40, yS, 420, SU_TXT_H,
                             g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
         SendMessageA(g_hSuP1[1], WM_SETFONT, (WPARAM)f, TRUE);
         g_hSuP1[2] = CreateWindowExA(0, "BUTTON", "Continue",
@@ -3856,21 +3929,35 @@ static void show_setup(void)
      * (g98#121): the Device Manager screenshot flush at the top, then
      * header, note and Continue stacked SU_GAP apart -- the same geometry
      * as the welcome page. ---- */
+    /* g98#127: SS_BITMAP is what makes a static PAINT an STM_SETIMAGE image;
+     * SS_REALSIZEIMAGE alone only sizes it. Measured on win2k-ts98 2026-12-22:
+     * the log said "adapter screenshot loaded" while the control showed bare
+     * button-face grey. The welcome static always carried SS_BITMAP, which is
+     * why only this page was blank. */
     g_hSuAd[1] = CreateWindowExA(0, "STATIC", "",
-                        WS_CHILD | SS_REALSIZEIMAGE, 0, 0, 500, SU_IMG_H,
+                        WS_CHILD | SS_BITMAP | SS_REALSIZEIMAGE, 0, 0, 500, SU_IMG_H,
                         g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
-    g_hSuAd[0] = CreateWindowExA(0, "STATIC", "TS98 virtual adapter",
-                        WS_CHILD | SS_CENTER, 16, SU_IMG_H + SU_GAP, 468, 24,
+    /* g98#127: the header slot and text area are the welcome page's; the
+     * client height computed here equals the welcome page's, so the
+     * welcome -> adapter switch never resizes. The header TEXT is set per
+     * verdict by su_show_adapter_page. */
+    g_suAdHdrH = g_suHdrSlot;
+    g_hSuAd[0] = CreateWindowExA(0, "STATIC", "Missing virtual adapter",
+                        WS_CHILD | SS_CENTER, 11, SU_IMG_H + SU_GAP, 478, g_suAdHdrH,
                         g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
-    SendMessageA(g_hSuAd[0], WM_SETFONT, (WPARAM)f, TRUE);
+    SendMessageA(g_hSuAd[0], WM_SETFONT, (WPARAM)g_hSuHead, TRUE);
     g_hSuNote = CreateWindowExA(0, "STATIC", "",
-                        WS_CHILD | SS_CENTER, 16, SU_IMG_H + 2 * SU_GAP + 24,
-                        468, 40, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
+                        WS_CHILD | SS_CENTER, 16,
+                        SU_IMG_H + 2 * SU_GAP + g_suAdHdrH,
+                        468, SU_TXT_H, g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuNote, WM_SETFONT, (WPARAM)f, TRUE);
     g_hSuAd[2] = c = CreateWindowExA(0, "BUTTON", "Continue",
-                        WS_CHILD, 200, SU_IMG_H + 3 * SU_GAP + 64, 100, 26,
+                        WS_CHILD, 200,
+                        SU_IMG_H + 3 * SU_GAP + g_suAdHdrH + SU_TXT_H, 100, 28,
                         g_hSetup, (HMENU)IDA_SU_CONT, GetModuleHandleA(NULL), NULL);
     SendMessageA(c, WM_SETFONT, (WPARAM)f, TRUE);
+    g_suAdClientH = SU_IMG_H + 4 * SU_GAP + g_suAdHdrH + SU_TXT_H + 28;
+    blog("setup: adapter page client h=%d slot=%d", g_suAdClientH, g_suHdrSlot);
     /* g98#124 diagnostics: the W2K "created but not on screen" case needs
      * the window's actual geometry and mapped state in the log. */
     {   RECT wr;
@@ -5587,6 +5674,21 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             /* Starting / NoState / unparsed: undetermined, re-check next tick */
         }
+        /* g98#127: a daemon that never answers cannot report NeedsLogin, so
+         * the gate above stays shut forever -- measured on win2k-ts98
+         * 2026-12-22 with the driver uninstalled: the daemon died at
+         * ts98tun.Open every spawn and the app sat silent with no wizard and
+         * no error UI. 12 silent ticks (60 s; a healthy daemon answers in
+         * ~20 s worst case here) classify as "no daemon" and show the setup
+         * flow, whose adapter check then lands on the right page. */
+        else if (!g_suClassified && !g_daemon) {
+            if (++g_suNoDaemon >= 12) {
+                g_suClassified = 1;
+                blog("setup: daemon silent 60 s - showing setup flow");
+                if (!g_suDismissed)
+                    show_setup();
+            }
+        }
         /* g98#124: keep coming back until authed. W2K measured 2026-12-22:
          * the wizard is created ("setup dialog shown" in the log) and then
          * is simply not on screen, with no destroy logged; the one-shot
@@ -5727,8 +5829,11 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                  * (no listener — that click cancels it); a paused daemon
                  * answers "Connect", because that click unpauses it */
                 AppendMenuA(hMenu, MF_STRING, IDT_DISCONN,
-                            (g_state == 1 || (g_pending && g_hNode && !g_daemon))
-                                ? "Disconnect" : "Connect");
+                            (setup_needed() || !strcmp(g_backend, "NeedsLogin") ||
+                             !g_daemon)
+                                ? "Sign in"
+                            : ((g_state == 1 || (g_pending && g_hNode && !g_daemon))
+                                ? "Disconnect" : "Connect"));
                 AppendMenuA(hMenu, MF_STRING, IDT_EXIT, "Exit");
             }
             /* bold via the default item — the same mechanism TightVNC uses
