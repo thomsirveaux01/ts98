@@ -1682,14 +1682,35 @@ static void start_send(void)
         return;
     }
     memset(&ofn, 0, sizeof(ofn));
-    ofn.lStructSize = sizeof(ofn);
+    /* g98#118 follow-up: 98's comdlg32 REJECTS the full 88-byte struct size
+     * with CDERR_STRUCTSIZE (1) and no dialog -- measured on ts98-dev
+     * 2026-12-22 with a probe EXE: size=88 -> instant fail, size=76 -> the
+     * dialog opens. The documented compatibility mechanism for this is the
+     * 4.00-era struct size; the dialog then simply does not touch the
+     * trailing pvReserved/dwReserved/FlagsEx fields. */
+    ofn.lStructSize = OPENFILENAME_SIZE_VERSION_400A;
     ofn.hwndOwner   = g_hDetail;
     ofn.lpstrFilter = "All files\0*.*\0\0";
     ofn.lpstrFile   = file;
     ofn.nMaxFile    = sizeof(file);
     ofn.Flags       = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY;
     ofn.lpstrTitle  = "Send a file to this node";
-    if (!GetOpenFileNameA(&ofn)) return;   /* Cancel closes the dialog */
+    {
+        /* g98#118 follow-up: measured a dead click (no dialog, no text);
+         * log the entry state and the dialog's return+error to find which
+         * step ends it. */
+        blog("send: click det=%d self=%d online=%d sid='%.8s'",
+             g_detIdx, (int)e->is_self, (int)e->online, e->stableID);
+        if (!GetOpenFileNameA(&ofn)) {
+            /* the common dialog reports through CommDlgExtendedError,
+             * not GetLastError (MS docs: Open and Save As dialog boxes) */
+            blog("send: dialog FAILED rc=0 err=%lu cderr=%lu",
+                 (unsigned long)GetLastError(),
+                 (unsigned long)CommDlgExtendedError());
+            return;   /* Cancel closes the dialog */
+        }
+        blog("send: dialog OK file='%s'", file);
+    }
     lstrcpynA(g_sendPath, file, sizeof(g_sendPath));
     b = strrchr(g_sendPath, '\\');
     lstrcpynA(g_sendName, b ? b + 1 : g_sendPath, sizeof(g_sendName));
