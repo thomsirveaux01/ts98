@@ -3153,13 +3153,12 @@ static void su_note(const CHAR *msg)
 /* g98#116: page-1a verdict lines. The screen is only SHOWN for the two
  * failure cases (human 2026-12-21: a healthy machine must never see it,
  * not even a flash). */
-/* g98#122: human copy 2026-12-22. NOTE: the not-installed line names an
- * Install button that arrives with the automatic driver install (phase C);
- * until then the button does not exist on the page. */
+/* g98#122: human copy 2026-12-22. Driver install stays manual (Have Disk
+ * from the staged C:\Program Files\TS98\DRIVER folder); automation is
+ * deferred to the setup.exe work, not the wizard. */
 #define SU_MSG_NOTINSTALLED \
-    "TS98 needs a virtual networking adapter installed to connect to " \
-    "your tailnet. Click the Install button to install the driver " \
-    "before continuing."
+    "Use the Add New Hardware Control Panel or the Device Manager to " \
+    "install the driver from the TS98 folder."
 #define SU_MSG_NOTRUNNING \
     "TS98 needs a virtual networking adapter installed to connect to " \
     "your tailnet. The driver is installed on your system, but the " \
