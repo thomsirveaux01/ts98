@@ -68,9 +68,8 @@ mkdir -p "$MEDIA/DRIVER/Win2K"
   cp "$DRIVER/TS98_NT.inf" "$MEDIA/DRIVER/Win2K/TS98_NT.inf"
   cp "$DRIVER_SYS" "$MEDIA/DRIVER/Win2K/TS98MIN.SYS"
 }
-# test-harness convenience: copied only when the staging dir carries one
-[ -f "$EXE_DIR/tightvnc-1.3.10-setup.exe" ] && \
-  cp "$EXE_DIR/tightvnc-1.3.10-setup.exe" "$MEDIA/"
+# No TightVNC on the media (human 2026-12-23): it was our test-harness
+# tool, not part of the product.
 
 # ---- notices -----------------------------------------------------------------
 
