@@ -9,7 +9,18 @@
  * dir. PROCESSENTRY32A = 9 DWORDs + szExeFile[260] = 296 bytes; the
  * &l4 struct member writes the total size into dwSize automatically.
  * szExeFile holds a FULL PATH on 9x (rules 10), so the directory is
- * stripped before a case-insensitive lstrcmpiA against the two names.
+ * stripped (StrCpy var str "" offset = the tail from offset on) before
+ * a case-insensitive lstrcmpiA against the two names.
+ *
+ * Every System::Call return is sentinel-guarded: each destination
+ * register is set to -7 first, and only a written return of exactly the
+ * expected value counts. Without this, a call that never wrote its
+ * register left the previous value in place -- and the strip walk's
+ * last StrCpy leaves $7 = "", which IntCmp reads as integer 0, i.e.
+ * "lstrcmpi says equal" -- a guaranteed false positive on the first
+ * process (measured on ts98-dev 2026-12-23: the gate reported the app
+ * running with nothing running).
+ *
  * Result lands in $AppRunning ("1"/"0"); the breadcrumb log line is
  * what pins down any future misread. History: the mutex/?e check did
  * not fire and the FindWindowA check fired with nothing running on
@@ -17,10 +28,13 @@
 Function ${CHKFN}
     StrCpy $AppRunning "0"
     System::Call '*(&l4,i,i,i,i,i,i,i,i,&t260)p.r2'
+    StrCpy $3 "-7"
     System::Call 'kernel32::CreateToolhelp32Snapshot(i 2, i 0)i.r3'
+    IntCmp $3 -7 procchk_done
     IntCmp $3 -1 procchk_done
+    StrCpy $4 "-7"
     System::Call 'kernel32::Process32First(i r3, i r2)i.r4'
-    IntCmp $4 0 procchk_done
+    IntCmp $4 1 procchk_loop procchk_done procchk_done
     procchk_loop:
         System::Call '*$2(i,i,i,i,i,i,i,i,i,&t260 .r5)'
         /* strip the directory: walk $6 past every backslash */
@@ -36,13 +50,17 @@ Function ${CHKFN}
             StrCpy $5 $5 "" $6
             Goto procchk_scan
         procchk_scanned:
+        StrCpy $7 "-7"
         System::Call 'kernel32::lstrcmpiA(t $5, t "TS98WIN.EXE") i.r7'
-        IntCmp $7 0 procchk_found
+        IntCmp $7 0 procchk_found procchk_cmp2 procchk_cmp2
+        procchk_cmp2:
+        StrCpy $7 "-7"
         System::Call 'kernel32::lstrcmpiA(t $5, t "TS98.EXE") i.r7'
-        IntCmp $7 0 procchk_found
+        IntCmp $7 0 procchk_found procchk_next procchk_next
+        procchk_next:
+        StrCpy $4 "-7"
         System::Call 'kernel32::Process32Next(i r3, i r2)i.r4'
-        IntCmp $4 0 procchk_done
-        Goto procchk_loop
+        IntCmp $4 1 procchk_loop procchk_done procchk_done
     procchk_found:
         StrCpy $AppRunning "1"
     procchk_done:

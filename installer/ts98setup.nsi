@@ -103,8 +103,10 @@ install_gate_top:
     StrCmp $AppRunning "1" 0 install_gate_prompt
     Goto install_gate_done
 install_gate_prompt:
-    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "TS98 is still running.$\r$\n$\r$\n$\r$\nExit TS98 (tray icon, then Exit) and click OK to continue, or Cancel to abort the install." IDCANCEL
-    IntCmp $0 2 0 install_gate_top install_gate_abort
+    ; NSIS 2's MessageBox does NOT set $0 -- it jumps to the label named
+    ; after the button id (Docs flowcontrol: "[return_check jumpto]").
+    ; Reading $0 here compared a stale value and looped forever.
+    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "TS98 is still running.$\r$\n$\r$\n$\r$\nExit TS98 (tray icon, then Exit) and click OK to continue, or Cancel to abort the install.$\r$\n$\r$\nIf no TS98 tray icon is visible, a TS98 process may still be running in the background -- restart the computer and run this installer again." /SD IDCANCEL IDOK install_gate_top IDCANCEL install_gate_abort
 install_gate_abort:
     Abort
 install_gate_done:
@@ -199,8 +201,8 @@ uninstall_gate_top:
     StrCmp $AppRunning "1" 0 uninstall_gate_prompt
     Goto uninstall_gate_done
 uninstall_gate_prompt:
-    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "TS98 is still running.$\r$\n$\r$\n$\r$\nExit TS98 (tray icon, then Exit) and click OK to continue, or Cancel to abort the uninstall." IDCANCEL
-    IntCmp $0 2 0 uninstall_gate_top uninstall_gate_abort
+    ; NSIS 2 MessageBox label-jump form (see the install gate note).
+    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "TS98 is still running.$\r$\n$\r$\n$\r$\nExit TS98 (tray icon, then Exit) and click OK to continue, or Cancel to abort the uninstall.$\r$\n$\r$\nIf no TS98 tray icon is visible, a TS98 process may still be running in the background -- restart the computer and run the uninstaller again." /SD IDCANCEL IDOK uninstall_gate_top IDCANCEL uninstall_gate_abort
 uninstall_gate_abort:
     Abort
 uninstall_gate_done:
