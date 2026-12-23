@@ -42,10 +42,16 @@
 /* ---- setupx interface (16-bit) ---------------------------------------- */
 
 typedef unsigned short  RETERR;           /* 16-bit int; OK == 0          */
-typedef unsigned short  HKEY16;           /* 16-bit registry handle        */
+/* setupx handles are 32-bit VALUES even in 16-bit code: measured off
+ * SETUPX.DLL 2026-12-23 -- SURegCloseKey is `retf 4` and forwards [bp+6]
+ * as a dword; DiCreateDevRegKey stores its result through *lphk with
+ * `mov dword ptr es:[bx]`. Wine's spec marks both SU* stubs, so its 'word'
+ * widths there are guesses; the DLL is the authority. */
+typedef unsigned long   HKEYSX;           /* setupx registry handle        */
 
 #define RET_OK            0
-#define HKLM16            0x8002          /* 16-bit HKLM handle            */
+#define HKLMSX            0x80000002UL    /* HKLM; the DLL writes this dword
+                                           * into lpdi->hRegKey itself.     */
 #define DIREG_DEV         0x00000001
 #define REG_SZ_V          1
 
@@ -53,6 +59,7 @@ typedef unsigned short  HKEY16;           /* 16-bit registry handle        */
  * headers say so explicitly for the setupx-only flag DI_NOSYNCPROCESSING). */
 #define DIF_INSTALLDEVICE 0x00000002
 #define DI_NOVCP          0x00000008
+#define DI_NOFILECOPY     0x00000010
 #define DI_QUIETINSTALL   0x00800000
 
 /* Known RETERR base: the 500-range is the ERR_DI_* enum. */
@@ -71,7 +78,12 @@ typedef struct _DEVICE_INFO {
     struct _DEVICE_INFO __far *lpNextDi;
     char                    szDescription[LINE_LEN_];
     unsigned long           dnDevnode;
-    HKEY16                  hRegKey;
+    HKEYSX                  hRegKey;      /* 4 bytes: the DLL writes HKLM as
+                                           * `mov dword ptr es:[bx+0x10a],
+                                           * 0x80000002`. A 2-byte field here
+                                           * made the struct 696 vs the DLL's
+                                           * cbSize 698 and shifted every later
+                                           * field 2 bytes low. */
     char                    szRegSubkey[MAX_DEVNODE_ID_];
     char                    szClassName[MAX_CLASS_NAME_];
     unsigned long           Flags;
@@ -145,8 +157,14 @@ typedef RETERR (__far PASCAL *FN_DICREATEDEVINFO)(LPLPDEVICE_INFO lplpdi,
         char __far *szRegSubkey, char __far *szClass,
         unsigned short hwndPar);
 typedef RETERR (__far PASCAL *FN_DICREATEDEVREGKEY)(DEVICE_INFO __far *lpdi,
-        HKEY16 __far *lphk, unsigned short w3, char __far *szSect,
+        HKEYSX __far *lphk, unsigned short w3, char __far *szSect,
         unsigned short wType);
+/* DiGetClassDevs: enumerate a class's installed instances (Wine spec 304:
+ * ptr str word word). Used to answer "did the instance materialize?" with a
+ * live before/after count instead of guessing from DiCallClassInstaller's
+ * return code. */
+typedef RETERR (__far PASCAL *FN_DIGETCLASSDEVS)(LPLPDEVICE_INFO lplpdi,
+        char __far *szClass, unsigned short hwndPar, unsigned short wFlags);
 typedef RETERR (__far PASCAL *FN_DIBUILDCOMPATLIST)(DEVICE_INFO __far *lpdi);
 typedef RETERR (__far PASCAL *FN_DISELECTDEVICE)(DEVICE_INFO __far *lpdi);
 typedef RETERR (__far PASCAL *FN_DICALLCLASSINSTALLER)(unsigned short wFctn,
@@ -159,14 +177,22 @@ typedef RETERR (__far PASCAL *FN_DIDELETEDEVREGKEY)(DEVICE_INFO __far *lpdi,
  * at all (only ADVAPI32.DLL, which a 16-bit LoadLibrary cannot serve), and
  * the working reference installer -- SoftEther's vpn16.c, the source of our
  * INF's flow, built against the 98 DDK inc16 headers -- writes CompatibleIDs
- * with SURegSetValueEx and closes the key with SURegCloseKey. Export names
- * and argument shapes cross-checked against Wine's setupx.dll16.spec:
- * SURegSetValueEx (word str long long ptr long), the SUReg* family PASCAL
- * like the Di* family. Return is ERROR_SUCCESS semantics (0 = ok), not RETERR. */
-typedef long  (__far PASCAL *FN_SUREGSETVALUEEX)(HKEY16 hkey, char __far *szValue,
-        unsigned short wRes, unsigned long dwType,
+ * with SURegSetValueEx and closes the key with SURegCloseKey. Widths measured
+ * off the real exports 2026-12-23, NOT Wine's spec (both are unimplemented
+ * stubs there, so its widths are guesses): SURegSetValueEx ends in
+ * `retf 0x18` (24 bytes) and reads hkey/dwReserved/dwType/cbData as dwords;
+ * SURegCloseKey is `retf 4`. PASCAL like the Di* family. Return is
+ * ERROR_SUCCESS semantics (0 = ok), not RETERR.
+ *
+ * Return is 16-BIT (AX only), measured on ts98-dev 2026-12-23: a `long`
+ * typedef read 977469440 (0x3A430000) from SURegSetValueEx while AX was 0 --
+ * 0x3A430000 is in no error table (Win32 codes are < 16 bits, ERR_DI starts
+ * at 500), and the sibling SURegCloseKey on the same path returned a clean
+ * 0: the high word is whatever DX happened to hold. Compare AX only. */
+typedef unsigned short (__far PASCAL *FN_SUREGSETVALUEEX)(HKEYSX hkey,
+        char __far *szValue, unsigned long wRes, unsigned long dwType,
         unsigned char __far *pData, unsigned long cbData);
-typedef long  (__far PASCAL *FN_SUREGCLOSEKEY)(HKEY16 hkey);
+typedef unsigned short (__far PASCAL *FN_SUREGCLOSEKEY)(HKEYSX hkey);
 
 /* ---- small helpers --------------------------------------------------------
  * Small-model shape, matching the proven 16-bit installers: all strings we
@@ -241,6 +267,7 @@ static void logline(char *fmt, ...)
 static FN_DIINSTALLCLASS        pDiInstallClass;
 static FN_DICREATEDEVINFO       pDiCreateDeviceInfo;
 static FN_DICREATEDEVREGKEY     pDiCreateDevRegKey;
+static FN_DIGETCLASSDEVS        pDiGetClassDevs;
 static FN_DIBUILDCOMPATLIST     pDiBuildCompatDrvList;
 static FN_DISELECTDEVICE        pDiSelectDevice;
 static FN_DICALLCLASSINSTALLER  pDiCallClassInstaller;
@@ -281,6 +308,11 @@ static int resolveAll(void)
             GetProcAddress(hSetupx, "DiCreateDevRegKey");
     if (pDiCreateDevRegKey == NULL) { RESOLVE_LOG_NULL("DiCreateDevRegKey"); ok = 0; }
     else RESOLVE_LOG_OK("DiCreateDevRegKey");
+
+    pDiGetClassDevs = (FN_DIGETCLASSDEVS)
+            GetProcAddress(hSetupx, "DiGetClassDevs");
+    if (pDiGetClassDevs == NULL) { RESOLVE_LOG_NULL("DiGetClassDevs"); ok = 0; }
+    else RESOLVE_LOG_OK("DiGetClassDevs");
 
     pDiBuildCompatDrvList = (FN_DIBUILDCOMPATLIST)
             GetProcAddress(hSetupx, "DiBuildCompatDrvList");
@@ -338,6 +370,36 @@ static int cmdStage(char __far *szInf)
     return r == RET_OK;
 }
 
+/* Enumerate a class's installed instances and log one line each; returns
+ * the count (or -1). Called before and after the install so the log shows
+ * whether the instance materialized, whatever DiCallClassInstaller returns. */
+static int logClassDevs(const char *tag, char __far *szClass)
+{
+    DEVICE_INFO __far *lp = NULL;
+    RETERR e;
+    int n = 0;
+
+    if (pDiGetClassDevs == NULL)
+        return -1;
+    e = pDiGetClassDevs(&lp, szClass, 0, 0);
+    if (e != RET_OK) {
+        logline("enum %s: DiGetClassDevs -> %u", tag, (unsigned)e);
+        return -1;
+    }
+    while (lp != NULL && n < 32) {
+        char szD[48];
+        int j = 0;
+        for (; j < 47 && lp->szDescription[j] != '\0'; j++)
+            szD[j] = lp->szDescription[j];
+        szD[j] = '\0';
+        logline("enum %s: [%d] %s", tag, n, szD);
+        n++;
+        lp = lp->lpNextDi;
+    }
+    logline("enum %s: count=%d", tag, n);
+    return n;
+}
+
 static int cmdInstall(char __far *szInf, char __far *szDeviceId)
 {
     char szInfN[260];
@@ -345,7 +407,7 @@ static int cmdInstall(char __far *szInf, char __far *szDeviceId)
     char __far szNet[8];
     char __far szCompat[32];
     DEVICE_INFO __far *lpdi = NULL;
-    HKEY16 hKeyTmp;
+    HKEYSX hKeyTmp;                 /* 4-byte slot: the DLL stores through it */
     RETERR r;
 
     fstrcpyNear(szInfN, szInf);
@@ -353,6 +415,7 @@ static int cmdInstall(char __far *szInf, char __far *szDeviceId)
     fstrcpyFar(szNet, "Net");
     fstrcpyFar(szCompat, "CompatibleIDs");
     logline("install: inf=%s deviceid=%s", szInfN, szDevN);
+    logClassDevs("net-before", szNet);
 
     r = pDiInstallClass(szInf, 0);
     logline("install: DiInstallClass -> %lu", (unsigned long)r);
@@ -386,19 +449,19 @@ static int cmdInstall(char __far *szInf, char __far *szDeviceId)
         return 0;
     }
 
-    lpdi->hRegKey = HKLM16;
+    lpdi->hRegKey = HKLMSX;
     fstrcpyFar(lpdi->szRegSubkey, "Enum\\Network\\Net\\Temp");
 
     r = pDiCreateDevRegKey(lpdi, &hKeyTmp, 0, NULL, DIREG_DEV);
-    logline("install: DiCreateDevRegKey -> %lu (hkey %04X)",
-            (unsigned long)r, (unsigned)hKeyTmp);
+    logline("install: DiCreateDevRegKey -> %lu (hkey %08lX)",
+            (unsigned long)r, (unsigned long)hKeyTmp);
     if (r != RET_OK)
         return 0;
 
     r = pSURegSetValueEx(hKeyTmp, szCompat, 0, REG_SZ_V,
             (unsigned char __far *)szDeviceId,
             (unsigned long)fstrlen_(szDevN) + 1);
-    logline("install: SURegSetValueEx CompatibleIDs -> %ld", r);
+    logline("install: SURegSetValueEx CompatibleIDs -> %u", (unsigned)r);
     if (r != 0)
         return 0;
 
@@ -407,8 +470,8 @@ static int cmdInstall(char __far *szInf, char __far *szDeviceId)
 
     /* SoftEther's cleanup position: close the Temp key and delete it once
      * the compat list is built, before device selection. */
-    logline("install: SURegCloseKey -> %ld",
-            (long)pSURegCloseKey(hKeyTmp));
+    logline("install: SURegCloseKey -> %u",
+            (unsigned)pSURegCloseKey(hKeyTmp));
     logline("install: DiDeleteDevRegKey(DIREG_DEV) -> %lu",
             (unsigned long)pDiDeleteDevRegKey(lpdi, DIREG_DEV));
     lpdi->hRegKey = 0;
@@ -422,10 +485,16 @@ static int cmdInstall(char __far *szInf, char __far *szDeviceId)
             return 0;
     }
 
-    lpdi->Flags |= (DI_NOVCP | DI_QUIETINSTALL);
+    lpdi->Flags |= (DI_NOVCP | DI_NOFILECOPY | DI_QUIETINSTALL);
     r = pDiCallClassInstaller(DIF_INSTALLDEVICE, lpdi);
     logline("install: DiCallClassInstaller(DIF_INSTALLDEVICE, "
             "flags %08lX) -> %lu", lpdi->Flags, (unsigned long)r);
+    /* Measured ts98-dev 2026-12-23: the return code is NOT the outcome --
+     * DiCallClassInstaller returned 414 on every completed run while
+     * DiGetClassDevs showed the instance appearing (count 7 -> 8, a new
+     * "ts98 Virtual Network Adapter" in the list). 414 is unidentified but
+     * non-fatal; judge the install by the instance list, not this code. */
+    logClassDevs("net-after", szNet);
 
     pDiDestroyDeviceInfoList(lpdi);
     return r == RET_OK;
