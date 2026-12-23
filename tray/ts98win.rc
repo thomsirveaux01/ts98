@@ -1,3 +1,5 @@
+/* ID 1 = the Explorer file icon: shell picks the lowest icon-group ID */
+1 ICON "ts98app32.ico"
 100 ICON "ts98icon.ico"
 101 ICON "ts98icon-off.ico"
 102 ICON "ts98app32.ico"
