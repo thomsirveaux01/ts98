@@ -4320,7 +4320,6 @@ static void show_about(int tab)
     CHAR *p;
     HFONT f;
     static HFONT abBold = NULL;   /* the About page's bold face, built once */
-    static HFONT abEdit = NULL;   /* GUI font, 2px taller lines (human 2026-12-23) */
     TCITEMA ti;
 
     if (g_hAbout && IsWindow(g_hAbout)) {
@@ -4430,19 +4429,13 @@ static void show_about(int tab)
             SendMessageA(g_hAbVV[i], WM_SETFONT, (WPARAM)f, TRUE);
         }
     }
-    if (!abEdit) {
-        /* line padding inside an EDIT is font-driven, so the looser spacing
-         * the human asked for is a slightly taller line box */
-        LOGFONTA lf;
-        GetObjectA(f, sizeof(lf), &lf);
-        lf.lfHeight -= 2;
-        abEdit = CreateFontIndirectA(&lf);
-    }
+    /* the taller-line experiment (human 2026-12-23) looked bad and is gone;
+     * the block renders in the plain GUI font as before */
     g_hAbText = CreateWindowExA(0, "EDIT", txt,
                            WS_CHILD | WS_VISIBLE |
                            ES_MULTILINE | ES_READONLY | ES_NOHIDESEL,
                            16, 142, 348, 198, hwnd, NULL, GetModuleHandleA(NULL), NULL);
-    SendMessageA(g_hAbText, WM_SETFONT, (WPARAM)abEdit, TRUE);
+    SendMessageA(g_hAbText, WM_SETFONT, (WPARAM)f, TRUE);
 
     /* Settings page (hidden until the tab is chosen) */
     g_hStAuto = CreateWindowExA(0, "BUTTON", "Start TS98 when Windows starts",
