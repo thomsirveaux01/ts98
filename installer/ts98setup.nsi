@@ -1,18 +1,26 @@
 /* ts98setup.nsi -- the win9x installer (setup.exe), built with makensis
- * (ANSI, NSIS 3, in the cross container). NSIS's Unicode build cannot run
- * on 9x; the Linux package is ANSI-only, which is exactly right.
+ * 2.51 (ANSI stub) in the cross container. NSIS 3's stubs carry Unicode-era
+ * W-API internals that fault at startup on 9x (measured 2026-12-23: GPF in
+ * the /NCRC parser on ts98-dev); NSIS 2 is the ANSI line the NSIS project
+ * itself names for 9x installers. It also runs on 2K/XP.
  *
  * What it does (human requirements, 2026-12-23):
  *   - copies the app to C:\Program Files\TS98 (user-changeable)
  *   - installs or updates the virtual network adapter driver by running
- *     TS98DRV.EXE (the 16-bit SETUPX helper) -- checked by default
+ *     TS98DRV.EXE (the 16-bit SETUPX helper) -- always; the adapter is
+ *     required for the app to function, so there is no checkbox (human
+ *     2026-12-23)
  *   - Desktop and Start-menu shortcuts -- checked by default
  *   - offers to restart at the end (SHExitWindowsEx, measured exported by
  *     the guest's SHELL32.DLL 2026-12-23; 2 = reboot)
  *
- * Upgrade-in-place note: stop TS98 first (tray -> Exit). A running
- * TS98WIN.EXE holds its own file and the copy will fail on the sharing
- * violation; the installer does not try to guess window state.
+ * Upgrade-in-place: the installer refuses to run over a live installation
+ * -- TS98WIN.EXE holds its own file and the copy fails on the sharing
+ * violation. Detection is the app's single-instance mutex
+ * ("Ts98TraySingleton"), which covers the tray-only state (the main
+ * window is hidden, not destroyed, when minimized to tray). Tray Exit
+ * also asks the daemon to stop; a short settle wait covers the daemon
+ * releasing TS98.EXE.
  *
  * Build (container): makensis -DSRCDIR=... ts98setup.nsi
  * The media contents come from the deploy98 staging folder (SRCDIR). */
@@ -37,10 +45,10 @@ InstallDirRegKey HKLM "Software\TS98" "InstallDir"
 Caption "TS98 Setup"
 BrandingText "TS98 1.0.0"
 
-Var DrvChk
 Var DeskChk
 Var StartChk
 Var DrvResult
+Var AppRunning
 
 Page directory
 Page custom OptionsPageCreate OptionsPageLeave
@@ -53,15 +61,11 @@ Function OptionsPageCreate
     ${NSD_CreateLabel} 0 0 100% 24u "Choose the extra steps for this install."
     Pop $R0
 
-    ${NSD_CreateCheckbox} 0 30u 100% 12u "Install the TS98 virtual network adapter (recommended)"
-    Pop $DrvChk
-    ${NSD_Check} $DrvChk
-
-    ${NSD_CreateCheckbox} 0 48u 100% 12u "Create a Desktop shortcut"
+    ${NSD_CreateCheckbox} 0 30u 100% 12u "Create a Desktop shortcut"
     Pop $DeskChk
     ${NSD_Check} $DeskChk
 
-    ${NSD_CreateCheckbox} 0 66u 100% 12u "Create a Start menu shortcut"
+    ${NSD_CreateCheckbox} 0 48u 100% 12u "Create a Start menu shortcut"
     Pop $StartChk
     ${NSD_Check} $StartChk
 
@@ -69,12 +73,6 @@ Function OptionsPageCreate
 FunctionEnd
 
 Function OptionsPageLeave
-    ${NSD_GetState} $DrvChk $R0
-    ${If} $R0 == ${BST_CHECKED}
-      StrCpy $DrvChk "1"
-    ${Else}
-      StrCpy $DrvChk "0"
-    ${EndIf}
     ${NSD_GetState} $DeskChk $R0
     ${If} $R0 == ${BST_CHECKED}
       StrCpy $DeskChk "1"
@@ -89,7 +87,32 @@ Function OptionsPageLeave
     ${EndIf}
 FunctionEnd
 
+/* Is TS98 alive? The app's own single-instance mutex is the signal:
+ * CreateMutexA on an existing name returns a handle and sets
+ * ERROR_ALREADY_EXISTS (183). Result lands in $AppRunning ("1"/"0"). */
+Function CheckAppRunning
+    StrCpy $AppRunning "0"
+    System::Call 'kernel32::CreateMutexA(i 0, i 0, p "Ts98TraySingleton") i .r0 ?e'
+    Pop $1                              ; GetLastError
+    System::Call 'kernel32::CloseHandle(i $0)'
+    StrCmp $1 183 0 +2
+    StrCpy $AppRunning "1"
+FunctionEnd
+
 Section "TS98"
+    ; Refuse to install over a running copy (see header note).
+    ${Do}
+        Call CheckAppRunning
+        ${If} $AppRunning != "1"
+        ${ExitDo}
+        ${EndIf}
+        MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "TS98 is still running.$\r$\n$\r$\n$\r$\nExit TS98 (tray icon, then Exit) and click OK to continue, or Cancel to abort the install." IDCANCEL
+        Abort
+    ${Loop}
+    ; The app's Exit asks the daemon to stop; give it a moment to release
+    ; TS98.EXE before the copy reaches it.
+    Sleep 2500
+
     SetOutPath "$INSTDIR"
     File "${SRCDIR}\TS98.EXE"
     File "${SRCDIR}\TS98WIN.EXE"
@@ -113,17 +136,16 @@ Section "TS98"
     WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\TS98" \
         "UninstallString" '"$INSTDIR\Uninstall TS98.exe"'
 
-    ${If} $DrvChk == "1"
-        DetailPrint "Installing the TS98 virtual network adapter..."
-        /* 16-bit helper, silent; exit 0 = sequence completed. The INF and
-         * the source folder travel together; srcdir is the copy engine's
-         * source disk 1 (the INF carries no embedded path by design). */
-        ExecWait '"$INSTDIR\TS98DRV.EXE" "$INSTDIR\DRIVER\TS98_9X.inf" "$INSTDIR\DRIVER"' $DrvResult
-        CopyFiles /SILENT "C:\TS98DRV.LOG" "$INSTDIR\Logs\TS98DRV.LOG"
-        ${If} $DrvResult != 0
-            MessageBox MB_ICONEXCLAMATION \
-                "The adapter install returned $DrvResult.$\r$\nSee $INSTDIR\Logs\TS98DRV.LOG for the stage log."
-        ${EndIf}
+    DetailPrint "Installing the TS98 virtual network adapter..."
+    /* 16-bit helper, silent; exit 0 = sequence completed. The helper
+     * derives the copy engine's source folder from the INF's own path
+     * (the INF carries no embedded path by design); passing it as a
+     * second argument was measured lossy through NTVDM 2026-12-23. */
+    ExecWait '"$INSTDIR\TS98DRV.EXE" "$INSTDIR\DRIVER\TS98_9X.inf"' $DrvResult
+    CopyFiles /SILENT "C:\TS98DRV.LOG" "$INSTDIR\Logs\TS98DRV.LOG"
+    ${If} $DrvResult != 0
+        MessageBox MB_ICONEXCLAMATION \
+            "The adapter install returned $DrvResult.$\r$\nSee $INSTDIR\Logs\TS98DRV.LOG for the stage log."
     ${EndIf}
 
     ${If} $DeskChk == "1"

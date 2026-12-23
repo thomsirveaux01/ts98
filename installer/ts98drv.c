@@ -22,7 +22,13 @@
  * Usage:  TS98DRV.EXE "C:\path\TS98_9X.inf" ["C:\path\to\srcdir"]
  *   srcdir = folder holding the .sys the INF copies (registered as the
  *   copy engine's source disk 1 -- the INF deliberately carries no
- *   embedded path, so an unattended installer must supply it).
+ *   embedded path, so an unattended installer must supply it). When the
+ *   second argument is absent, srcdir defaults to the INF's own folder:
+ *   the INF and the .sys ship together by design. Measured 2026-12-23:
+ *   a second quoted argument with spaces did NOT survive the NSIS
+ *   ExecWait -> NTVDM -> WinMain path (the helper saw only the INF, the
+ *   LDD registration was skipped, and the copy engine raised the
+ *   labeled-disk Insert Disk prompt), so one argument is the contract.
  *
  * Exit code: 0 = the sequence completed; 1 = a stage failed hard. The
  * DiCallClassInstaller return code alone is NOT the verdict: measured on
@@ -455,6 +461,29 @@ static char *nextTok(char *p, char *dst, int max)
  * would come off the 1k heap. */
 static char __far g_szInf[260];
 
+/* Default srcdir = the INF's own folder. "C:\DIR\F.inf" -> "C:\DIR";
+ * a drive-root INF ("C:\F.inf") keeps "C:\" (a bare "C:" would mean the
+ * copy engine's current directory on C:, not the root). */
+static void deriveSrcDir(char *inf, char *src, int max)
+{
+    char *p = inf + fstrlen_(inf);
+    int n;
+
+    while (p > inf && p[-1] != '\\')
+        p--;
+    if (p == inf) {              /* no separator: no folder part */
+        src[0] = '\0';
+        return;
+    }
+    n = (int)(p - inf) + 1;      /* through and including the separator */
+    if (n > 3)
+        n--;                     /* drop it, except for a drive root "C:\" */
+    if (n > max - 1)
+        n = max - 1;
+    memcpy(src, inf, n);
+    src[n] = '\0';
+}
+
 /* Watcom's 16-bit parser is strict C89: every declaration must precede the
  * first statement of the block. Own WinMain so the CRT's defwin wrapper
  * (visible default window) is never pulled in. */
@@ -483,14 +512,19 @@ int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
         szLine[n] = fp[n];
     szLine[n] = '\0';
 
+    logline("cmdline=[%s]", szLine);
     p = szLine;
     inf = nextTok(p, szInf, (int)sizeof(szInf));
     if (inf != NULL) p = inf;
     src = nextTok(p, szSrc, (int)sizeof(szSrc));
-    logline("cmdline=[%s]", inf ? szInf : "");
     if (inf == NULL) {
         logline("usage: TS98DRV <inf-path> [srcdir]");
         return 1;
+    }
+    if (src == NULL) {
+        deriveSrcDir(szInf, szSrc, (int)sizeof(szSrc));
+        src = szSrc;
+        logline("srcdir derived from inf path: [%s]", szSrc);
     }
 
     if (!resolveAll()) {
