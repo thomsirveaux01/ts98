@@ -345,7 +345,16 @@ static int cmdInstall(char *szInf, char *szDeviceId)
  * environment (see header comment). */
 
 
-void main(void)
+/* Own WinMain: with only main() defined, the CRT links its defwin wrapper
+ * (bld/clib/defwin/c/wmain.c -> DefaultWinMain) which opens the visible
+ * "Open Watcom Windows Application" default window instead of just running
+ * main (observed on ts98-dev 2026-12-23). A real 16-bit app supplies
+ * WinMain, and then the defwin wrapper is never pulled in. */
+/* Watcom's 16-bit parser is strict C89: every declaration must precede
+ * the first statement of the block, so no statement here to "use" the
+ * parameters; their unused warnings are expected and harmless. */
+int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
+        LPSTR lpszCmdLine, int nCmdShow)
 {
     char szInf[260];
     char szDev[260];
@@ -366,13 +375,13 @@ void main(void)
         logline("usage: set TS98P_CMD=check|stage|install "
                 "(+ TS98P_INF, TS98P_DEV) then run TS98PRB16");
         if (hLog >= 0) _lclose(hLog);
-        return;
+        return 1;
     }
 
     if (!resolveAll()) {
         logline("resolve: FAILED");
         if (hLog >= 0) _lclose(hLog);
-        return;
+        return 1;
     }
     logline("resolve: all exports present");
 
@@ -392,4 +401,5 @@ void main(void)
     logline("ts98prb16 end, result=%d", result);
     if (hLog >= 0)
         _lclose(hLog);
+    return result;
 }
