@@ -165,8 +165,10 @@ __declspec(dllimport) HINSTANCE WINAPI ShellExecuteA(HWND, LPCSTR, LPCSTR,
 static HICON g_icon_live, g_icon_off, g_icon_exit;
 static HICON g_dot_live, g_dot_off;   /* 8x8 status dots; NULL -> hand-drawn fallback */
 static CHAR  g_menuStatus[128] = ""; /* WM_MEASUREITEM has no menu handle; the status text is kept here for sizing */
-static HICON g_hIconApp = NULL;   /* main window icon (32x32), loaded in WinMain */
-static HICON g_hIconSm  = NULL;   /* title bar / taskbar small icon (16x16) */
+static HICON g_hIconApp = NULL;   /* 32x32: About page only; the Explorer file
+                                     icon comes from the rc's group-ID-1 icon */
+static HICON g_hIconSm  = NULL;   /* every window icon: title bar, taskbar,
+                                     Alt+Tab (16x16, human 2026-12-23) */
 static int   g_state = -1;   /* -1 unknown, 0 offline, 1 live */
 static CHAR  g_backend[24] = ""; /* the daemon's backendState, from the last /status */
 /* g98#102 first-run classification state: the daemon creates tailscaled.state
@@ -4996,10 +4998,10 @@ static void open_main_window(void)
             return;
         }
         /* native 16x16 in the title bar / taskbar button */
-        if (g_hIconSm)
+        if (g_hIconSm) {
             SendMessageA(g_hMain, WM_SETICON, ICON_SMALL, (LPARAM)g_hIconSm);
-        if (g_hIconApp)
-            SendMessageA(g_hMain, WM_SETICON, ICON_BIG, (LPARAM)g_hIconApp);
+            SendMessageA(g_hMain, WM_SETICON, ICON_BIG, (LPARAM)g_hIconSm);
+        }
         /* the search box (human 2026-12-18); WM_SIZE parks it at the
          * sidebar's bottom. ES_MULTILINE is load-bearing: the format-rect
          * messages that inset the text past the magnifier are processed only
@@ -5487,10 +5489,10 @@ static int ipfix_fail_modal(HWND owner)
                     GetModuleHandleA(NULL), NULL);
         SendMessageA(b1, WM_SETFONT, (WPARAM)f, TRUE);
         SendMessageA(b2, WM_SETFONT, (WPARAM)f, TRUE);
-        if (g_hIconSm)
+        if (g_hIconSm) {
             SendMessageA(dlg, WM_SETICON, ICON_SMALL, (LPARAM)g_hIconSm);
-        if (g_hIconApp)
-            SendMessageA(dlg, WM_SETICON, ICON_BIG, (LPARAM)g_hIconApp);
+            SendMessageA(dlg, WM_SETICON, ICON_BIG, (LPARAM)g_hIconSm);
+        }
     }
 
     /* center on screen (same choice as the setup window), then run the
@@ -6005,17 +6007,17 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     wc.lpfnWndProc   = main_wndproc;
     wc.hInstance     = hinst;
     wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
-    /* the app icons: 32x32 as the class hIcon (Alt+Tab); the NATIVE 16x16
-     * goes on the window per-window via WM_SETICON(ICON_SMALL) at creation —
-     * the WINVER 0x410 header strips hIconSm from WNDCLASS, but the message
-     * is 4.0-era and does the same job. */
-    g_hIconApp = LoadImageA(GetModuleHandleA(NULL),
-                            MAKEINTRESOURCEA(IDI_APP_32),
-                            IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
+    /* every window icon is the 16x16 tray art (human 2026-12-23): class
+     * hIcon AND both WM_SETICON slots. The 32x32 is About-page-only; the
+     * Explorer file icon is the rc's group-ID-1 icon. WINVER 0x410 strips
+     * hIconSm from WNDCLASS, but WM_SETICON is 4.0-era and does the job. */
     g_hIconSm = LoadImageA(GetModuleHandleA(NULL),
                            MAKEINTRESOURCEA(IDI_TRAY_LIVE),
                            IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
-    wc.hIcon         = g_hIconApp;
+    g_hIconApp = LoadImageA(GetModuleHandleA(NULL),
+                            MAKEINTRESOURCEA(IDI_APP_32),
+                            IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR);
+    wc.hIcon         = g_hIconSm;
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     wc.lpszClassName = "Ts98Main";
     RegisterClassA(&wc);
