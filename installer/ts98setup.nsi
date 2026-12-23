@@ -16,9 +16,9 @@
  *
  * Upgrade-in-place: the installer refuses to run over a live installation
  * -- TS98WIN.EXE holds its own file and the copy fails on the sharing
- * violation. Detection is the app's single-instance mutex
- * ("Ts98TraySingleton"), which covers the tray-only state (the main
- * window is hidden, not destroyed, when minimized to tray). Tray Exit
+ * violation. Detection is the app's tray window (class "Ts98Tray",
+ * present for the app's whole lifetime, tray-only state included);
+ * each check appends a line to C:\WINDOWS\TS98SETUP.LOG. Tray Exit
  * also asks the daemon to stop; a short settle wait covers the daemon
  * releasing TS98.EXE.
  *
@@ -87,16 +87,24 @@ Function OptionsPageLeave
     ${EndIf}
 FunctionEnd
 
-/* Is TS98 alive? The app's own single-instance mutex is the signal:
- * CreateMutexA on an existing name returns a handle and sets
- * ERROR_ALREADY_EXISTS (183). Result lands in $AppRunning ("1"/"0"). */
+/* Is TS98 alive? The tray window (class "Ts98Tray") exists for the
+ * app's whole lifetime, including the tray-only state where the main
+ * window is merely hidden -- FindWindowA finds hidden windows. The
+ * first shipped version of this check used the app's mutex via ?e and
+ * did not fire on ts98-dev 2026-12-23 (reason unconfirmed); the
+ * breadcrumb log below is what pins it down if this ever misreads
+ * again. Result lands in $AppRunning ("1"/"0"). */
 Function CheckAppRunning
     StrCpy $AppRunning "0"
-    System::Call 'kernel32::CreateMutexA(i 0, i 0, p "Ts98TraySingleton") i .r0 ?e'
-    Pop $1                              ; GetLastError
-    System::Call 'kernel32::CloseHandle(i $0)'
-    StrCmp $1 183 0 +2
-    StrCpy $AppRunning "1"
+    System::Call 'user32::FindWindowA(p "Ts98Tray", i 0) i.r0'
+    ${If} $0 != 0
+        StrCpy $AppRunning "1"
+    ${EndIf}
+    FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
+    ${If} $2 <> 0
+        FileWrite $2 "app check: hwnd=$0 running=$AppRunning$\r$\n"
+        FileClose $2
+    ${EndIf}
 FunctionEnd
 
 Section "TS98"

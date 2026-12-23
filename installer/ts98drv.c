@@ -43,8 +43,13 @@
  *
  * Build: build16.sh (OpenWatcom arml64 host, wcc -zq + global-directive
  * wlink response file; see the script header for the measured quirks).
- * Stack is linked at 60k: KB Q310644 says DiCallClassInstaller faults
- * below 32k, and a GPF at 32k was measured on ts98-dev 2026-12-23.
+ * Stack is linked at 58k: KB Q310644 says DiCallClassInstaller faults
+ * below 32k, and a GPF at 32k was measured on ts98-dev 2026-12-23. The
+ * option is not the whole story -- watcom's 16-bit linker reserves the
+ * option PLUS the frame requirement inside the 64k segment ceiling
+ * (measured 2026-12-23: 60k + 4336 of frames = E2021, 240 bytes over).
+ * 58k leaves ~2k of headroom for frame growth; revisit before raising
+ * either number.
  *
  * Every calling-convention and width note below is MEASURED against the
  * guest's SETUPX.DLL, not from memory or Wine's spec; the probe's commit
@@ -306,6 +311,149 @@ static int countNetDevs(void)
     return n;
 }
 
+/* ---- version gate ------------------------------------------------------
+ * Every DiCallClassInstaller run of this flow ADDS an adapter instance
+ * (measured on ts98-dev 2026-12-23: 5 -> 7 -> 8 across repeated runs,
+ * ending in "your computer only allows 6 instances of TCP/IP"). The gate
+ * keeps repeat installs from stacking instances:
+ *   stamp >= INF DriverVer          -> skip (same or newer installed)
+ *   deployed .sys identical to the staged one -> stamp, skip
+ *   otherwise                       -> install; stamp on success
+ * The stamp (C:\TS98DRV.VER) is written only after a completed install;
+ * machines predating the stamp fall through to the byte compare, which is
+ * exact for the identical-build case. Version source of truth: the INF's
+ * DriverVer line ("DriverVer = MM/DD/YYYY, X.Y.Z.W"). */
+
+static char g_infBuf[2048];      /* the INF is ~2.5 KB; DriverVer is at top */
+static char szInfVer[32];
+
+/* Exact-case "DriverVer" search: the INF is ours and ships with the
+ * helper; an unparseable INF simply disables the stamp fast path and the
+ * byte compare still guards. */
+static int readInfVer(char *path)
+{
+    int h, n, i = 0;
+    char *p, *c;
+
+    h = open(path, O_RDONLY, 0);
+    if (h < 0)
+        return 0;
+    while (i < (int)sizeof(g_infBuf) - 1) {
+        n = read(h, g_infBuf + i, (int)sizeof(g_infBuf) - 1 - i);
+        if (n <= 0)
+            break;
+        i += n;
+    }
+    close(h);
+    g_infBuf[i] = '\0';
+
+    p = g_infBuf;
+    while ((p = strstr(p, "DriverVer")) != NULL) {
+        c = strchr(p, '=');
+        if (c == NULL)
+            return 0;
+        c = strchr(c, ',');
+        if (c == NULL)
+            return 0;
+        c++;
+        i = 0;
+        while (*c >= '0' && *c <= '9' || *c == '.' || *c == '-')
+            if (i < (int)sizeof(szInfVer) - 1)
+                szInfVer[i++] = *c++;
+        szInfVer[i] = '\0';
+        return i > 0;
+    }
+    return 0;
+}
+
+static int readStamp(char *out, int max)
+{
+    int h, n;
+
+    h = open("C:\\TS98DRV.VER", O_RDONLY, 0);
+    if (h < 0)
+        return 0;
+    n = read(h, out, max - 1);
+    close(h);
+    if (n <= 0)
+        return 0;
+    out[n] = '\0';
+    return 1;
+}
+
+static void writeStamp(char *ver)
+{
+    int h;
+
+    h = open("C:\\TS98DRV.VER", O_WRONLY | O_CREAT | O_TRUNC, 0);
+    if (h >= 0) {
+        _write(h, ver, fstrlen_(ver));
+        _close(h);
+    }
+}
+
+/* Next decimal run in a dotted version string; absent parts read 0. */
+static int nextNum(char **pp)
+{
+    char *p = *pp;
+    int v = 0, got = 0;
+
+    for (; *p; p++) {
+        if (*p >= '0' && *p <= '9') {
+            v = v * 10 + (*p - '0');
+            got = 1;
+        } else if (got)
+            break;
+    }
+    *pp = p;
+    return v;
+}
+
+/* -1 / 0 / +1 over up to four dotted parts. */
+static int verCmp(char *a, char *b)
+{
+    int i, x, y;
+
+    for (i = 0; i < 4; i++) {
+        x = nextNum(&a);
+        y = nextNum(&b);
+        if (x != y)
+            return x < y ? -1 : 1;
+    }
+    return 0;
+}
+
+/* Chunked byte compare; no length API needed, one side hitting EOF
+ * first is a mismatch. */
+static int filesIdentical(char *a, char *b)
+{
+    char ba[1024], bb[1024];
+    int fa, fb, ra, rb, same = 0;
+
+    fa = open(a, O_RDONLY, 0);
+    fb = open(b, O_RDONLY, 0);
+    if (fa < 0 || fb < 0)
+        goto done;
+    for (;;) {
+        ra = read(fa, ba, (int)sizeof ba);
+        rb = read(fb, bb, (int)sizeof bb);
+        if (ra != rb)
+            break;
+        if (ra == 0) {
+            same = 1;
+            break;
+        }
+        if (memcmp(ba, bb, (unsigned)ra) != 0)
+            break;
+    }
+done:
+    if (fa >= 0)
+        close(fa);
+    if (fb >= 0)
+        close(fb);
+    return same;
+}
+
 /* ---- the install ----------------------------------------------------------
  * Sequence per the DDK's IPNEW sample. Stages that hard-fail return 0;
  * the final DIF_INSTALLDEVICE is judged by the instance count and the
@@ -325,6 +473,36 @@ static int cmdInstall(char __far *szInf, char *szSrc)
     logline("install: inf=%s", szInfN);
     before = countNetDevs();
     logline("install: net instances before=%d", before);
+
+    /* Version gate first: a same-version repeat must not add an instance. */
+    {
+        char stamp[32];
+        char stagedSys[280];
+
+        if (readInfVer(szInfN)) {
+            logline("version: inf DriverVer = %s", szInfVer);
+            if (readStamp(stamp, (int)sizeof stamp)
+                    && verCmp(stamp, szInfVer) >= 0) {
+                logline("version gate: installed %s >= %s -- skip",
+                        stamp, szInfVer);
+                return 1;
+            }
+            if (szSrc != NULL && szSrc[0] != '\0') {
+                if (szSrc[fstrlen_(szSrc) - 1] == '\\')
+                    sprintf(stagedSys, "%sTS98MIN.SYS", szSrc);
+                else
+                    sprintf(stagedSys, "%s\\TS98MIN.SYS", szSrc);
+                if (filesIdentical(stagedSys, "C:\\WINDOWS\\SYSTEM\\TS98MIN.SYS")) {
+                    logline("version gate: deployed .sys identical to staged "
+                            "(%s) -- stamp and skip", szInfVer);
+                    writeStamp(szInfVer);
+                    return 1;
+                }
+            }
+        } else {
+            logline("version: DriverVer not parseable -- no stamp gate");
+        }
+    }
 
     /* Register the source location for the copy engine BEFORE the install
      * runs: the INF's [SourceDisksNames] entry for disk 1 carries no
@@ -430,6 +608,8 @@ static int cmdInstall(char __far *szInf, char *szSrc)
         logline("install: WARNING - instance count did not grow "
                 "(update-in-place? fresh install failed?)");
     }
+    if (szInfVer[0] != '\0')
+        writeStamp(szInfVer);
     return 1;
 }
 
@@ -475,9 +655,11 @@ static void deriveSrcDir(char *inf, char *src, int max)
         src[0] = '\0';
         return;
     }
-    n = (int)(p - inf) + 1;      /* through and including the separator */
-    if (n > 3)
-        n--;                     /* drop it, except for a drive root "C:\" */
+    /* the last separator sits at p[-1]; the folder without it is
+     * inf[0 .. p-2], length p-1. A drive root keeps its "C:\". */
+    n = (int)(p - inf) - 1;
+    if (n < 3)
+        n = 3;
     if (n > max - 1)
         n = max - 1;
     memcpy(src, inf, n);
