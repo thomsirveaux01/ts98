@@ -100,8 +100,11 @@ Section "TS98"
     ; Refuse to install over a running copy (see header note).
 install_gate_top:
     Call CheckAppRunning
-    StrCmp $AppRunning "1" 0 install_gate_prompt
-    Goto install_gate_done
+    ; StrCmp a b jump_equal jump_notequal (Docs flowcontrol): equal --
+    ; i.e. the app IS running -- passes; otherwise prompt. An earlier
+    ; build had these targets swapped, prompting precisely when nothing
+    ; was running.
+    StrCmp $AppRunning "1" install_gate_done install_gate_prompt
 install_gate_prompt:
     ; NSIS 2's MessageBox does NOT set $0 -- it jumps to the label named
     ; after the button id (Docs flowcontrol: "[return_check jumpto]").
@@ -198,8 +201,8 @@ Section "Uninstall"
     ; OK re-checks and continues; Cancel aborts.
 uninstall_gate_top:
     Call un.CheckAppRunning
-    StrCmp $AppRunning "1" 0 uninstall_gate_prompt
-    Goto uninstall_gate_done
+    ; Targets per the install-gate note (equal = running = pass).
+    StrCmp $AppRunning "1" uninstall_gate_done uninstall_gate_prompt
 uninstall_gate_prompt:
     ; NSIS 2 MessageBox label-jump form (see the install gate note).
     MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "TS98 is still running.$\r$\n$\r$\n$\r$\nExit TS98 (tray icon, then Exit) and click OK to continue, or Cancel to abort the uninstall.$\r$\n$\r$\nIf no TS98 tray icon is visible, a TS98 process may still be running in the background -- restart the computer and run the uninstaller again." /SD IDCANCEL IDOK uninstall_gate_top IDCANCEL uninstall_gate_abort

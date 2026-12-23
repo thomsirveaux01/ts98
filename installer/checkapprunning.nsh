@@ -12,6 +12,10 @@
  * stripped (StrCpy var str "" offset = the tail from offset on) before
  * a case-insensitive lstrcmpiA against the two names.
  *
+ * A start line is written before any check logic (with the same
+ * %TEMP% fallback), so every run leaves a trace even if it dies
+ * mid-check.
+ *
  * Every System::Call return is sentinel-guarded: each destination
  * register is set to -7 first, and only a written return of exactly the
  * expected value counts. Without this, a call that never wrote its
@@ -27,6 +31,16 @@
  * ts98-dev 2026-12-23 -- both unexplained, both removed. */
 Function ${CHKFN}
     StrCpy $AppRunning "0"
+    /* start breadcrumb, before anything can fail */
+    StrCpy $8 "$WINDIR\TS98SETUP.LOG"
+    FileOpen $2 $8 a
+    StrCmp $2 0 0 +2
+    StrCpy $8 "$TEMP\TS98SETUP.LOG"
+    FileOpen $2 $8 a
+    ${If} $2 <> 0
+        FileWrite $2 "proc check v4: start$\r$\n"
+        FileClose $2
+    ${EndIf}
     System::Call '*(&l4,i,i,i,i,i,i,i,i,&t260)p.r2'
     StrCpy $3 "-7"
     System::Call 'kernel32::CreateToolhelp32Snapshot(i 2, i 0)i.r3'
@@ -67,11 +81,18 @@ Function ${CHKFN}
     procchk_done:
     System::Call 'kernel32::CloseHandle(i r3)'
     System::Free $2
-    /* Breadcrumb: the v3 marker says which build ran; the matched name
-     * settles true-positive vs false-positive without another probe. */
-    FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
+    /* Result breadcrumb: the v4 marker says which build ran; the
+     * matched name settles true-positive vs false-positive without
+     * another probe. Fallback to %TEMP% if the primary log cannot be
+     * opened -- a run once reached the prompt without any line landing
+     * in the primary log, cause unresolved. */
+    StrCpy $8 "$WINDIR\TS98SETUP.LOG"
+    FileOpen $2 $8 a
+    StrCmp $2 0 0 +2
+    StrCpy $8 "$TEMP\TS98SETUP.LOG"
+    FileOpen $2 $8 a
     ${If} $2 <> 0
-        FileWrite $2 "proc check v3: running=$AppRunning$\r$\n"
+        FileWrite $2 "proc check v4: running=$AppRunning$\r$\n"
         StrCmp $AppRunning "1" 0 bread_done
         FileWrite $2 "  matched=[$9]$\r$\n"
       bread_done:
