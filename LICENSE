@@ -26,14 +26,13 @@ SCOPE OF THIS LICENSE
 
 This license covers the code in THIS repository that we wrote:
 
-  cmd/ts98   - the Windows 98 Tailscale client
-  net/neotun - the tun.Device over the ts98 virtual adapter
-  probe/     - the Win98 test probes
-  - the build harness
+  tray/    - TS98WIN.EXE: tray, main window, Settings, first-run wizard
+  cmd/     - TS98FIX.EXE (adapter-address repair)
+  gui/     - shared version header
+  internal/, probe/, installer/ - support code and Win98 test probes
+  tools/, scripts/              - build and media harness
 
-`net/neotun` was moved here from inside the tailscale fork on 2026-12-07: it is
-our own code and does not belong in a fork of upstream. It imports only
-`wireguard-go/tun` and the standard library.
+(The node daemon and CLI are built from the tailscale-98 fork, not here.)
 
 It does NOT cover, and cannot relicense:
 
