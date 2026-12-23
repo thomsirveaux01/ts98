@@ -5,10 +5,11 @@
  * from an INF is SETUPX.DLL, and the guest's copy is a 16-bit NE binary
  * (measured via vhdread + pefile, 2026-12-23: "Invalid NT Headers, probably
  * NE"). A 32-bit process cannot LoadLibrary it, so the install call must
- * come from 16-bit code. This is the same shape SoftEther and the Win98
- * DDK's IPNEW sample use; declarations below are written from the documented
- * setupx interface (export names per the DLL's export table, DEVICE_INFO
- * layout per the DDK header, DIF_/DI_ constants shared with SetupAPI.h).
+ * come from 16-bit code. This is the shape of the Win98 DDK's IPNEW sample
+ * (C:\98DDK\src\net\ipnew, IPNDI.CPP); declarations below are taken from
+ * the DDK's own inc16 headers (SETUPX.H: DEVICE_INFO layout, DIF_/DI_
+ * constants, LDD services), cross-checked against the guest's SETUPX.DLL
+ * export table.
  *
  * NE apps have no console subsystem, so every result goes to a log file:
  * C:\TS98P16.LOG (truncated each run). The name stays within FAT 8.3: the
@@ -21,13 +22,17 @@
  * measured ts98-dev 2026-12-23):
  *   TS98PRB16 check
  *   TS98PRB16 stage "C:\path\TS98_9X.inf"
- *   TS98PRB16 install "C:\path\TS98_9X.inf" tsvirtualadadapter
+ *   TS98PRB16 install "C:\path\TS98_9X.inf" tsvirtualadadapter [srcdir]
  *
- * The install sequence follows the documented NetClass flow: register the
- * INF, create a device node under Enum\Network\Net\Temp with a
- * CompatibleIDs value, build the compatible-driver list, pick a driver,
- * then DIF_INSTALLDEVICE with quiet flags. Stack is linked at 32k per
- * KB Q310644 (DiCallClassInstaller faults below that on 98/ME).
+ * The install sequence follows the documented NetClass flow (IPNEW's
+ * IPNDI.CPP): register the source location for the copy engine (LDD),
+ * register the INF, create a device node under Enum\Network\Net\Temp with
+ * a CompatibleIDs value, point the compat-list build at our INF only
+ * (atDriverPath + DI_ENUMSINGLEINF), build the compatible-driver list,
+ * pick a driver, then DIF_INSTALLDEVICE with the quiet flag and the
+ * engine's own file copy enabled. Stack is linked at 32k per KB Q310644
+ * (DiCallClassInstaller faults below that on 98/ME; the DDK sample's
+ * MAKEFILE uses the same 32768).
  */
 
 #include <windows.h>
@@ -55,12 +60,18 @@ typedef unsigned long   HKEYSX;           /* setupx registry handle        */
 #define DIREG_DEV         0x00000001
 #define REG_SZ_V          1
 
-/* DIF_/DI_ values are shared between setupx and SetupAPI (the SetupAPI
- * headers say so explicitly for the setupx-only flag DI_NOSYNCPROCESSING). */
+/* DIF_/DI_ values per the 98 DDK's SETUPX.H (C:\98DDK\inc\win98\inc16
+ * on the dev guest). An earlier build of this probe had DI_NOFILECOPY as
+ * 0x10 -- officially DI_DIDCOMPAT, a status flag -- so the copy engine
+ * was never told to skip and ran against an unresolvable source disk
+ * (ERR_GEN_DO_FILES = 414). Values below are transcribed from the DDK
+ * header, not from memory. */
 #define DIF_INSTALLDEVICE 0x00000002
 #define DI_NOVCP          0x00000008
-#define DI_NOFILECOPY     0x00000010
+#define DI_ENUMSINGLEINF  0x00010000
 #define DI_QUIETINSTALL   0x00800000
+#define DI_NOFILECOPY     0x01000000
+#define DI_FORCECOPY      0x02000000
 
 /* Known RETERR base: the 500-range is the ERR_DI_* enum. */
 #define DI_ERROR_BASE     500
@@ -172,6 +183,19 @@ typedef RETERR (__far PASCAL *FN_DICALLCLASSINSTALLER)(unsigned short wFctn,
 typedef RETERR (__far PASCAL *FN_DIDESTROYDEVINFOLIST)(DEVICE_INFO __far *lpdi);
 typedef RETERR (__far PASCAL *FN_DIDELETEDEVREGKEY)(DEVICE_INFO __far *lpdi,
         unsigned short wFlags);
+/* Logical Disk Descriptor services (98 DDK SETUPX.H): the copy engine
+ * resolves an INF's [SourceDisksFiles] entries through logical disks;
+ * an installer that knows where the source folder lives registers its
+ * path with CtlSetLddPath. LDID 1 is LDID_SRCPATH ("source of
+ * installation"). LOGDISKID is a 16-bit UINT in the inc16 headers. All
+ * Ctl* are the same PASCAL/far shape as the Di* family; export names
+ * verified present in the guest's SETUPX.DLL (ordinals 33-38, 508). */
+typedef unsigned short (__far PASCAL *FN_CTLSETLDDPATH)(unsigned short ldid,
+        char __far *szPath);
+typedef unsigned short (__far PASCAL *FN_CTLGETLDDPATH)(unsigned short ldid,
+        char __far *szBuf);
+typedef unsigned short (__far PASCAL *FN_CTLADDDLD)(
+        void __far *pldd);   /* LOGDISKDESC layout; only used if set-path fails */
 /* Registry value writes go through setupx's OWN SU* family, not advapi:
  * measured on ts98-dev 2026-12-23, the 98 SE guest has no 16-bit advapi.dll
  * at all (only ADVAPI32.DLL, which a 16-bit LoadLibrary cannot serve), and
@@ -273,15 +297,20 @@ static FN_DISELECTDEVICE        pDiSelectDevice;
 static FN_DICALLCLASSINSTALLER  pDiCallClassInstaller;
 static FN_DIDESTROYDEVINFOLIST  pDiDestroyDeviceInfoList;
 static FN_DIDELETEDEVREGKEY     pDiDeleteDevRegKey;
+static FN_CTLSETLDDPATH         pCtlSetLddPath;
+static FN_CTLGETLDDPATH         pCtlGetLddPath;
+static FN_CTLADDDLD             pCtlAddLdd;
 static FN_SUREGSETVALUEEX        pSURegSetValueEx;
 static FN_SUREGCLOSEKEY          pSURegCloseKey;
 
 /* Resolve one export and log where it landed. Every call site passes the
- * variable, the typedef and the export name explicitly -- no token paste. */
+ * variable, the typedef and the export name explicitly -- no token paste.
+ * The format strings are shared (%s for the name): per-site concatenated
+ * literals once filled DGROUP past its 64K limit (wlink E3173). */
 #define RESOLVE_LOG_NULL(name) \
-        logline("GetProcAddress " name " -> NULL")
+        logline("resolve: %s -> NULL", name)
 #define RESOLVE_LOG_OK(name) \
-        logline("GetProcAddress " name " -> ok")
+        logline("resolve: %s -> ok", name)
 
 static int resolveAll(void)
 {
@@ -351,6 +380,21 @@ static int resolveAll(void)
         RESOLVE_LOG_NULL("SURegCloseKey"); ok = 0;
     } else RESOLVE_LOG_OK("SURegCloseKey");
 
+    pCtlSetLddPath = (FN_CTLSETLDDPATH)
+            GetProcAddress(hSetupx, "CtlSetLddPath");
+    if (pCtlSetLddPath == NULL) RESOLVE_LOG_NULL("CtlSetLddPath");
+    else RESOLVE_LOG_OK("CtlSetLddPath");
+
+    pCtlGetLddPath = (FN_CTLGETLDDPATH)
+            GetProcAddress(hSetupx, "CtlGetLddPath");
+    if (pCtlGetLddPath == NULL) RESOLVE_LOG_NULL("CtlGetLddPath");
+    else RESOLVE_LOG_OK("CtlGetLddPath");
+
+    pCtlAddLdd = (FN_CTLADDDLD)
+            GetProcAddress(hSetupx, "CtlAddLdd");
+    if (pCtlAddLdd == NULL) RESOLVE_LOG_NULL("CtlAddLdd");
+    else RESOLVE_LOG_OK("CtlAddLdd");
+
     return ok;
 }
 
@@ -400,14 +444,18 @@ static int logClassDevs(const char *tag, char __far *szClass)
     return n;
 }
 
-static int cmdInstall(char __far *szInf, char __far *szDeviceId)
+static int cmdInstall(char __far *szInf, char __far *szDeviceId,
+        char *szSrc)
 {
     char szInfN[260];
     char szDevN[64];
     char __far szNet[8];
     char __far szCompat[32];
+    char szPath[260];
+    char szGot[260];
     DEVICE_INFO __far *lpdi = NULL;
     HKEYSX hKeyTmp;                 /* 4-byte slot: the DLL stores through it */
+    unsigned short atInf;
     RETERR r;
 
     fstrcpyNear(szInfN, szInf);
@@ -416,6 +464,23 @@ static int cmdInstall(char __far *szInf, char __far *szDeviceId)
     fstrcpyFar(szCompat, "CompatibleIDs");
     logline("install: inf=%s deviceid=%s", szInfN, szDevN);
     logClassDevs("net-before", szNet);
+
+    /* Register the source location for the copy engine BEFORE the install
+     * runs (98 DDK SETUPX.H, LDD services): the INF's [SourceDisksNames]
+     * entry for disk 1 carries no embedded path -- Have Disk asks the
+     * user for it, and an unattended installer registers it here. LDID 1
+     * is LDID_SRCPATH. The earlier 414 (ERR_GEN_DO_FILES) was the copy
+     * engine reaching disk 1 with nowhere to find it. */
+    if (szSrc != NULL && szSrc[0] != '\0') {
+        RETERR rs;
+        fstrcpyNear(szPath, szSrc);
+        rs = (pCtlSetLddPath != NULL) ? pCtlSetLddPath(1, szPath) : 0xFFFF;
+        if (pCtlGetLddPath != NULL) {
+            szGot[0] = '\0';
+            (void)pCtlGetLddPath(1, szGot);   /* read back what stuck */
+        }
+        logline("ldd: set(1, %s) -> %u [%s]", szPath, (unsigned)rs, szGot);
+    }
 
     r = pDiInstallClass(szInf, 0);
     logline("install: DiInstallClass -> %lu", (unsigned long)r);
@@ -465,11 +530,22 @@ static int cmdInstall(char __far *szInf, char __far *szDeviceId)
     if (r != 0)
         return 0;
 
+    /* Point the compat-list build at OUR INF only (98 DDK sample and
+     * SETUPX.H: atDriverPath is "Global ATOM containing the path to this
+     * device's INF"; DI_ENUMSINGLEINF limits DiBuildCompatDrvList's scan
+     * to that INF instead of the whole system INF database). */
+    atInf = GlobalAddAtom(szInf);
+    if (atInf != 0) {
+        lpdi->atDriverPath = atInf;
+        lpdi->Flags |= DI_ENUMSINGLEINF;
+    }
+
     r = pDiBuildCompatDrvList(lpdi);
     logline("install: DiBuildCompatDrvList -> %lu", (unsigned long)r);
 
-    /* SoftEther's cleanup position: close the Temp key and delete it once
-     * the compat list is built, before device selection. */
+    /* The DDK sample's cleanup position (IPNDI.CPP): close the Temp key
+     * and delete it once the compat list is built, before device
+     * selection -- "or else net setup thinks this device already exists." */
     logline("install: SURegCloseKey -> %u",
             (unsigned)pSURegCloseKey(hKeyTmp));
     logline("install: DiDeleteDevRegKey(DIREG_DEV) -> %lu",
@@ -485,7 +561,12 @@ static int cmdInstall(char __far *szInf, char __far *szDeviceId)
             return 0;
     }
 
-    lpdi->Flags |= (DI_NOVCP | DI_NOFILECOPY | DI_QUIETINSTALL);
+    /* Official copy path: no DI_NOFILECOPY -- the class installer runs
+     * the INF's CopyFiles/Ndi\Install sections and resolves disk 1
+     * through the LDD registered above. DI_QUIETINSTALL keeps it
+     * headless. (The old build's bogus 0x10 flag plus NOVCP left the
+     * engine attempting copies with no source: 414.) */
+    lpdi->Flags |= DI_QUIETINSTALL;
     r = pDiCallClassInstaller(DIF_INSTALLDEVICE, lpdi);
     logline("install: DiCallClassInstaller(DIF_INSTALLDEVICE, "
             "flags %08lX) -> %lu", lpdi->Flags, (unsigned long)r);
@@ -541,17 +622,22 @@ static char *nextTok(char *p, char *dst, int max)
  * would come off the 1k heap. */
 static char __far g_szInf[260];
 static char __far g_szDev[260];
+/* (The source-dir argument stays a near stack buffer in WinMain: it is
+ * only ever copied into a local and handed to CtlSetLddPath, never passed
+ * to setupx as a far string, and a third far static overflowed DGROUP --
+ * measured: "default data segment exceeds maximum size by 259 bytes".) */
 
 int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
         LPSTR lpszCmdLine, int nCmdShow)
 {
     char szInf[260];
     char szDev[260];
+    char szSrc[260];
     char szCmd[64];
     char szLine[512];
     char __far *fp;
     char *p;
-    char *cmd, *inf, *dev;
+    char *cmd, *inf, *dev, *src;
     int n, result = 1;
 
     /* truncate for the fresh run; logline reopens per line */
@@ -575,11 +661,13 @@ int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
     inf = nextTok(p, szInf, (int)sizeof(szInf));
     if (inf != NULL) p = inf;
     dev = nextTok(p, szDev, (int)sizeof(szDev));
+    if (dev != NULL) p = dev;
+    src = nextTok(p, szSrc, (int)sizeof(szSrc));
     logline("cmdline=[%s] inf=[%s] dev=[%s]",
             szCmd, inf ? szInf : "", dev ? szDev : "");
     if (cmd == NULL) {
         logline("usage: TS98PRB16 check, stage <inf>, "
-                "install <inf> <deviceid>");
+                "install <inf> <dev> [srcdir]");
         return 1;
     }
 
@@ -597,7 +685,8 @@ int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
     } else if (_stricmp(szCmd, "install") == 0 && inf != NULL && dev != NULL) {
         fstrcpyFar(g_szInf, szInf);
         fstrcpyFar(g_szDev, szDev);
-        result = cmdInstall(g_szInf, g_szDev);
+        result = cmdInstall(g_szInf, g_szDev,
+                src != NULL ? szSrc : NULL);
     } else {
         logline("bad command or missing inf/deviceid argument");
     }
