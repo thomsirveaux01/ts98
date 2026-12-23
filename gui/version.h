@@ -6,13 +6,13 @@
 // human says "deploy" — a re-deploy to install media. It never moves on
 // commit, push, or a feature landing. The number surfaces in the About page.
 //
-// Current decree: 1.0.0 build 18 (deploy order 2026-12-22; version moved to
-// 1.0.0 on human order -- "not the release, but mostly polishing").
+// Current decree: 1.0.0 build 19 (deploy order 2026-12-23; icon triad: 32x32
+// = Explorer + About, 16x16 = tray/title bar/taskbar).
 #ifndef TS98_VERSION_H
 #define TS98_VERSION_H
 
 #define TS98_VERSION "1.0.0"
-#define TS98_BUILD   "18"
+#define TS98_BUILD   "19"
 
 /* The upstream Tailscale release this fork is pinned to (cmd/WIN9X.md in
  * tailscale-98 is authoritative). Update by hand when the pin moves. */
