@@ -51,10 +51,15 @@ mkdir -p "$MEDIA/DRIVER"
 
 # ---- collect -----------------------------------------------------------------
 
-for f in TS98.EXE TS98WIN.EXE TS98CLI.EXE TS98FIX.EXE; do
-  [ -f "$EXE_DIR/$f" ] || die "missing $EXE_DIR/$f (build it in the container first)"
+for f in TS98.EXE TS98WIN.EXE TS98CLI.EXE TS98FIX.EXE TS98DRV.EXE; do
+  [ -f "$EXE_DIR/$f" ] || die "missing $EXE_DIR/$f (build it in the container first; TS98DRV via build16.sh)"
   cp "$EXE_DIR/$f" "$MEDIA/$f"
 done
+# The NSIS installer is built FROM the assembled media (its File lines
+# read this folder), so it is collected here only when it already exists:
+#   makensis -DSRCDIR=$MEDIA ts98/installer/ts98setup.nsi
+# (makensis writes OutFile next to the .nsi; move it into $MEDIA).
+[ -f "$MEDIA/setup.exe" ] && say "note  setup.exe present in media (built separately)"
 # Platform-separated driver layout (human 2026-12-23: Have Disk on Win2K
 # offered the 9x adapter with both INFs side by side -- it scans the whole
 # folder). 9x points Have Disk at DRIVER\ and sees only TS98_9X.inf; NT

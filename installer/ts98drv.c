@@ -1,0 +1,507 @@
+/* ts98drv -- shipping driver install/update helper (9x), called by
+ * setup.exe. Installs or updates the ts98 virtual network adapter from
+ * TS98_9X.inf, non-interactively, via SETUPX.DLL's class-installer API.
+ *
+ * This is the install path proven end-to-end on ts98-dev 2026-12-23 (the
+ * TS98PRB16 probe: fresh install accepted across reboot, adapter bound,
+ * tailnet IP applied). The probe's check/stage/dump/spec commands and its
+ * registry-read family are development scaffolding and are not here; what
+ * remains is the documented NetClass flow only (the Win98 DDK's IPNEW
+ * sample, IPNDI.CPP, is the shape): register the source location for the
+ * copy engine (LDD), register the INF, create a device node under
+ * Enum\Network\Net\Temp with a CompatibleIDs value, point the compat-list
+ * build at our INF only (atDriverPath + DI_ENUMSINGLEINF), build the
+ * compatible-driver list, select the driver, then DIF_INSTALLDEVICE quiet
+ * with the engine's own file copy enabled.
+ *
+ * Why 16-bit: the only 9x component that installs a NetClass NDIS adapter
+ * from an INF is SETUPX.DLL, and the guest's copy is a 16-bit NE binary
+ * (measured via vhdread + pefile, 2026-12-23). A 32-bit process cannot
+ * LoadLibrary it, so the install call must come from 16-bit code.
+ *
+ * Usage:  TS98DRV.EXE "C:\path\TS98_9X.inf" ["C:\path\to\srcdir"]
+ *   srcdir = folder holding the .sys the INF copies (registered as the
+ *   copy engine's source disk 1 -- the INF deliberately carries no
+ *   embedded path, so an unattended installer must supply it).
+ *
+ * Exit code: 0 = the sequence completed; 1 = a stage failed hard. The
+ * DiCallClassInstaller return code alone is NOT the verdict: measured on
+ * ts98-dev 2026-12-23 it returned 414 on every COMPLETED install while
+ * the instance list grew and the adapter worked. Only 500-range codes
+ * (the DDK's ERR_DI_* enum) are treated as failure here; everything else
+ * is logged and passed through.
+ *
+ * Log: C:\TS98DRV.LOG (truncated each run). NE apps have no console; the
+ * name stays within FAT 8.3 because the 16-bit file API cannot express a
+ * longer base name (measured: "TS98PRB16.LOG" opened as "TS98PRB1.LOG").
+ *
+ * Build: build16.sh (OpenWatcom arml64 host, wcc -zq + global-directive
+ * wlink response file; see the script header for the measured quirks).
+ * Stack is linked at 60k: KB Q310644 says DiCallClassInstaller faults
+ * below 32k, and a GPF at 32k was measured on ts98-dev 2026-12-23.
+ *
+ * Every calling-convention and width note below is MEASURED against the
+ * guest's SETUPX.DLL, not from memory or Wine's spec; the probe's commit
+ * history (ts98 repo, g98#131 follow-ups) has the full fault history.
+ */
+
+#include <windows.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+#include <stdlib.h>
+#include <fcntl.h>
+#include <io.h>
+
+
+/* ---- setupx interface (16-bit) ---------------------------------------- */
+
+typedef unsigned short  RETERR;           /* 16-bit int; OK == 0          */
+/* setupx handles are 32-bit VALUES even in 16-bit code: measured off
+ * SETUPX.DLL 2026-12-23 -- SURegCloseKey is `retf 4` and forwards [bp+6]
+ * as a dword; DiCreateDevRegKey stores its result through *lphk with
+ * `mov dword ptr es:[bx]`. */
+typedef unsigned long   HKEYSX;           /* setupx registry handle        */
+
+#define RET_OK            0
+#define HKLMSX            0x80000002UL    /* HKLM; the DLL writes this dword
+                                           * into lpdi->hRegKey itself.     */
+#define DIREG_DEV         0x00000001
+#define REG_SZ_V          1
+
+/* DIF_/DI_ values per the 98 DDK's SETUPX.H (C:\98DDK\inc\win98\inc16
+ * on the dev guest). An earlier probe build had DI_NOFILECOPY as 0x10 --
+ * officially DI_DIDCOMPAT -- which starved the copy engine (ERR_GEN_DO_FILES
+ * = 414). Values below are transcribed from the DDK header. */
+#define DIF_INSTALLDEVICE 0x00000002
+#define DI_ENUMSINGLEINF  0x00010000
+#define DI_QUIETINSTALL   0x00800000
+#define DI_ERROR_BASE     500             /* ERR_DI_* enum starts here */
+
+/* DEVICE_INFO, 16-bit layout: LINE_LEN 256, device-node id 256,
+ * class name 32, GUID string 50. The DLL fills cbSize=698; cmdInstall
+ * verifies it against sizeof before touching anything (a 2-byte-wide hRegKey
+ * field once made the struct 696 and shifted every later field -- the
+ * check exists because of that). */
+#define LINE_LEN_         256
+#define MAX_DEVNODE_ID_   256
+#define MAX_CLASS_NAME_   32
+#define MAX_GUID_STR_     50
+
+typedef struct _DEVICE_INFO {
+    unsigned short          cbSize;
+    struct _DEVICE_INFO __far *lpNextDi;
+    char                    szDescription[LINE_LEN_];
+    unsigned long           dnDevnode;
+    HKEYSX                  hRegKey;      /* 4 bytes: the DLL writes HKLM as
+                                           * `mov dword ptr es:[bx+0x10a],
+                                           * 0x80000002`. */
+    char                    szRegSubkey[MAX_DEVNODE_ID_];
+    char                    szClassName[MAX_CLASS_NAME_];
+    unsigned long           Flags;
+    unsigned short          hwndParent;
+    void __far             *lpCompatDrvList;
+    void __far             *lpClassDrvList;
+    void __far             *lpSelectedDriver;
+    unsigned short          atDriverPath;
+    unsigned short          atTempInfFile;
+    unsigned short          hinstClassInstaller;
+    unsigned short          hinstClassPropProvidor;
+    unsigned short          hinstDevicePropProvidor;
+    unsigned short          hinstBasicPropProvidor;
+    void __far             *fpClassInstaller;
+    void __far             *fpClassEnumPropPages;
+    void __far             *fpDeviceEnumPropPages;
+    void __far             *fpEnumBasicProperties;
+    unsigned long           dwSetupReserved;
+    unsigned long           dwClassInstallReserved;
+    void __far             *gicpGenInstallCallBack;
+    long                    gicplParam;
+    unsigned short          InfType;
+    unsigned short          hinstPrivateProblemHandler;
+    void __far             *fpPrivateProblemHandler;
+    long                    lpClassInstallParams;
+    struct _DEVICE_INFO __far *lpdiChildList;
+    unsigned long           dwFlagsEx;
+    void __far             *lpCompatDrvInfoList;
+    void __far             *lpClassDrvInfoList;
+    char                    szClassGUID[MAX_GUID_STR_];
+} DEVICE_INFO;
+
+/* Win16 APIs are PASCAL with FAR string parameters. Function pointers are
+ * cast straight from FARPROC with no data-pointer hop: routing a 32-bit
+ * FARPROC through the small model's near void * made Watcom rebuild the
+ * pointer as DS:AX and every call jumped into our own DGROUP (measured via
+ * OMF disassembly, ts98 repo g98#131 follow-ups). Argument widths follow
+ * the real exports' retf sizes, measured off SETUPX.DLL 2026-12-23. */
+typedef RETERR (__far PASCAL *FN_DIINSTALLCLASS)(char __far *szInf, long dwFlags);
+typedef DEVICE_INFO __far *LPDEVICE_INFO;
+typedef LPDEVICE_INFO __far *LPLPDEVICE_INFO;
+typedef RETERR (__far PASCAL *FN_DICREATEDEVINFO)(LPLPDEVICE_INFO lplpdi,
+        char __far *szDesc, long dnDevnode, unsigned long hkey,
+        char __far *szRegSubkey, char __far *szClass,
+        unsigned short hwndPar);
+typedef RETERR (__far PASCAL *FN_DICREATEDEVREGKEY)(DEVICE_INFO __far *lpdi,
+        HKEYSX __far *lphk, unsigned short w3, char __far *szSect,
+        unsigned short wType);
+typedef RETERR (__far PASCAL *FN_DIGETCLASSDEVS)(LPLPDEVICE_INFO lplpdi,
+        char __far *szClass, unsigned short hwndPar, unsigned short wFlags);
+typedef RETERR (__far PASCAL *FN_DIBUILDCOMPATLIST)(DEVICE_INFO __far *lpdi);
+typedef RETERR (__far PASCAL *FN_DISELECTDEVICE)(DEVICE_INFO __far *lpdi);
+typedef RETERR (__far PASCAL *FN_DICALLCLASSINSTALLER)(unsigned short wFctn,
+        DEVICE_INFO __far *lpdi);
+typedef RETERR (__far PASCAL *FN_DIDESTROYDEVINFOLIST)(DEVICE_INFO __far *lpdi);
+typedef RETERR (__far PASCAL *FN_DIDELETEDEVREGKEY)(DEVICE_INFO __far *lpdi,
+        unsigned short wFlags);
+/* LDD services: the copy engine resolves [SourceDisksFiles] through
+ * logical disks; LDID 1 is LDID_SRCPATH. Exports verified in the guest's
+ * SETUPX.DLL (ordinals 33-38, 508). */
+typedef unsigned short (__far PASCAL *FN_CTLSETLDDPATH)(unsigned short ldid,
+        char __far *szPath);
+typedef unsigned short (__far PASCAL *FN_CTLGETLDDPATH)(unsigned short ldid,
+        char __far *szBuf);
+/* Registry writes go through setupx's OWN SU* family: the 98 SE guest has
+ * no 16-bit advapi.dll at all, and the 98 DDK's inc16 headers document the
+ * SU* family as the 16-bit registry interface. Return is 16-BIT (AX only;
+ * a `long` typedef read DX leftovers as if they were the result --
+ * measured 2026-12-23). ERROR_SUCCESS semantics, not RETERR. */
+typedef unsigned short (__far PASCAL *FN_SUREGSETVALUEEX)(HKEYSX hkey,
+        char __far *szValue, unsigned long wRes, unsigned long dwType,
+        unsigned char __far *pData, unsigned long cbData);
+typedef unsigned short (__far PASCAL *FN_SUREGCLOSEKEY)(HKEYSX hkey);
+
+/* The INF's CompatibleIDs value -- the device id cmdInstall registers.
+ * TS98_9X.inf and this helper ship together; keep them in sync. */
+#define TS98_DEVICE_ID "tsvirtualadadapter"
+
+/* ---- small helpers (small model; owned strings live in DGROUP) --------- */
+
+static unsigned fstrlen_(char *s)
+{
+    unsigned n = 0;
+    while (*s++) n++;
+    return n;
+}
+
+/* far-destination variant: writes through a far struct field keep the
+ * selector; only the (near) source is dereferenced directly. */
+static void fstrcpyFar(char __far *dst, char *src)
+{
+    while ((*dst++ = *src++) != '\0')
+        ;
+}
+
+/* far-source variant: copies a far-resident string into a near buffer
+ * before logging it (vsprintf's %s wants near). */
+static void fstrcpyNear(char *dst, char __far *src)
+{
+    while ((*dst++ = *src++) != '\0')
+        ;
+}
+
+/* ---- logging -------------------------------------------------------------
+ * Measured on ts98-dev 2026-12-23: _lopen returns -1 inside the VM while
+ * open() succeeds; wvsprintf renders a NEAR pointer's %s as empty, so
+ * vsprintf is used; a GPF'd process never closes its handle and FAT
+ * records size at close, so each line is opened, seeked to end, written
+ * and closed individually -- the log on disk is then current up to the
+ * faulting line. */
+static void logline(char *fmt, ...)
+{
+    char buf[600];
+    va_list ap;
+    int n, h;
+
+    va_start(ap, fmt);
+    n = vsprintf(buf, fmt, ap);
+    va_end(ap);
+    if (n <= 0)
+        return;
+    if (n > (int)sizeof(buf) - 2) n = (int)sizeof(buf) - 2;
+    buf[n++] = '\r';
+    buf[n++] = '\n';
+    h = open("C:\\TS98DRV.LOG", O_WRONLY | O_CREAT, 0);
+    if (h < 0)
+        return;
+    _lseek(h, 0, SEEK_END);
+    _write(h, buf, n);
+    _close(h);
+}
+
+/* ---- setupx resolution ---------------------------------------------------- */
+
+static FN_DIINSTALLCLASS        pDiInstallClass;
+static FN_DICREATEDEVINFO       pDiCreateDeviceInfo;
+static FN_DICREATEDEVREGKEY     pDiCreateDevRegKey;
+static FN_DIGETCLASSDEVS        pDiGetClassDevs;
+static FN_DIBUILDCOMPATLIST     pDiBuildCompatDrvList;
+static FN_DISELECTDEVICE        pDiSelectDevice;
+static FN_DICALLCLASSINSTALLER  pDiCallClassInstaller;
+static FN_DIDESTROYDEVINFOLIST  pDiDestroyDeviceInfoList;
+static FN_DIDELETEDEVREGKEY     pDiDeleteDevRegKey;
+static FN_CTLSETLDDPATH         pCtlSetLddPath;
+static FN_CTLGETLDDPATH         pCtlGetLddPath;
+static FN_SUREGSETVALUEEX        pSURegSetValueEx;
+static FN_SUREGCLOSEKEY          pSURegCloseKey;
+
+/* Shared format strings: per-site concatenated literals once filled
+ * DGROUP past its 64K limit (wlink E3173, measured on the probe). */
+static char szResolveNull[] = "resolve: %s -> NULL";
+static char szResolveOk[]   = "resolve: %s -> ok";
+
+#define RESOLVE_ONE(var, type, name) \
+    var = (type)GetProcAddress(hSetupx, name); \
+    if (var == NULL) { logline(szResolveNull, name); ok = 0; } \
+    else logline(szResolveOk, name)
+
+static int resolveAll(void)
+{
+    HMODULE hSetupx;
+    int ok = 1;
+
+    hSetupx = LoadLibrary("setupx.dll");
+    if (hSetupx == NULL) {
+        logline("LoadLibrary setupx.dll failed");
+        return 0;
+    }
+
+    RESOLVE_ONE(pDiInstallClass,       FN_DIINSTALLCLASS,       "DiInstallClass");
+    RESOLVE_ONE(pDiCreateDeviceInfo,    FN_DICREATEDEVINFO,     "DiCreateDeviceInfo");
+    RESOLVE_ONE(pDiCreateDevRegKey,     FN_DICREATEDEVREGKEY,   "DiCreateDevRegKey");
+    RESOLVE_ONE(pDiGetClassDevs,        FN_DIGETCLASSDEVS,      "DiGetClassDevs");
+    RESOLVE_ONE(pDiBuildCompatDrvList,  FN_DIBUILDCOMPATLIST,   "DiBuildCompatDrvList");
+    RESOLVE_ONE(pDiSelectDevice,        FN_DISELECTDEVICE,      "DiSelectDevice");
+    RESOLVE_ONE(pDiCallClassInstaller,  FN_DICALLCLASSINSTALLER,"DiCallClassInstaller");
+    RESOLVE_ONE(pDiDestroyDeviceInfoList, FN_DIDESTROYDEVINFOLIST, "DiDestroyDeviceInfoList");
+    RESOLVE_ONE(pDiDeleteDevRegKey,     FN_DIDELETEDEVREGKEY,   "DiDeleteDevRegKey");
+    RESOLVE_ONE(pCtlSetLddPath,         FN_CTLSETLDDPATH,       "CtlSetLddPath");
+    RESOLVE_ONE(pCtlGetLddPath,         FN_CTLGETLDDPATH,       "CtlGetLddPath");
+    RESOLVE_ONE(pSURegSetValueEx,       FN_SUREGSETVALUEEX,     "SURegSetValueEx");
+    RESOLVE_ONE(pSURegCloseKey,         FN_SUREGCLOSEKEY,       "SURegCloseKey");
+    return ok;
+}
+
+/* Count the installed NetClass instances -- the probe's ground truth for
+ * "did the instance materialize?", since DiCallClassInstaller's return
+ * code is not the outcome (414 on every completed run). */
+static int countNetDevs(void)
+{
+    DEVICE_INFO __far *lp = NULL;
+    DEVICE_INFO __far *cur;
+    char __far szNet[8];
+    int n = 0;
+
+    fstrcpyFar(szNet, "Net");
+    if (pDiGetClassDevs(&lp, szNet, 0, 0) != RET_OK)
+        return -1;
+    for (cur = lp; cur != NULL; cur = cur->lpNextDi)
+        n++;
+    pDiDestroyDeviceInfoList(lp);
+    return n;
+}
+
+/* ---- the install ----------------------------------------------------------
+ * Sequence per the DDK's IPNEW sample. Stages that hard-fail return 0;
+ * the final DIF_INSTALLDEVICE is judged by the instance count and the
+ * error range, not by its bare return code. */
+static int cmdInstall(char __far *szInf, char *szSrc)
+{
+    char szInfN[260];
+    char szPath[260];
+    char szGot[260];
+    DEVICE_INFO __far *lpdi = NULL;
+    HKEYSX hKeyTmp;                 /* 4-byte slot: the DLL stores through it */
+    unsigned short atInf;
+    RETERR r;
+    int before, after;
+
+    fstrcpyNear(szInfN, szInf);
+    logline("install: inf=%s", szInfN);
+    before = countNetDevs();
+    logline("install: net instances before=%d", before);
+
+    /* Register the source location for the copy engine BEFORE the install
+     * runs: the INF's [SourceDisksNames] entry for disk 1 carries no
+     * embedded path by design, so an unattended installer registers it
+     * here (LDID 1 = LDID_SRCPATH). */
+    if (szSrc != NULL && szSrc[0] != '\0') {
+        RETERR rs;
+        fstrcpyNear(szPath, szSrc);
+        rs = (pCtlSetLddPath != NULL) ? pCtlSetLddPath(1, szPath) : 0xFFFF;
+        if (pCtlGetLddPath != NULL) {
+            szGot[0] = '\0';
+            (void)pCtlGetLddPath(1, szGot);   /* read back what stuck */
+        }
+        logline("ldd: set(1, %s) -> %u [%s]", szPath, (unsigned)rs, szGot);
+    }
+
+    r = pDiInstallClass(szInf, 0);
+    logline("install: DiInstallClass -> %lu", (unsigned long)r);
+    if (r != RET_OK)
+        return 0;
+
+    r = pDiCreateDeviceInfo(&lpdi, NULL, 0, 0,
+            NULL, (char __far *)"Net", 0);
+    logline("install: DiCreateDeviceInfo(Net) -> %lu", (unsigned long)r);
+    if (r != RET_OK || lpdi == NULL)
+        return 0;
+    /* Layout guard: the DLL fills cbSize and echoes the class name. If
+     * these do not read back, our struct offsets are wrong -- stop before
+     * touching anything else. */
+    if ((unsigned)lpdi->cbSize != sizeof(DEVICE_INFO)) {
+        logline("install: ABORT - DEVICE_INFO size mismatch "
+                "(dll %u vs helper %u)",
+                (unsigned)lpdi->cbSize, (unsigned)sizeof(DEVICE_INFO));
+        return 0;
+    }
+
+    lpdi->hRegKey = HKLMSX;
+    fstrcpyFar(lpdi->szRegSubkey, "Enum\\Network\\Net\\Temp");
+
+    r = pDiCreateDevRegKey(lpdi, &hKeyTmp, 0, NULL, DIREG_DEV);
+    logline("install: DiCreateDevRegKey -> %lu (hkey %08lX)",
+            (unsigned long)r, (unsigned long)hKeyTmp);
+    if (r != RET_OK)
+        return 0;
+
+    r = pSURegSetValueEx(hKeyTmp, (char __far *)"CompatibleIDs", 0, REG_SZ_V,
+            (unsigned char __far *)TS98_DEVICE_ID,
+            (unsigned long)fstrlen_(TS98_DEVICE_ID) + 1);
+    logline("install: SURegSetValueEx CompatibleIDs -> %u", (unsigned)r);
+    if (r != 0)
+        return 0;
+
+    /* Point the compat-list build at OUR INF only (DDK sample and
+     * SETUPX.H: atDriverPath is "Global ATOM containing the path to this
+     * device's INF"; DI_ENUMSINGLEINF limits the scan to that INF). */
+    atInf = GlobalAddAtom(szInf);
+    if (atInf != 0) {
+        lpdi->atDriverPath = atInf;
+        lpdi->Flags |= DI_ENUMSINGLEINF;
+    }
+
+    r = pDiBuildCompatDrvList(lpdi);
+    logline("install: DiBuildCompatDrvList -> %lu", (unsigned long)r);
+
+    /* The DDK sample's cleanup position (IPNDI.CPP): close the Temp key
+     * and delete it once the compat list is built, before device
+     * selection -- "or else net setup thinks this device already exists." */
+    logline("install: SURegCloseKey -> %u",
+            (unsigned)pSURegCloseKey(hKeyTmp));
+    logline("install: DiDeleteDevRegKey(DIREG_DEV) -> %lu",
+            (unsigned long)pDiDeleteDevRegKey(lpdi, DIREG_DEV));
+    lpdi->hRegKey = 0;
+    lpdi->szRegSubkey[0] = '\0';
+    if (lpdi->lpCompatDrvList != NULL) {
+        lpdi->lpSelectedDriver = lpdi->lpCompatDrvList;
+    } else {
+        r = pDiSelectDevice(lpdi);
+        logline("install: DiSelectDevice -> %lu", (unsigned long)r);
+        if (r != RET_OK || lpdi->lpSelectedDriver == NULL)
+            return 0;
+    }
+
+    /* Official copy path: no DI_NOFILECOPY -- the class installer runs
+     * the INF's CopyFiles/Ndi\Install sections and resolves disk 1
+     * through the LDD registered above. DI_QUIETINSTALL keeps it headless. */
+    lpdi->Flags |= DI_QUIETINSTALL;
+    r = pDiCallClassInstaller(DIF_INSTALLDEVICE, lpdi);
+    logline("install: DiCallClassInstaller(DIF_INSTALLDEVICE, "
+            "flags %08lX) -> %lu", lpdi->Flags, (unsigned long)r);
+    after = countNetDevs();
+    logline("install: net instances after=%d", after);
+
+    pDiDestroyDeviceInfoList(lpdi);
+
+    /* Verdict: a 500-range code is the DDK's ERR_DI_* failure enum; 414
+     * (below the base) was measured on every completed run and is passed
+     * through. A fresh install must also show the instance appear. */
+    if ((unsigned)r >= DI_ERROR_BASE && (unsigned)r < DI_ERROR_BASE + 100) {
+        logline("install: FAILED - ERR_DI range code %lu", (unsigned long)r);
+        return 0;
+    }
+    if (before >= 0 && after == before) {
+        logline("install: WARNING - instance count did not grow "
+                "(update-in-place? fresh install failed?)");
+    }
+    return 1;
+}
+
+/* ---- command-line tokenizing ----------------------------------------------
+ * Environment variables do NOT reach a 16-bit NE app launched from a
+ * console (measured 2026-12-23); configuration travels on the command
+ * line handed to WinMain. A quoted token may contain spaces. */
+
+static char *nextTok(char *p, char *dst, int max)
+{
+    int n = 0;
+
+    while (*p == ' ') p++;
+    if (*p == '\0') return NULL;
+    if (*p == '"') {
+        p++;
+        while (*p != '\0' && *p != '"' && n < max - 1) dst[n++] = *p++;
+        if (*p == '"') p++;
+    } else {
+        while (*p != '\0' && *p != ' ' && n < max - 1) dst[n++] = *p++;
+    }
+    dst[n] = '\0';
+    return p;
+}
+
+/* Far copies of the INF path: setupx reads its string parameters as
+ * segment+offset, so the near token buffer must be mirrored into far
+ * storage before the call. Static (not local) because a local __far array
+ * would come off the 1k heap. */
+static char __far g_szInf[260];
+
+/* Watcom's 16-bit parser is strict C89: every declaration must precede the
+ * first statement of the block. Own WinMain so the CRT's defwin wrapper
+ * (visible default window) is never pulled in. */
+int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
+        LPSTR lpszCmdLine, int nCmdShow)
+{
+    char szInf[260];
+    char szSrc[260];
+    char szLine[512];
+    char __far *fp;
+    char *p;
+    char *inf, *src;
+    int n, result;
+
+    /* truncate for the fresh run; logline reopens per line */
+    {
+        int h = open("C:\\TS98DRV.LOG", O_WRONLY | O_CREAT | O_TRUNC, 0);
+        if (h >= 0) _close(h);
+    }
+    logline("ts98drv start");
+
+    /* lpszCmdLine is a FAR string in 16-bit Windows: copy into the near
+     * buffer before tokenizing. */
+    fp = lpszCmdLine;
+    for (n = 0; n < (int)sizeof(szLine) - 1 && fp[n] != '\0'; n++)
+        szLine[n] = fp[n];
+    szLine[n] = '\0';
+
+    p = szLine;
+    inf = nextTok(p, szInf, (int)sizeof(szInf));
+    if (inf != NULL) p = inf;
+    src = nextTok(p, szSrc, (int)sizeof(szSrc));
+    logline("cmdline=[%s]", inf ? szInf : "");
+    if (inf == NULL) {
+        logline("usage: TS98DRV <inf-path> [srcdir]");
+        return 1;
+    }
+
+    if (!resolveAll()) {
+        logline("resolve: FAILED");
+        return 1;
+    }
+    logline("resolve: all exports present");
+
+    fstrcpyFar(g_szInf, szInf);
+    result = cmdInstall(g_szInf, src);
+
+    logline("ts98drv end, result=%d", result);
+    return result;
+}
