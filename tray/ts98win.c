@@ -5182,7 +5182,23 @@ static void menu_draw(LPDRAWITEMSTRUCT di)
     SetTextColor(di->hDC, GetSysColor(sel ? COLOR_HIGHLIGHTTEXT
                                            : COLOR_MENUTEXT));
     SetBkColor(di->hDC, GetSysColor(sel ? COLOR_HIGHLIGHT : COLOR_MENU));
-    SelectObject(di->hDC, (HFONT)GetStockObject(DEFAULT_GUI_FONT));
+    /* the tailnet name and its (connected) state ride bold (human
+     * 2026-12-23); the IP line stays regular */
+    {
+        HFONT hf = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        if (di->itemID == IDT_STATUS || di->itemID == IDT_STATE) {
+            static HFONT mb = NULL;   /* built once; the menu can open before
+                                       * the main window has g_fontBold */
+            if (!mb) {
+                LOGFONTA lf;
+                GetObjectA(hf, sizeof(lf), &lf);
+                lf.lfWeight = FW_BOLD;
+                mb = CreateFontIndirectA(&lf);
+            }
+            hf = mb;
+        }
+        SelectObject(di->hDC, hf);
+    }
     r = di->rcItem;
     r.left += MENU_TEXT_INDENT();
     DrawTextA(di->hDC, txt, -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -5747,6 +5763,20 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         else if (mis->itemID == IDT_STATE) t = "(connected)";
         if (!t) break;
         f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        {
+            /* the bold status lines must measure in THEIR face or the menu
+             * clips the widest one (menu_draw bolds IDT_STATUS/IDT_STATE) */
+            static HFONT mb = NULL;
+            if (mis->itemID == IDT_STATUS || mis->itemID == IDT_STATE) {
+                LOGFONTA lf;
+                if (!mb) {
+                    GetObjectA(f, sizeof(lf), &lf);
+                    lf.lfWeight = FW_BOLD;
+                    mb = CreateFontIndirectA(&lf);
+                }
+                f = mb;
+            }
+        }
         dc = GetDC(NULL);
         ob = SelectObject(dc, f);
         GetTextExtentPoint32A(dc, t, (int)strlen(t), &sz);
