@@ -37,9 +37,13 @@
  * (the DDK's ERR_DI_* enum) are treated as failure here; everything else
  * is logged and passed through.
  *
- * Log: C:\TS98DRV.LOG (truncated each run). NE apps have no console; the
- * name stays within FAT 8.3 because the 16-bit file API cannot express a
- * longer base name (measured: "TS98PRB16.LOG" opened as "TS98PRB1.LOG").
+ * Log: <install dir>\Logs\TS98DRV.LOG (truncated each run), stamp at
+ * <install dir>\TS98DRV.VER. The install dir is derived from the INF
+ * path; C:\TS98DRV.LOG / C:\TS98DRV.VER are the fallback for a manual
+ * run before the install dir exists. NE apps have no console; the base
+ * names stay within FAT 8.3 because the 16-bit file API cannot express
+ * a longer base name (measured: "TS98PRB16.LOG" opened as
+ * "TS98PRB1.LOG").
  *
  * Build: build16.sh (OpenWatcom arml64 host, wcc -zq + global-directive
  * wlink response file; see the script header for the measured quirks).
@@ -217,6 +221,12 @@ static void fstrcpyNear(char *dst, char __far *src)
  * records size at close, so each line is opened, seeked to end, written
  * and closed individually -- the log on disk is then current up to the
  * faulting line. */
+/* Log/stamp live in the INSTALL dir (derived from the INF path in
+ * WinMain); C:\\ is the fallback for a manual run whose install dir
+ * has no Logs\\ yet. Measured 2026-12-23: writing to C:\\ root left
+ * detritus the human had to hunt down. */
+static char g_logPath[280] = "C:\\TS98DRV.LOG";
+
 static void logline(char *fmt, ...)
 {
     char buf[600];
@@ -231,9 +241,16 @@ static void logline(char *fmt, ...)
     if (n > (int)sizeof(buf) - 2) n = (int)sizeof(buf) - 2;
     buf[n++] = '\r';
     buf[n++] = '\n';
-    h = open("C:\\TS98DRV.LOG", O_WRONLY | O_CREAT, 0);
-    if (h < 0)
-        return;
+    h = open(g_logPath, O_WRONLY | O_CREAT, 0);
+    if (h < 0) {
+        static int fellback = 0;
+        if (!fellback) {
+            fellback = 1;
+            h = open("C:\\TS98DRV.LOG", O_WRONLY | O_CREAT, 0);
+        }
+        if (h < 0)
+            return;
+    }
     _lseek(h, 0, SEEK_END);
     _write(h, buf, n);
     _close(h);
@@ -372,11 +389,13 @@ static int readInfVer(char *path)
     return 0;
 }
 
+static char g_stampPath[280] = "C:\\TS98DRV.VER";
+
 static int readStamp(char *out, int max)
 {
     int h, n;
 
-    h = open("C:\\TS98DRV.VER", O_RDONLY, 0);
+    h = open(g_stampPath, O_RDONLY, 0);
     if (h < 0)
         return 0;
     n = read(h, out, max - 1);
@@ -391,7 +410,7 @@ static void writeStamp(char *ver)
 {
     int h;
 
-    h = open("C:\\TS98DRV.VER", O_WRONLY | O_CREAT | O_TRUNC, 0);
+    h = open(g_stampPath, O_WRONLY | O_CREAT | O_TRUNC, 0);
     if (h >= 0) {
         _write(h, ver, fstrlen_(ver));
         _close(h);
@@ -685,13 +704,9 @@ int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
     char *p;
     char *inf, *src;
     int n, result;
+    int srcDerived = 0;
 
-    /* truncate for the fresh run; logline reopens per line */
-    {
-        int h = open("C:\\TS98DRV.LOG", O_WRONLY | O_CREAT | O_TRUNC, 0);
-        if (h >= 0) _close(h);
-    }
-    logline("ts98drv start");
+    /* command line first: the log path depends on the INF location */
 
     /* lpszCmdLine is a FAR string in 16-bit Windows: copy into the near
      * buffer before tokenizing. */
@@ -700,7 +715,6 @@ int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
         szLine[n] = fp[n];
     szLine[n] = '\0';
 
-    logline("cmdline=[%s]", szLine);
     p = szLine;
     inf = nextTok(p, szInf, (int)sizeof(szInf));
     if (inf != NULL) p = inf;
@@ -712,8 +726,47 @@ int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
     if (src == NULL) {
         deriveSrcDir(szInf, szSrc, (int)sizeof(szSrc));
         src = szSrc;
-        logline("srcdir derived from inf path: [%s]", szSrc);
+        srcDerived = 1;
     }
+
+    /* Log and stamp go to the install dir: INF sits at
+     * <install>\\DRIVER\\*.inf, so strip two components. A shallow
+     * path leaves the C:\\ defaults in place. */
+    {
+        char root[260];
+        fstrcpyNear(root, szInf);
+        /* strip file name */
+        deriveSrcDir(root, root, (int)sizeof(root));   /* ...\\DRIVER */
+        if (root[0] != '\0' && root[fstrlen_(root) - 1] != '\\') {
+            char tmp[260];
+            fstrcpyNear(tmp, root);
+            deriveSrcDir(tmp, root, (int)sizeof(root)); /* ...\\TS98 */
+        }
+        if (root[0] != '\0') {   /* a separatorless INF leaves root empty:
+                                  * keep the C:\ defaults in that case */
+            if (root[fstrlen_(root) - 1] == '\\') {
+                sprintf(g_logPath, "%sLogs\\TS98DRV.LOG", root);
+                sprintf(g_stampPath, "%sTS98DRV.VER", root);
+            } else {
+                sprintf(g_logPath, "%s\\Logs\\TS98DRV.LOG", root);
+                sprintf(g_stampPath, "%s\\TS98DRV.VER", root);
+            }
+            /* truncate the log each run (open succeeds only once the
+             * install dir's Logs\ exists; logline falls back to C:\
+             * otherwise) */
+            {
+                int h = open(g_logPath, O_WRONLY | O_CREAT | O_TRUNC, 0);
+                if (h >= 0)
+                    _close(h);
+            }
+        }
+        logline("log=%s stamp=%s", g_logPath, g_stampPath);
+    }
+    /* early lines are logged only once the log path is final, so the
+     * per-run truncate above cannot discard them */
+    logline("cmdline=[%s]", szLine);
+    if (srcDerived)
+        logline("srcdir derived from inf path: [%s]", szSrc);
 
     if (!resolveAll()) {
         logline("resolve: FAILED");

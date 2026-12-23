@@ -86,68 +86,28 @@ Function OptionsPageLeave
     ${EndIf}
 FunctionEnd
 
-/* Is TS98 loaded? Process-list walk (CreateToolhelp32Snapshot +
- * Process32First/Next, ANSI forms -- 98 has no W versions). Both
- * TS98WIN.EXE (app) and TS98.EXE (daemon) lock files in the install
- * dir. PROCESSENTRY32A = 9 DWORDs + szExeFile[260] = 296 bytes; the
- * &l4 struct member writes the total size into dwSize automatically.
- * szExeFile holds a FULL PATH on 9x (rules 10), so the directory is
- * stripped before a case-insensitive lstrcmpiA against the two names.
- * Result lands in $AppRunning ("1"/"0"); the breadcrumb log line is
- * what pins down any future misread. History: the mutex/?e check did
- * not fire and the FindWindowA check fired with nothing running on
- * ts98-dev 2026-12-23 -- both unexplained, both removed. */
-Function CheckAppRunning
-    StrCpy $AppRunning "0"
-    System::Call '*(&l4,i,i,i,i,i,i,i,i,&t260)p.r2'
-    System::Call 'kernel32::CreateToolhelp32Snapshot(i 2, i 0)i.r3'
-    IntCmp $3 -1 procchk_done
-    System::Call 'kernel32::Process32First(i r3, i r2)i.r4'
-    IntCmp $4 0 procchk_done
-    procchk_loop:
-        System::Call '*$2(i,i,i,i,i,i,i,i,i,&t260 .r5)'
-        /* strip the directory: walk $6 past every backslash */
-        StrCpy $6 0
-        procchk_scan:
-            StrCpy $7 $5 1 $6
-            StrCmp $7 "" procchk_scanned
-            StrCmp $7 "\" procchk_sep
-            IntOp $6 $6 + 1
-            Goto procchk_scan
-        procchk_sep:
-            IntOp $6 $6 + 1
-            StrCpy $5 $5 "" $6
-            Goto procchk_scan
-        procchk_scanned:
-        System::Call 'kernel32::lstrcmpiA(t $5, t "TS98WIN.EXE") i.r7'
-        IntCmp $7 0 procchk_found
-        System::Call 'kernel32::lstrcmpiA(t $5, t "TS98.EXE") i.r7'
-        IntCmp $7 0 procchk_found
-        System::Call 'kernel32::Process32Next(i r3, i r2)i.r4'
-        IntCmp $4 0 procchk_done
-        Goto procchk_loop
-    procchk_found:
-        StrCpy $AppRunning "1"
-    procchk_done:
-    System::Call 'kernel32::CloseHandle(i r3)'
-    System::Free $2
-    FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
-    ${If} $2 <> 0
-        FileWrite $2 "proc check: running=$AppRunning$\r$\n"
-        FileClose $2
-    ${EndIf}
-FunctionEnd
+/* The running-app check body lives in checkapprunning.nsh and is
+ * included twice: NSIS splits install/uninstall call contexts by
+ * function-name prefix, so each side needs its own copy. */
+!define CHKFN un.CheckAppRunning
+!include "checkapprunning.nsh"
+!undef CHKFN
+!define CHKFN CheckAppRunning
+!include "checkapprunning.nsh"
+!undef CHKFN
 
 Section "TS98"
     ; Refuse to install over a running copy (see header note).
-    ${Do}
-        Call CheckAppRunning
-        ${If} $AppRunning != "1"
-        ${ExitDo}
-        ${EndIf}
-        MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "TS98 is still running.$\r$\n$\r$\n$\r$\nExit TS98 (tray icon, then Exit) and click OK to continue, or Cancel to abort the install." IDCANCEL
-        Abort
-    ${Loop}
+install_gate_top:
+    Call CheckAppRunning
+    StrCmp $AppRunning "1" 0 install_gate_prompt
+    Goto install_gate_done
+install_gate_prompt:
+    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "TS98 is still running.$\r$\n$\r$\n$\r$\nExit TS98 (tray icon, then Exit) and click OK to continue, or Cancel to abort the install." IDCANCEL
+    IntCmp $0 2 0 install_gate_top install_gate_abort
+install_gate_abort:
+    Abort
+install_gate_done:
     ; The app's Exit asks the daemon to stop; give it a moment to release
     ; TS98.EXE before the copy reaches it.
     Sleep 2500
@@ -198,9 +158,13 @@ Section "TS98"
         FileWrite $2 "drv path: ret=$0 arg=$8$\r$\n"
         FileClose $2
     ${EndIf}
-    /* 16-bit helper, silent; exit 0 = sequence completed. */
+    /* Migrate away from the pre-fix layout, which left the helper's
+     * log and stamp at the C:\ root. */
+    Delete "C:\TS98DRV.LOG"
+    Delete "C:\TS98DRV.VER"
+    /* 16-bit helper, silent; exit 0 = sequence completed. Writes its
+     * log to $INSTDIR\Logs (created above) and stamps $INSTDIR. */
     ExecWait '"$INSTDIR\TS98DRV.EXE" "$8"' $DrvResult
-    CopyFiles /SILENT "C:\TS98DRV.LOG" "$INSTDIR\Logs\TS98DRV.LOG"
     ${If} $DrvResult != 0
         MessageBox MB_ICONEXCLAMATION \
             "The adapter install returned $DrvResult.$\r$\nSee $INSTDIR\Logs\TS98DRV.LOG for the stage log."
@@ -226,6 +190,22 @@ dosetupreboot:
 FunctionEnd
 
 Section "Uninstall"
+    ; Same running-copy gate as install: with TS98 alive the shortcuts
+    ; delete first and every EXE delete then fails silently on the open
+    ; handle, leaving the app behind (measured on ts98-dev 2026-12-23).
+    ; OK re-checks and continues; Cancel aborts.
+uninstall_gate_top:
+    Call un.CheckAppRunning
+    StrCmp $AppRunning "1" 0 uninstall_gate_prompt
+    Goto uninstall_gate_done
+uninstall_gate_prompt:
+    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "TS98 is still running.$\r$\n$\r$\n$\r$\nExit TS98 (tray icon, then Exit) and click OK to continue, or Cancel to abort the uninstall." IDCANCEL
+    IntCmp $0 2 0 uninstall_gate_top uninstall_gate_abort
+uninstall_gate_abort:
+    Abort
+uninstall_gate_done:
+    Sleep 2500
+
     Delete "$DESKTOP\TS98.lnk"
     Delete "$SMPROGRAMS\TS98\TS98.lnk"
     RMDir "$SMPROGRAMS\TS98"
@@ -236,9 +216,16 @@ Section "Uninstall"
     Delete "$INSTDIR\TS98DRV.EXE"
     Delete "$INSTDIR\LICENSE.TXT"
     Delete "$INSTDIR\3RDPARTY.TXT"
+    Delete "$INSTDIR\TS98DRV.VER"
     Delete "$INSTDIR\DRIVER\TS98_9X.inf"
     Delete "$INSTDIR\DRIVER\TS98MIN.SYS"
     RMDir "$INSTDIR\DRIVER"
+    Delete "$INSTDIR\Logs\*.*"
+    RMDir "$INSTDIR\Logs"
+    Delete "$WINDIR\TS98SETUP.LOG"
+    ; Pre-fix layout leftovers at the C:\ root.
+    Delete "C:\TS98DRV.LOG"
+    Delete "C:\TS98DRV.VER"
     Delete "$INSTDIR\Uninstall TS98.exe"
     RMDir "$INSTDIR"
     DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\TS98"
