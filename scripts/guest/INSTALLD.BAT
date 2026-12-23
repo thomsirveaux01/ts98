@@ -22,16 +22,16 @@ if exist C:\TS98\TS98ACCT xcopy /y /e /i /q C:\TS98\TS98ACCT "C:\Program Files\T
 
 copy /y D:\TS98.EXE      "C:\Program Files\TS98\TS98.EXE"
 copy /y D:\TS98WIN.EXE   "C:\Program Files\TS98\TS98WIN.EXE"
-copy /y D:\T98CLI.EXE    "C:\Program Files\TS98\T98CLI.EXE"
-copy /y D:\T98REPAIR.EXE "C:\Program Files\TS98\T98REPAIR.EXE"
-copy /y D:\LICENSE.TXT   "C:\Program Files\TS98\LICENSE.TXT"
-copy /y D:\THIRDPTY.TXT  "C:\Program Files\TS98\THIRDPTY.TXT"
+copy /y D:\TS98CLI.EXE    "C:\Program Files\TS98\TS98CLI.EXE"
+copy /y D:\TS98FIX.EXE    "C:\Program Files\TS98\TS98FIX.EXE"
+copy /y D:\LICENSE.TXT    "C:\Program Files\TS98\LICENSE.TXT"
+copy /y D:\3RDPARTY.TXT   "C:\Program Files\TS98\3RDPARTY.TXT"
 xcopy /y /i D:\DRIVER\*.* "C:\Program Files\TS98\DRIVER\"
 
 if not exist "C:\Program Files\TS98\TS98.EXE"      goto :miss_d
 if not exist "C:\Program Files\TS98\TS98WIN.EXE"   goto :miss_t
-if not exist "C:\Program Files\TS98\T98CLI.EXE"    goto :miss_c
-if not exist "C:\Program Files\TS98\T98REPAIR.EXE" goto :miss_s
+if not exist "C:\Program Files\TS98\TS98CLI.EXE"    goto :miss_c
+if not exist "C:\Program Files\TS98\TS98FIX.EXE"    goto :miss_s
 if not exist "C:\Program Files\TS98\DRIVER\TS98MIN.SYS" goto :miss_drv
 
 echo.
@@ -40,7 +40,7 @@ echo  Files staged to C:\Program Files\TS98. Two steps left:
 echo
 echo  1. Install the driver: Add New Hardware (or Device
 echo     Manager) -^> Have Disk -^> C:\Program Files\TS98\DRIVER
-echo     (TS98MIN.INF). Then REBOOT.
+echo     (TS98_9X.INF on 9x, TS98_NT.INF on Windows 2000). REBOOT.
 echo
 echo  2. After the reboot, start TS98WIN. It walks you through
 echo     authentication (URL or auth key) and picks the node
@@ -56,10 +56,10 @@ goto :end
 echo MISSING: C:\Program Files\TS98\TS98WIN.EXE - is this the ts98 media?
 goto :end
 :miss_c
-echo MISSING: C:\Program Files\TS98\T98CLI.EXE - is this the ts98 media?
+echo MISSING: C:\Program Files\TS98\TS98CLI.EXE - is this the ts98 media?
 goto :end
 :miss_s
-echo MISSING: C:\Program Files\TS98\T98REPAIR.EXE - is this the ts98 media?
+echo MISSING: C:\Program Files\TS98\TS98FIX.EXE - is this the ts98 media?
 goto :end
 :miss_drv
 echo MISSING: C:\Program Files\TS98\DRIVER\TS98MIN.SYS - is this the ts98 media?

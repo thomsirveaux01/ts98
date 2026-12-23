@@ -99,7 +99,7 @@ func main() {
 	fs := flag.NewFlagSet("t98repair", flag.ContinueOnError)
 	force := fs.Bool("force", false, "write the adapter IP even if the guard refuses")
 	doReboot := fs.Bool("reboot", false, "reboot immediately after writing the adapter IP")
-	out := fs.String("out", `C:\Program Files\TS98\T98REPAIR.LOG`, "report file")
+	out := fs.String("out", `C:\Program Files\TS98\TS98FIX.LOG`, "report file")
 	fs.Parse(os.Args[1:])
 	r := &rep{l: report.New(*out)}
 

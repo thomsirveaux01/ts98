@@ -32,7 +32,7 @@ and ran **Age of Empires II LAN mode** between them, over the tailnet.
   [ T98SETUP.EXE ]  one command from "driver installed" to "node online":
                     starts the node, presents the auth URL, writes the
                     adapter IP, sets the tray autostart.
-  [ T98CLI.EXE ]    the tailscale CLI, for the daemon.
+  [ TS98CLI.EXE ]    the tailscale CLI, for the daemon.
 ```
 
 **Go-98** — a fork of the **Go toolchain** (compiler and runtime), not of

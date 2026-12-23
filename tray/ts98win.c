@@ -94,8 +94,8 @@
 #define LOCALAPI_PORT 41200
 #define INSTALL_DIR   "C:\\Program Files\\TS98"
 #define NODE_EXE      INSTALL_DIR "\\TS98.EXE"
-#define CLI_EXE       INSTALL_DIR "\\T98CLI.EXE"
-#define REPAIR_EXE    INSTALL_DIR "\\T98REPAIR.EXE"  /* g98#123: renamed+trimmed from T98SETUP */
+#define CLI_EXE       INSTALL_DIR "\\TS98CLI.EXE"
+#define REPAIR_EXE    INSTALL_DIR "\\TS98FIX.EXE"  /* g98#123: renamed+trimmed from T98SETUP */
 /* State-dir accounts (g98#91b): one tailscaled state dir per account;
  * DEFAULT is TS98DSTATE, extras are TS98ACCT\NN, the ACTIVE file picks the
  * one a launch uses. Switching = stop daemon, rewrite ACTIVE, respawn with
@@ -2925,7 +2925,7 @@ static void show_auth_wait(void)
  * Running the dialog closes and the main window opens -- the completion
  * signal. Same routing covers re-auth after wipe or logout.
  *
- * Auth-key submission runs T98CLI up --authkey=<key> hidden (SW_HIDE +
+ * Auth-key submission runs TS98CLI up --authkey=<key> hidden (SW_HIDE +
  * CREATE_NEW_CONSOLE) with output into Logs\T98AUTHK.OUT; its first line
  * becomes the status text. No process-handle waits: /status is the honest
  * source. */
@@ -2951,7 +2951,7 @@ static char   g_suNameLast[64] = "";  /* g98#127: last hostname value sent to th
 static HWND   g_hSuP3[7];   /* g98#127: slots 5/6 = Taildrop folder edit + Browse */
 static CHAR   g_suUrlSeen[480] = "";  /* last authUrl shown, to not re-set it */
 static int    g_suUpSent = 0;         /* POST /up fired once (issues the URL) */
-static int    g_suKeyPending = 0;     /* a T98CLI key run is still in flight */
+static int    g_suKeyPending = 0;     /* a TS98CLI key run is still in flight */
 static int    g_suDone = 0;           /* closed BECAUSE auth succeeded */
 static DWORD  g_suKeyAt = 0;
 static HWND   g_hSuNote = NULL;       /* g98#112: page-1a status line (adapter check) */
@@ -2969,9 +2969,9 @@ static void su_status(const CHAR *msg)
     if (g_hSuStat) SetWindowTextA(g_hSuStat, msg);
 }
 
-/* g98#102: the adapter's IP write stays the repair tool's job -- T98REPAIR
+/* g98#102: the adapter's IP write stays the repair tool's job -- TS98FIX
  * writes the daemon's CURRENT IP to the virtual adapter, logs to
- * T98REPAIR.LOG, exits in seconds. Spawned hidden (SW_HIDE +
+ * TS98FIX.LOG, exits in seconds. Spawned hidden (SW_HIDE +
  * CREATE_NEW_CONSOLE). (g98#123: this was T98SETUP's full setup flow; the
  * wizard owns everything around the tool now.) */
 static void su_run_netconf(void)
@@ -2987,7 +2987,7 @@ static void su_run_netconf(void)
     if (CreateProcessA(REPAIR_EXE, NULL, NULL, NULL, FALSE, CREATE_NEW_CONSOLE,
                        NULL, INSTALL_DIR, &si, &pi)) {
         CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);   /* fire-and-forget; T98REPAIR.LOG is the record */
+        CloseHandle(pi.hProcess);   /* fire-and-forget; TS98FIX.LOG is the record */
         blog("setup: netconf pass spawned hidden");
     } else {
         blog("setup: netconf spawn FAILED err=%lu", (unsigned long)GetLastError());
@@ -3034,8 +3034,8 @@ static void su_submit_key(HWND hwnd)
                         NULL, INSTALL_DIR, &si, &pi)) {
         DWORD e = GetLastError();
         CloseHandle(hf);
-        blog("setup: T98CLI spawn failed err=%lu", (unsigned long)e);
-        su_status("Could not start T98CLI - is it installed?");
+        blog("setup: TS98CLI spawn failed err=%lu", (unsigned long)e);
+        su_status("Could not start TS98CLI - is it installed?");
         return;
     }
     CloseHandle(pi.hThread);
@@ -3341,7 +3341,7 @@ static void su_show_adapter_page(HWND hwnd, const CHAR *hdr, const CHAR *msg)
 }
 
 /* g98#115: if the user typed a node name different from the machine name,
- * apply it the way the old T98SETUP's -name did: T98CLI up --hostname=<name>,
+ * apply it the way the old T98SETUP's -name did: TS98CLI up --hostname=<name>,
  * hidden, output to Logs\T98NAME.OUT. Fire-and-forget — the rename lands
  * seconds later and /status reflects it. An invalid name is rejected by the
  * CLI's own DNS-rule validation and the node keeps the machine name; the
@@ -3391,7 +3391,7 @@ static void su_apply_nodename(void)
                         NULL, INSTALL_DIR, &si, &pi)) {
         DWORD e = GetLastError();
         CloseHandle(hf);
-        blog("setup: name apply: T98CLI spawn failed err=%lu", (unsigned long)e);
+        blog("setup: name apply: TS98CLI spawn failed err=%lu", (unsigned long)e);
         return;
     }
     CloseHandle(pi.hThread);
@@ -3657,7 +3657,7 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 } else if (e != ERROR_SHARING_VIOLATION &&
                            GetTickCount() - g_suKeyAt > 20000) {
                     g_suKeyPending = 0;
-                    su_status("T98CLI never answered - check the key, then retry.");
+                    su_status("TS98CLI never answered - check the key, then retry.");
                     blog("setup: key run produced no file");
                 }
             }
@@ -5231,13 +5231,13 @@ static void menu_draw(LPDRAWITEMSTRUCT di)
  * its IP from the registry only at boot, so it keeps the OLD one: "connected"
  * while every packet sources an address no peer answers (measured ts98-dev
  * 2026-12-22: adapter .79, node .102, ping 100% loss). This poller supplies
- * the WHEN; T98REPAIR (g98#123) supplies the HOW.
+ * the WHEN; TS98FIX (g98#123) supplies the HOW.
  *
  * Detect: compare the daemon's IP (g_ip) with the adapter's actual IP via
  * GetAdaptersInfo -- the only enumeration that works on 98 (probe t29: MIB
  * tables return plausible garbage) -- finding the adapter by its 02-54-39-38
  * MAC prefix. TWO consecutive mismatches trigger repair, so one stale read
- * never asks for a reboot. Repair spawns T98REPAIR -force hidden with its own
+ * never asks for a reboot. Repair spawns TS98FIX -force hidden with its own
  * log (Logs\T98IPFIX.LOG), async with a 60 s kill deadline; success comes
  * from the child's log lines. A written address means reboot required (98
  * binds at boot only); yes calls ExitWindowsEx.
@@ -5452,7 +5452,7 @@ static void ipfix_start(HWND hwnd)
     PROCESS_INFORMATION pi;
     CHAR args[512];
 
-    blog("ipfix: adapter/node IP mismatch twice - running T98REPAIR");
+    blog("ipfix: adapter/node IP mismatch twice - running TS98FIX");
     DeleteFileA(IPFIXLOG_F);   /* a stale log from a past run must not read as success */
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
@@ -5465,7 +5465,7 @@ static void ipfix_start(HWND hwnd)
     wsprintfA(args, "\"%s\" -force -out \"%s\"", REPAIR_EXE, IPFIXLOG_F);
     if (!CreateProcessA(REPAIR_EXE, args, NULL, NULL, FALSE, CREATE_NEW_CONSOLE,
                         NULL, INSTALL_DIR, &si, &pi)) {
-        blog("ipfix: T98REPAIR spawn failed err=%lu", (unsigned long)GetLastError());
+        blog("ipfix: TS98FIX spawn failed err=%lu", (unsigned long)GetLastError());
         g_ipFixAsked = 1;
         return;
     }
@@ -5650,7 +5650,7 @@ static void ipfix_tick(HWND hwnd)
                 CloseHandle(g_hIpFix);
                 g_hIpFix = NULL;
                 g_ipFixAsked = 1;
-                blog("ipfix: T98REPAIR still running after %lu ms - terminated",
+                blog("ipfix: TS98FIX still running after %lu ms - terminated",
                      (unsigned long)IPFIX_KILL_MS);
                 MessageBoxA(hwnd,
                         "The TS98 address repair did not finish in time.\r\n"

@@ -1,0 +1,30 @@
+TS98 third-party notices
+========================
+
+TS98 ships these third-party components. Each keeps its upstream licence.
+
+tailscale.com - BSD 3-Clause License
+Copyright (c) 2020 Tailscale Inc & contributors
+https://github.com/tailscale/tailscale
+TS98.EXE is built from a modified fork of this code.
+
+The Go programming language - BSD 3-Clause License
+Copyright (c) 2009 The Go Authors
+https://go.dev
+TS98's executables are built with a fork of the Go toolchain; its runtime
+is linked into every binary.
+
+golang.org/x/sys - BSD 3-Clause License
+Copyright (c) 2009 The Go Authors
+https://go.googlesource.com/sys
+
+wireguard-go - MIT License
+Copyright (C) 2017-2023 WireGuard LLC. All Rights Reserved.
+https://github.com/WireGuard/wireguard-go
+Used by the tailscale fork TS98.EXE is built from.
+
+SoftEther VPN - Apache License 2.0
+Copyright (c) Daiyuu Nobori, SoftEther Project at University of Tsukuba,
+and SoftEther Corporation
+https://www.softether.org/
+DRIVER\TS98_9X.inf is a modified derivative of SoftEther's Neo9x INF file.
