@@ -183,6 +183,12 @@ typedef RETERR (__far PASCAL *FN_DICALLCLASSINSTALLER)(unsigned short wFctn,
 typedef RETERR (__far PASCAL *FN_DIDESTROYDEVINFOLIST)(DEVICE_INFO __far *lpdi);
 typedef RETERR (__far PASCAL *FN_DIDELETEDEVREGKEY)(DEVICE_INFO __far *lpdi,
         unsigned short wFlags);
+/* SETUPX.H declares both of these "RETERR WINAPI PASCAL" explicitly --
+ * same far/PASCAL shape as the rest of the Di* family. Used by dump. */
+typedef RETERR (__far PASCAL *FN_DIOPENCLASSREGKEY)(HKEYSX __far *lphk,
+        char __far *szClassName);
+typedef RETERR (__far PASCAL *FN_DIOPENDEVREGKEY)(DEVICE_INFO __far *lpdi,
+        HKEYSX __far *lphk, unsigned short wFlags);
 /* Logical Disk Descriptor services (98 DDK SETUPX.H): the copy engine
  * resolves an INF's [SourceDisksFiles] entries through logical disks;
  * an installer that knows where the source folder lives registers its
@@ -217,6 +223,25 @@ typedef unsigned short (__far PASCAL *FN_SUREGSETVALUEEX)(HKEYSX hkey,
         char __far *szValue, unsigned long wRes, unsigned long dwType,
         unsigned char __far *pData, unsigned long cbData);
 typedef unsigned short (__far PASCAL *FN_SUREGCLOSEKEY)(HKEYSX hkey);
+
+/* ---- registry READ family (98 DDK SETUPX.H declares SURegOpenKey,
+ * SURegEnumKey, SURegEnumValue, SURegQueryValueEx beside the SURegSet*
+ * pair above). Same family convention as the measured Set/Close exports:
+ * PASCAL, far strings, 32-bit slots, 16-bit AX return. Used read-only by
+ * the dump command; the install path never touches these. */
+typedef unsigned short (__far PASCAL *FN_SUREGOPENKEY)(HKEYSX hkey,
+        char __far *szSubKey, HKEYSX __far *lphkResult);
+typedef unsigned short (__far PASCAL *FN_SUREGENUMKEY)(HKEYSX hkey,
+        unsigned long dwIdx, char __far *szBuf, unsigned long cbBuf);
+typedef unsigned short (__far PASCAL *FN_SUREGENUMVALUE)(HKEYSX hkey,
+        unsigned long dwIdx, char __far *szValue,
+        unsigned long __far *lpcbValue, unsigned long __far *lpwReserved,
+        unsigned long __far *lpdwType, unsigned char __far *lpbData,
+        unsigned long __far *lpcbData);
+typedef unsigned short (__far PASCAL *FN_SUREGQUERYVALUEEX)(HKEYSX hkey,
+        char __far *szValueName, unsigned long __far *lpwReserved,
+        unsigned long __far *lpdwType, unsigned char __far *lpbData,
+        unsigned long __far *ldwBufSize);
 
 /* ---- small helpers --------------------------------------------------------
  * Small-model shape, matching the proven 16-bit installers: all strings we
@@ -302,6 +327,12 @@ static FN_CTLGETLDDPATH         pCtlGetLddPath;
 static FN_CTLADDDLD             pCtlAddLdd;
 static FN_SUREGSETVALUEEX        pSURegSetValueEx;
 static FN_SUREGCLOSEKEY          pSURegCloseKey;
+static FN_SUREGOPENKEY           pSURegOpenKey;
+static FN_SUREGENUMKEY           pSURegEnumKey;
+static FN_SUREGENUMVALUE         pSURegEnumValue;
+static FN_SUREGQUERYVALUEEX      pSURegQueryValueEx;
+static FN_DIOPENCLASSREGKEY      pDiOpenClassRegKey;
+static FN_DIOPENDEVREGKEY        pDiOpenDevRegKey;
 
 /* Resolve one export and log where it landed. Every call site passes the
  * variable, the typedef and the export name explicitly -- no token paste.
@@ -395,6 +426,16 @@ static int resolveAll(void)
     if (pCtlAddLdd == NULL) RESOLVE_LOG_NULL("CtlAddLdd");
     else RESOLVE_LOG_OK("CtlAddLdd");
 
+    pDiOpenClassRegKey = (FN_DIOPENCLASSREGKEY)
+            GetProcAddress(hSetupx, "DiOpenClassRegKey");
+    if (pDiOpenClassRegKey == NULL) RESOLVE_LOG_NULL("DiOpenClassRegKey");
+    else RESOLVE_LOG_OK("DiOpenClassRegKey");
+
+    pDiOpenDevRegKey = (FN_DIOPENDEVREGKEY)
+            GetProcAddress(hSetupx, "DiOpenDevRegKey");
+    if (pDiOpenDevRegKey == NULL) RESOLVE_LOG_NULL("DiOpenDevRegKey");
+    else RESOLVE_LOG_OK("DiOpenDevRegKey");
+
     return ok;
 }
 
@@ -442,6 +483,346 @@ static int logClassDevs(const char *tag, char __far *szClass)
     }
     logline("enum %s: count=%d", tag, n);
     return n;
+}
+
+/* ---- dump command: read back what the install wrote -----------------------
+ * Evidence for the log: the actual Class\Net\NNNN key values and the Enum
+ * instance key contents, not just "the adapter works." Read-only.
+ *
+ * Far statics for every buffer the DLL reads or writes through (the
+ * cmdInstall szCompat lesson: near stack buffers read as garbage through
+ * far-parameter calls). Calls are strictly sequential, so the buffers are
+ * shared; if the linker reports DGROUP overflow, shrink the buffers. */
+/* Buffer sizes are MAX WRITE SIZES, not preferences: the DLL writes up to
+ * *lpcbData bytes through these, so each must be >= the g_cbData cap at
+ * every call site. Shrinking g_pbData to 48 while dumpValues allowed 127
+ * overflowed into the adjacent g_dwType/g_cbData globals and the readback
+ * printed data bytes as type/len (measured ts98-dev 2026-12-23). The far
+ * statics live outside DGROUP -- shrinking them never fixed E3173. */
+static char __far g_szPath[192];         /* key path / DriverDesc buffer */
+static char __far g_szSub[40];           /* subkey/instance name in flight */
+static char __far g_szVName[48];         /* value name / temp far string */
+static unsigned char __far g_pbData[128];/* binary value data */
+static unsigned long g_dwType;
+static unsigned long g_cbName;
+static unsigned long g_cbData;
+
+/* One shared hex table: per-site copies of the literal cost DGROUP bytes
+ * (E3173 territory -- stack=60k in wlink16.lnk leaves little data room). */
+static const char g_rgHex[] = "0123456789ABCDEF";
+
+/* Log every value under h under a path tag. SURegEnumValue supplies NAMES
+ * only: its type/size out-params read back garbage on this DLL (measured
+ * ts98-dev 2026-12-23 -- names decode perfectly, type/len come back as
+ * pointer-shaped junk), while SURegQueryValueEx is measured correct (it
+ * read DriverDesc cleanly in the same run). So: EnumValue per index for the
+ * name, then QueryValueEx for type+data. 259 = no more items. */
+static void dumpValues(HKEYSX h, char *tag)
+{
+    unsigned long i;
+    unsigned long needed;
+    char szName[81];
+    char szText[129];
+
+    for (i = 0; i < 48; i++) {
+        unsigned short r;
+        g_cbName = 47;
+        g_cbData = 0;
+        g_dwType = 0;
+        r = pSURegEnumValue(h, i, g_szVName, &g_cbName, NULL,
+                &g_dwType, NULL, &g_cbData);
+        if (r != 0 && r != 122 && r != 234) {
+            if (i == 0)
+                logline("dump: %s: value scan rc=%u (no values?)", tag, (unsigned)r);
+            break;
+        }
+        fstrcpyNear(szName, g_szVName);
+        /* type+data via the measured-good QueryValueEx */
+        g_cbData = 127;
+        g_cbName = 47;
+        fstrcpyFar(g_szVName, szName);
+        r = pSURegQueryValueEx(h, g_szVName, NULL, &g_dwType,
+                g_pbData, &g_cbData);
+        needed = g_cbData;
+        if (r != 0) {
+            logline("dump: %s: %s (query rc %u)",
+                    tag, szName, (unsigned)r);
+            continue;
+        }
+        /* The export thunk writes a 16-BIT type into the slot (measured
+         * 2026-12-23: the high word is whatever the neighboring global
+         * held), so compare the low word only. */
+        if ((g_dwType & 0xFFFF) == 1) {     /* REG_SZ */
+            unsigned int k;
+            for (k = 0; k < 127 && k + 1 < g_cbData; k++)
+                szText[k] = (char)g_pbData[k];
+            szText[k] = '\0';
+            logline("dump: %s: %s type=%lu len=%lu \"%s\"",
+                    tag, szName, (unsigned)g_dwType,
+                    (unsigned)needed, szText);
+        } else {
+            char hex[64];
+            unsigned int k, pos = 0;
+            unsigned int m = (g_cbData < 16) ? (unsigned int)g_cbData : 16;
+            hex[0] = '\0';
+            for (k = 0; k < m; k++) {
+                unsigned int b = (unsigned int)g_pbData[k] & 0xFF;
+                hex[pos++] = g_rgHex[b >> 4];
+                hex[pos++] = g_rgHex[b & 0xF];
+                hex[pos++] = ' ';
+            }
+            hex[pos] = '\0';
+            logline("dump: %s: %s type=%lu len=%lu [%s]",
+                    tag, szName, (unsigned)g_dwType,
+                    (unsigned)needed, hex);
+        }
+    }
+}
+
+/* Hex-dump the first bytes of resolved exports so their real argument
+ * widths can be read off the prologue/epilogue host-side. The control is
+ * SURegSetValueEx, whose shape is already measured and known to work. */
+static void specDump(const char *name, void __far *fn)
+{
+    char __far *p;
+    unsigned int i;
+    char line[64];
+    unsigned int pos = 0;
+
+    if (fn == NULL) {
+        logline("spec: %s = NULL", name);
+        return;
+    }
+    p = (char __far *)fn;
+    for (i = 0; i < 64; i += 16) {
+        unsigned int j;
+        pos = 0;
+        for (j = 0; j < 16; j++) {
+            unsigned int b = (unsigned int)p[i + j] & 0xFF;
+            line[pos++] = g_rgHex[b >> 4];
+            line[pos++] = g_rgHex[b & 0xF];
+            line[pos++] = ' ';
+        }
+        line[pos] = '\0';
+        logline("spec: %s +%02X: %s", name, i, line);
+    }
+}
+
+static int cmdSpec(void)
+{
+    HMODULE hSetupx;
+
+    hSetupx = LoadLibrary("setupx.dll");
+    if (hSetupx == NULL) { logline("spec: LoadLibrary failed"); return 0; }
+    specDump("SURegSetValueEx", (void __far *)
+            GetProcAddress(hSetupx, "SURegSetValueEx"));
+    specDump("SURegOpenKey", (void __far *)
+            GetProcAddress(hSetupx, "SURegOpenKey"));
+    specDump("SURegEnumKey", (void __far *)
+            GetProcAddress(hSetupx, "SURegEnumKey"));
+    specDump("SURegEnumValue", (void __far *)
+            GetProcAddress(hSetupx, "SURegEnumValue"));
+    specDump("SURegQueryValueEx", (void __far *)
+            GetProcAddress(hSetupx, "SURegQueryValueEx"));
+    return 1;
+}
+
+static int cmdDump(void)
+{
+    HMODULE hSetupx;
+    HKEYSX hClass = 0, hDev = 0;
+    /* Separate declarators: Watcom binds __far to the FIRST declarator
+     * only, so "DEVICE_INFO __far *lp, *lpMine" makes lpMine NEAR and the
+     * assignment truncates the far pointer (W112, measured 2026-12-23 --
+     * it read the subkey as an empty string through the truncated
+     * pointer). */
+    DEVICE_INFO __far *lp = NULL;
+    DEVICE_INFO __far *lpMine = NULL;
+    unsigned short r;
+    int found = 0;
+
+    /* The SU* read family is resolved HERE, not in resolveAll: dump is the
+     * only consumer, and a missing read export must not fail check/install
+     * runs. Each call site NULL-checks before use. */
+    hSetupx = LoadLibrary("setupx.dll");
+    if (hSetupx == NULL) { logline("dump: LoadLibrary failed"); return 0; }
+    pSURegOpenKey = (FN_SUREGOPENKEY)
+            GetProcAddress(hSetupx, "SURegOpenKey");
+    pSURegEnumKey = (FN_SUREGENUMKEY)
+            GetProcAddress(hSetupx, "SURegEnumKey");
+    pSURegEnumValue = (FN_SUREGENUMVALUE)
+            GetProcAddress(hSetupx, "SURegEnumValue");
+    pSURegQueryValueEx = (FN_SUREGQUERYVALUEEX)
+            GetProcAddress(hSetupx, "SURegQueryValueEx");
+    logline("dump: SU exports open=%p enumkey=%p enumval=%p qv=%p",
+            (void *)pSURegOpenKey, (void *)pSURegEnumKey,
+            (void *)pSURegEnumValue, (void *)pSURegQueryValueEx);
+
+    /* --- 1. Class-instance evidence: the enumeration lists every installed
+     * Net-class device with the registry subkey the DLL associates with it.
+     * This is measured-contract territory (DiGetClassDevs ran green in the
+     * install path), and its output IS the Enum-instance evidence. */
+    if (pDiGetClassDevs == NULL) {
+        logline("dump: DiGetClassDevs unresolved");
+        return 0;
+    }
+    /* class name is a FAR string; NULL class returns an empty list
+     * (measured 2026-12-23: rc=0 with no entries, while "Net" enumerates) */
+    fstrcpyFar(g_szVName, "Net");
+    r = pDiGetClassDevs(&lp, g_szVName, 0, 0);
+    logline("dump: DiGetClassDevs(Net) -> %u", (unsigned)r);
+    if (r == RET_OK) {
+        for (; lp != NULL; lp = lp->lpNextDi) {
+            char szD[LINE_LEN_ + 1];
+            char szK[MAX_DEVNODE_ID_ + 1];
+            unsigned int k;
+            for (k = 0; k < LINE_LEN_ && lp->szDescription[k] != '\0'; k++)
+                szD[k] = lp->szDescription[k];
+            szD[k] = '\0';
+            for (k = 0; k < MAX_DEVNODE_ID_ && lp->szRegSubkey[k] != '\0'; k++)
+                szK[k] = lp->szRegSubkey[k];
+            szK[k] = '\0';
+            logline("dump: dev [%s] subkey [%s]", szD, szK);
+            {
+                char szLow[LINE_LEN_ + 1];
+                strcpy(szLow, szD);
+                strlwr(szLow);
+                if (strstr(szLow, "ts98") != NULL)
+                    lpMine = lp;
+            }
+        }
+    }
+
+    /* --- 2. The enumeration printed the ts98 instance's Enum subkey; open
+     * THAT key with SURegOpenKey (measured working: SURegOpenKey(HKLM,
+     * "Enum") -> 0 on ts98-dev 2026-12-23) and dump its values. The far
+     * subkey from the struct copies into the far buffer byte by byte. */
+    if (lpMine != NULL && pSURegOpenKey != NULL && pSURegEnumValue != NULL) {
+        /* Direct field reads -- the same pattern section 1 prints with.
+         * (A `char __far *` hop off the struct member read as an empty
+         * string here: measured 2026-12-23, the open "succeeded" because
+         * the path buffer was empty and SURegOpenKey(HKLM, "") opens the
+         * HKLM root -- which then honestly reports no values.) */
+        char szTag[MAX_DEVNODE_ID_ + 8];
+        unsigned int k, m = 0;
+        for (k = 0; lpMine->szRegSubkey[k] != '\0'
+                && k < (unsigned)sizeof(g_szPath) - 1; k++) {
+            g_szPath[k] = lpMine->szRegSubkey[k];
+            if (m < MAX_DEVNODE_ID_) szTag[m++] = lpMine->szRegSubkey[k];
+        }
+        g_szPath[k] = '\0';
+        szTag[m] = '\0';
+        strcat(szTag, " (Enum)");
+        r = pSURegOpenKey(HKLMSX, g_szPath, &hDev);
+        logline("dump: SURegOpenKey(HKLM, [%s]) -> %u (hkey %08lX)",
+                szTag, (unsigned)r, (unsigned long)hDev);
+        if (r == 0 && hDev != 0) {
+            logline("dump: === %s ===", szTag);
+            dumpValues(hDev, szTag);
+            (void)pSURegCloseKey(hDev);
+            found = 1;
+        }
+    } else {
+        logline("dump: no ts98 instance to open (mine=%p)", (void *)lpMine);
+    }
+
+    /* --- 3. The Class side, walked from the DiOpenClassRegKey handle
+     * (measured working; the raw HKLM GUID path returns rc=1011 on this
+     * DLL, logged in the v1/v2 runs). Enumerate NNNN children, read each
+     * DriverDesc, dump the ts98 one plus its subkeys. Subkey names are
+     * concatenated from short literals: the fully spelled list put DGROUP
+     * 19 bytes over (E3173, measured 2026-12-23 -- stack=60k in
+     * wlink16.lnk leaves little data room and the far buffers live
+     * outside DGROUP, so shrinking them changed nothing). */
+    if (pDiOpenClassRegKey != NULL && pSURegOpenKey != NULL &&
+            pSURegEnumKey != NULL && pSURegQueryValueEx != NULL &&
+            pSURegEnumValue != NULL) {
+        static char *const rgL1[] = { "Ndi", "NDIS", "Bindings" };
+        static char *const rgL2[] = { "Interfaces", "Install", "Params" };
+        static char *const rgL3[] = { "NetworkAddress" };  /* under Params */
+        char szSub2[48];
+        fstrcpyFar(g_szVName, "Net");
+        r = pDiOpenClassRegKey(&hClass, g_szVName);
+        logline("dump: DiOpenClassRegKey(Net) -> %u (hkey %08lX)",
+                (unsigned)r, (unsigned long)hClass);
+        if (r == RET_OK && hClass != 0) {
+            unsigned long ci;
+            int s, t;
+            for (ci = 0; ci < 64; ci++) {
+                if (pSURegEnumKey(hClass, ci, g_szSub, 40) != 0)
+                    break;
+                if (pSURegOpenKey(hClass, g_szSub, &hDev) != 0 || hDev == 0)
+                    continue;
+                g_cbData = 191;   /* <= sizeof(g_szPath); DLL writes through it */
+                fstrcpyFar(g_szVName, "DriverDesc");
+                r = pSURegQueryValueEx(hDev, g_szVName, NULL, &g_dwType,
+                        g_szPath, &g_cbData);
+                if (r == 0) {
+                    char szDesc[260];
+                    char szTag[80];
+                    fstrcpyNear(szDesc, g_szPath);
+                    strlwr(szDesc);
+                    if (strstr(szDesc, "ts98") != NULL) {
+                        fstrcpyNear(szTag, g_szSub);
+                        strcat(szTag, " (Class)");
+                        logline("dump: === %s [%s] ===", szTag, szDesc);
+                        dumpValues(hDev, szTag);
+                        for (s = 0;
+                                s < (int)(sizeof(rgL1) / sizeof(rgL1[0]));
+                                s++) {
+                            HKEYSX hTmp = 0;
+                            fstrcpyFar(g_szVName, rgL1[s]);
+                            if (pSURegOpenKey(hDev, g_szVName, &hTmp) != 0 ||
+                                    hTmp == 0)
+                                continue;
+                            fstrcpyNear(szTag, rgL1[s]);
+                            dumpValues(hTmp, szTag);
+                            /* one level under Ndi only */
+                            if (strcmp(rgL1[s], "Ndi") == 0) {
+                                for (t = 0;
+                                        t < (int)(sizeof(rgL2) /
+                                                sizeof(rgL2[0])); t++) {
+                                    HKEYSX hTmp2 = 0;
+                                    fstrcpyFar(g_szVName, rgL2[t]);
+                                    if (pSURegOpenKey(hTmp, g_szVName,
+                                                &hTmp2) != 0 || hTmp2 == 0)
+                                        continue;
+                                    strcpy(szSub2, rgL1[s]);
+                                    strcat(szSub2, "\\");
+                                    strcat(szSub2, rgL2[t]);
+                                    fstrcpyNear(szTag, szSub2);
+                                    dumpValues(hTmp2, szTag);
+                                    if (strcmp(rgL2[t], "Params") == 0) {
+                                        HKEYSX hTmp3 = 0;
+                                        fstrcpyFar(g_szVName, rgL3[0]);
+                                        if (pSURegOpenKey(hTmp2, g_szVName,
+                                                    &hTmp3) == 0 && hTmp3 != 0) {
+                                            strcat(szTag, "\\");
+                                            strcat(szTag, rgL3[0]);
+                                            dumpValues(hTmp3, szTag);
+                                            (void)pSURegCloseKey(hTmp3);
+                                        }
+                                    }
+                                    (void)pSURegCloseKey(hTmp2);
+                                }
+                            }
+                            (void)pSURegCloseKey(hTmp);
+                        }
+                        found = 1;
+                    }
+                } else {
+                    logline("dump: class subkey DriverDesc rc=%u", (unsigned)r);
+                }
+                (void)pSURegCloseKey(hDev);
+                hDev = 0;
+            }
+            (void)pSURegCloseKey(hClass);
+            hClass = 0;
+        }
+    }
+
+    logline("dump: found=%d", found);
+    return found;
 }
 
 static int cmdInstall(char __far *szInf, char __far *szDeviceId,
@@ -667,7 +1048,7 @@ int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
             szCmd, inf ? szInf : "", dev ? szDev : "");
     if (cmd == NULL) {
         logline("usage: TS98PRB16 check, stage <inf>, "
-                "install <inf> <dev> [srcdir]");
+                "install <inf> <dev> [srcdir], dump");
         return 1;
     }
 
@@ -687,6 +1068,10 @@ int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
         fstrcpyFar(g_szDev, szDev);
         result = cmdInstall(g_szInf, g_szDev,
                 src != NULL ? szSrc : NULL);
+    } else if (_stricmp(szCmd, "dump") == 0) {
+        result = cmdDump();
+    } else if (_stricmp(szCmd, "spec") == 0) {
+        result = cmdSpec();
     } else {
         logline("bad command or missing inf/deviceid argument");
     }
