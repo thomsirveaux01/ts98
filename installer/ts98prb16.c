@@ -11,13 +11,17 @@
  * layout per the DDK header, DIF_/DI_ constants shared with SetupAPI.h).
  *
  * NE apps have no console subsystem, so every result goes to a log file:
- * C:\TS98PRB16.LOG (truncated each run).
+ * C:\TS98P16.LOG (truncated each run). The name stays within FAT 8.3: the
+ * 16-bit INT-21h file API cannot express a longer base name and the FAT
+ * driver silently truncates it (measured ts98-dev 2026-12-23: opening
+ * "TS98PRB16.LOG" from a Watcom NE app produced "TS98PRB1.LOG").
  *
- * Arguments come from the environment (16-bit Windows has no
- * GetCommandLine; the launcher batch sets these):
- *   TS98P_CMD = check | stage | install
- *   TS98P_INF = full path to TS98_9X.inf        (stage, install)
- *   TS98P_DEV = device id, e.g. tsvirtualadadapter (install)
+ * Arguments come on the command line (WinMain's lpszCmdLine; console
+ * environment variables do not reach a 16-bit NE app launched from it,
+ * measured ts98-dev 2026-12-23):
+ *   TS98PRB16 check
+ *   TS98PRB16 stage "C:\path\TS98_9X.inf"
+ *   TS98PRB16 install "C:\path\TS98_9X.inf" tsvirtualadadapter
  *
  * The install sequence follows the documented NetClass flow: register the
  * INF, create a device node under Enum\Network\Net\Temp with a
@@ -130,12 +134,6 @@ static unsigned fstrlen_(char *s)
     return n;
 }
 
-static void fstrcpy(char *dst, char *src)
-{
-    while ((*dst++ = *src++) != '\0')
-        ;
-}
-
 /* far-destination variant: writes through a far struct field keep the
  * selector; only the (near) source is dereferenced directly. */
 static void fstrcpyFar(char __far *dst, char *src)
@@ -146,6 +144,14 @@ static void fstrcpyFar(char __far *dst, char *src)
 
 /* ---- logging ------------------------------------------------------------ */
 
+/* Measured on ts98-dev 2026-12-23:
+ * - Watcom's _lopen returns -1 inside the Win98 VM while open()/fopen() on
+ *   the same path succeed -> the log uses plain open/_write/close.
+ * - wvsprintf (the Win16 user.exe export) renders %s of a NEAR pointer as an
+ *   empty string: it dereferences the argument as a FAR pointer, so a
+ *   stack-local buffer reads as "" (measured via T10-T13: every %d landed,
+ *   every %s came out empty; the static-CRT vsprintf on the same inputs is
+ *   correct). logline therefore uses vsprintf, never wvsprintf. */
 static int hLog = -1;
 
 static void logline(char *fmt, ...)
@@ -155,13 +161,13 @@ static void logline(char *fmt, ...)
     int n;
 
     va_start(ap, fmt);
-    n = wvsprintf(buf, fmt, ap);
+    n = vsprintf(buf, fmt, ap);
     va_end(ap);
     if (hLog >= 0 && n > 0) {
         if (n > (int)sizeof(buf) - 2) n = (int)sizeof(buf) - 2;
         buf[n++] = '\r';
         buf[n++] = '\n';
-        _lwrite(hLog, buf, n);
+        _write(hLog, buf, n);
     }
 }
 
@@ -340,66 +346,99 @@ static int cmdInstall(char *szInf, char *szDeviceId)
     return r == RET_OK;
 }
 
+/* ---- command-line tokenizing ----------------------------------------------
+ * Measured on ts98-dev 2026-12-23: environment variables set in the console
+ * do NOT reach a 16-bit NE app launched from it (getenv saw the TS98P_*
+ * names as empty even after "set" + direct invoke). The command line handed
+ * to WinMain in lpszCmdLine does arrive, so configuration travels there:
+ *   TS98PRB16 check
+ *   TS98PRB16 stage "C:\path\TS98_9X.inf"
+ *   TS98PRB16 install "C:\path\TS98_9X.inf" tsvirtualadadapter
+ * A quoted token may contain spaces; tokens are otherwise space-delimited. */
+
+static char *nextTok(char *p, char *dst, int max)
+{
+    int n = 0;
+
+    while (*p == ' ') p++;
+    if (*p == '\0') return NULL;
+    if (*p == '"') {
+        p++;
+        while (*p != '\0' && *p != '"' && n < max - 1) dst[n++] = *p++;
+        if (*p == '"') p++;
+    } else {
+        while (*p != '\0' && *p != ' ' && n < max - 1) dst[n++] = *p++;
+    }
+    dst[n] = '\0';
+    return p;
+}
+
 /* ---- entry ----------------------------------------------------------------
- * No console, no argc/argv in NE-land: configuration arrives in the
- * environment (see header comment). */
-
-
-/* Own WinMain: with only main() defined, the CRT links its defwin wrapper
+ * Own WinMain: with only main() defined, the CRT links its defwin wrapper
  * (bld/clib/defwin/c/wmain.c -> DefaultWinMain) which opens the visible
  * "Open Watcom Windows Application" default window instead of just running
  * main (observed on ts98-dev 2026-12-23). A real 16-bit app supplies
- * WinMain, and then the defwin wrapper is never pulled in. */
-/* Watcom's 16-bit parser is strict C89: every declaration must precede
- * the first statement of the block, so no statement here to "use" the
- * parameters; their unused warnings are expected and harmless. */
+ * WinMain, and then the defwin wrapper is never pulled in.
+ * Watcom's 16-bit parser is strict C89: every declaration must precede the
+ * first statement of the block. */
 int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
         LPSTR lpszCmdLine, int nCmdShow)
 {
     char szInf[260];
     char szDev[260];
+    char szCmd[64];
+    char szLine[512];
+    char __far *fp;
+    char *p;
     char *cmd, *inf, *dev;
-    int result = 1;
+    int n, result = 1;
 
-    /* OF_CREATE truncates an existing file, as intended for a fresh run */
-    hLog = _lopen("C:\\TS98PRB16.LOG", OF_WRITE | OF_CREATE);
+    /* O_TRUNC gives the fresh-run truncation the old _lopen call wanted */
+    hLog = open("C:\\TS98P16.LOG", O_WRONLY | O_CREAT | O_TRUNC, 0);
     logline("ts98prb16 start");
 
-    cmd = getenv("TS98P_CMD");
-    inf = getenv("TS98P_INF");
-    dev = getenv("TS98P_DEV");
-    logline("TS98P_CMD=%s TS98P_INF=%s TS98P_DEV=%s",
-            cmd ? cmd : "(unset)", inf ? inf : "(unset)",
-            dev ? dev : "(unset)");
+    /* lpszCmdLine is a FAR string in 16-bit Windows: copy it into the
+     * near szLine before tokenizing (reading through the far pointer is
+     * compiler-handled; a near walk of a far pointer would truncate). */
+    fp = lpszCmdLine;
+    for (n = 0; n < (int)sizeof(szLine) - 1 && fp[n] != '\0'; n++)
+        szLine[n] = fp[n];
+    szLine[n] = '\0';
+
+    p = szLine;
+    cmd = nextTok(p, szCmd, (int)sizeof(szCmd));
+    if (cmd != NULL) p = cmd;
+    inf = nextTok(p, szInf, (int)sizeof(szInf));
+    if (inf != NULL) p = inf;
+    dev = nextTok(p, szDev, (int)sizeof(szDev));
+    logline("cmdline=[%s] inf=[%s] dev=[%s]",
+            szCmd, inf ? szInf : "", dev ? szDev : "");
     if (cmd == NULL) {
-        logline("usage: set TS98P_CMD=check|stage|install "
-                "(+ TS98P_INF, TS98P_DEV) then run TS98PRB16");
-        if (hLog >= 0) _lclose(hLog);
+        logline("usage: TS98PRB16 check | stage <inf> | "
+                "install <inf> <deviceid>");
+        if (hLog >= 0) _close(hLog);
         return 1;
     }
 
     if (!resolveAll()) {
         logline("resolve: FAILED");
-        if (hLog >= 0) _lclose(hLog);
+        if (hLog >= 0) _close(hLog);
         return 1;
     }
     logline("resolve: all exports present");
 
-    if (_stricmp(cmd, "check") == 0) {
+    if (_stricmp(szCmd, "check") == 0) {
         result = 0;                      /* resolveAll already passed */
-    } else if (_stricmp(cmd, "stage") == 0 && inf != NULL) {
-        fstrcpy(szInf, inf);
+    } else if (_stricmp(szCmd, "stage") == 0 && inf != NULL) {
         result = cmdStage(szInf);
-    } else if (_stricmp(cmd, "install") == 0 && inf != NULL && dev != NULL) {
-        fstrcpy(szInf, inf);
-        fstrcpy(szDev, dev);
+    } else if (_stricmp(szCmd, "install") == 0 && inf != NULL && dev != NULL) {
         result = cmdInstall(szInf, szDev);
     } else {
-        logline("bad command or missing TS98P_INF/TS98P_DEV");
+        logline("bad command or missing inf/deviceid argument");
     }
 
     logline("ts98prb16 end, result=%d", result);
     if (hLog >= 0)
-        _lclose(hLog);
+        _close(hLog);
     return result;
 }
