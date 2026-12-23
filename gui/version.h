@@ -6,13 +6,14 @@
 // human says "deploy" — a re-deploy to install media. It never moves on
 // commit, push, or a feature landing. The number surfaces in the About page.
 //
-// Current decree: 1.0.0 build 20 (deploy order 2026-12-23; pin-persistence
-// fix, tray-menu status rework, About/Accounts cosmetics, unique node names).
+// Current decree: 1.0.0 build 21 (deploy order 2026-12-23; allow-incoming
+// connections, name tidy-up: TS98CLI/TS98FIX/TS98_9X/TS98_NT, platform-split
+// driver folder, clean 3RDPARTY, no media README or TightVNC).
 #ifndef TS98_VERSION_H
 #define TS98_VERSION_H
 
 #define TS98_VERSION "1.0.0"
-#define TS98_BUILD   "20"
+#define TS98_BUILD   "21"
 
 /* The upstream Tailscale release this fork is pinned to (cmd/WIN9X.md in
  * tailscale-98 is authoritative). Update by hand when the pin moves. */
