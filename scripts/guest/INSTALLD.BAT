@@ -1,21 +1,12 @@
 rem ===================================================================
-rem  INSTALLD.BAT - install the ts98 app (tailscaled-mode) from the media.
+rem  INSTALL.BAT - install the ts98 app (tailscaled-mode) from the media.
 rem
-rem  PREREQUISITE, done by hand first: install the ts98 network driver
-rem  (Add New Hardware / Have Disk from this media) and REBOOT. The app
-rem  needs the adapter to exist before it can do anything.
+rem  This stages the app (including the DRIVER folder the driver install
+rem  reads from) and then tells you the two manual steps that follow:
+rem  install the driver, reboot, and let TS98WIN walk you through
+rem  authentication. No interactive setup runs from here.
 rem
 rem  Run from the guest, from the media drive:  D:\INSTALL
-rem
-rem  This stages the app and then runs T98SETUP.EXE, which is the whole
-rem  interactive part: it starts the node hidden, prints the auth URL
-rem  (open it on ANOTHER device - this machine's browser cannot load the
-rem  site), waits for you to authenticate, and configures the adapter.
-rem  When it says REBOOT REQUIRED, reboot: after that the tray icon appears
-rem  by itself at logon and starts the node. You should see nothing else.
-rem
-rem  No @ECHO OFF, deliberately: this runs in an MS-DOS window you are
-rem  watching, and an echoing script shows which line it is sitting on.
 rem
 rem  The install directory contains a SPACE ("C:\Program Files\TS98"),
 rem  so every path below is quoted. CRLF only.
@@ -32,36 +23,30 @@ if exist C:\TS98\TS98ACCT xcopy /y /e /i /q C:\TS98\TS98ACCT "C:\Program Files\T
 copy /y D:\TS98.EXE      "C:\Program Files\TS98\TS98.EXE"
 copy /y D:\TS98WIN.EXE   "C:\Program Files\TS98\TS98WIN.EXE"
 copy /y D:\T98CLI.EXE    "C:\Program Files\TS98\T98CLI.EXE"
-copy /y D:\T98SETUP.EXE  "C:\Program Files\TS98\T98SETUP.EXE"
+copy /y D:\T98REPAIR.EXE "C:\Program Files\TS98\T98REPAIR.EXE"
 copy /y D:\LICENSE.TXT   "C:\Program Files\TS98\LICENSE.TXT"
 copy /y D:\THIRDPTY.TXT  "C:\Program Files\TS98\THIRDPTY.TXT"
+xcopy /y /i D:\DRIVER\*.* "C:\Program Files\TS98\DRIVER\"
 
 if not exist "C:\Program Files\TS98\TS98.EXE"      goto :miss_d
 if not exist "C:\Program Files\TS98\TS98WIN.EXE"   goto :miss_t
 if not exist "C:\Program Files\TS98\T98CLI.EXE"    goto :miss_c
-if not exist "C:\Program Files\TS98\T98SETUP.EXE"  goto :miss_s
+if not exist "C:\Program Files\TS98\T98REPAIR.EXE" goto :miss_s
+if not exist "C:\Program Files\TS98\DRIVER\TS98MIN.SYS" goto :miss_drv
 
 echo.
 echo ============================================================
-echo  Files staged. Starting setup - the auth URL will appear
-echo  below. Open it on ANOTHER machine, authenticate, then come
-echo  back here. Setup waits; nothing else needs to be pressed.
+echo  Files staged to C:\Program Files\TS98. Two steps left:
 echo
-echo  To give the node a specific name, run:  D:\INSTALL ts98-2
-echo  (with no argument the node takes this computer's name)
+echo  1. Install the driver: Add New Hardware (or Device
+echo     Manager) -^> Have Disk -^> C:\Program Files\TS98\DRIVER
+echo     (TS98MIN.INF). Then REBOOT.
+echo
+echo  2. After the reboot, start TS98WIN. It walks you through
+echo     authentication (URL or auth key) and picks the node
+echo     name. After that only the tray icon remains.
 echo ============================================================
 echo.
-
-if "%1"=="" goto :run
-"C:\Program Files\TS98\T98SETUP.EXE" -name %1
-goto :done
-:run
-"C:\Program Files\TS98\T98SETUP.EXE"
-:done
-
-echo.
-echo If setup said REBOOT REQUIRED, reboot now. After the reboot
-echo the tray icon appears by itself and the node starts with it.
 goto :end
 
 :miss_d
@@ -74,7 +59,10 @@ goto :end
 echo MISSING: C:\Program Files\TS98\T98CLI.EXE - is this the ts98 media?
 goto :end
 :miss_s
-echo MISSING: C:\Program Files\TS98\T98SETUP.EXE - is this the ts98 media?
+echo MISSING: C:\Program Files\TS98\T98REPAIR.EXE - is this the ts98 media?
+goto :end
+:miss_drv
+echo MISSING: C:\Program Files\TS98\DRIVER\TS98MIN.SYS - is this the ts98 media?
 goto :end
 
 :end

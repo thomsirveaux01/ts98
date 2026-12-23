@@ -378,9 +378,7 @@ func call5(l *lazyProc, a, b, c, d, e uintptr) uintptr {
 // does not know the pointer escapes, so without a Go-visible reference the GC
 // is free to reuse the buffer while the OS still holds it. The symptom is not
 // a clean error -- it is a wild pointer, and on this guest it presented as an
-// invalid page fault with EIP landing in .rdata. That is the same hazard
-// already documented for spawn.CreateProcessA, where runtime.KeepAlive is
-// load-bearing, and it was missing here.
+// invalid page fault with EIP landing in .rdata.
 //
 // The leak is deliberate and bounded: this process creates a handful of strings
 // and lives for one session.
@@ -518,8 +516,7 @@ type Class struct {
 //
 // This is not decoration. RegisterClassExA stores the lpszClassName POINTER;
 // nothing in Go references that buffer afterwards, so without pinning it the GC
-// is free to reuse the memory and the window class silently corrupts. The same
-// hazard is why spawn.KeepAlive's buffers are kept alive across syscalls.
+// is free to reuse the memory and the window class silently corrupts.
 var pin = make([]interface{}, 0, 16)
 
 func pinIt(v interface{}) { pin = append(pin, v) }

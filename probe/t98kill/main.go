@@ -5,7 +5,7 @@
 // running console window blocks a clean shutdown ("You must quit this program
 // before you quit Windows"). The only way out that is not a hard power-off is to
 // call TerminateProcess from a second process. Measured on ts98-dev 2026-12-11:
-// End Task on a wedged probe left the task listed and the dialog open.
+// End Task on an unresponsive probe left the task listed and the dialog open.
 //
 // WHY THE RAW SYSSCALLS. Go's syscall.Process32First/Next bind the W variants
 // (syscall_windows.go:343-344 -> Process32FirstW / Process32NextW), and on 9x
