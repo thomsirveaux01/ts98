@@ -31,6 +31,7 @@
 #define IDT_STATUS    2
 #define IDT_DISCONN   3
 #define IDT_IP        4
+#define IDT_STATE     6   /* tray-menu "(connected)" line (human 2026-12-23) */
 #define IDT_EXIT      1
 #define IDT_OPEN      5
 #define IDT_SETTINGS  7   /* tray menu "Settings" (g98#85) */
@@ -50,7 +51,7 @@
 #define IDA_ACCT_LIST   310 /* Accounts tab controls (g98#91) */
 #define IDA_ACCT_SWITCH 311
 #define IDA_ACCT_LOGOUT 312
-#define IDA_ACCT_ADD    313 /* Add Account... (g98#91b) */
+#define IDA_ACCT_ADD    313 /* Add Account (g98#91b) */
 #define IDA_AUTH_CLOSE  314 /* auth-wait dialog (g98#91b) */
 #define IDA_SU_KEY      315 /* first-run setup: Authenticate button (g98#102) */
 #define IDA_SU_CLOSE    316 /* first-run setup: Close button (g98#102) */
@@ -165,6 +166,11 @@ __declspec(dllimport) HINSTANCE WINAPI ShellExecuteA(HWND, LPCSTR, LPCSTR,
 static HICON g_icon_live, g_icon_off, g_icon_exit;
 static HICON g_dot_live, g_dot_off;   /* 8x8 status dots; NULL -> hand-drawn fallback */
 static CHAR  g_menuStatus[128] = ""; /* WM_MEASUREITEM has no menu handle; the status text is kept here for sizing */
+
+/* owner-drawn status lines must sit in the same text gutter the system uses
+ * for normal menu items, or they hang off the menu's left edge (human
+ * 2026-12-23): the gutter is the check-mark bitmap column plus a small pad */
+#define MENU_TEXT_INDENT() (GetSystemMetrics(SM_CXMENUCHECK) + 6)
 static HICON g_hIconApp = NULL;   /* 32x32: About page only; the Explorer file
                                      icon comes from the rc's group-ID-1 icon */
 static HICON g_hIconSm  = NULL;   /* every window icon: title bar, taskbar,
@@ -1064,7 +1070,14 @@ static void pin_load(void)
     p = buf;
     while (*p && g_nPin < MAX_PINNED) {
         nl = strchr(p, '\n');
-        if (nl) { *nl = 0; nl--; if (nl >= p && *nl == '\r') *nl = 0; }
+        /* Terminate the line and strip a trailing CR, then step P past the
+         * NUL -- the old code stepped nl back onto the CR and resumed AT the
+         * NUL, so only the first line of the file ever loaded and every pin
+         * past the first was forgotten at the next start. */
+        if (nl) {
+            *nl = 0;
+            if (nl > p && nl[-1] == '\r') nl[-1] = 0;
+        }
         if (*p) lstrcpynA(g_pinNames[g_nPin++], p, 64);
         if (!nl) break;
         p = nl + 1;
@@ -4295,6 +4308,7 @@ static void show_about(int tab)
     CHAR *p;
     HFONT f;
     static HFONT abBold = NULL;   /* the About page's bold face, built once */
+    static HFONT abEdit = NULL;   /* GUI font, 2px taller lines (human 2026-12-23) */
     TCITEMA ti;
 
     if (g_hAbout && IsWindow(g_hAbout)) {
@@ -4377,7 +4391,7 @@ static void show_about(int tab)
                                GetModuleHandleA(NULL), NULL);
         SendMessageA(g_hAbTitle, WM_SETFONT, (WPARAM)abBold, TRUE);
         g_hAbTag = CreateWindowExA(0, "STATIC",
-                               "A Tailscale client for Windows 98 SE/ME.",
+                               "A Tailscale client for Windows 98 SE/ME/2000.",
                                WS_CHILD,
                                58, 60, 300, 16, hwnd, NULL,
                                GetModuleHandleA(NULL), NULL);
@@ -4395,20 +4409,28 @@ static void show_about(int tab)
         wsprintfA(vv[2], "%s", TS98_SOURCE_URL);
         for (i = 0; i < 3; i++) {
             g_hAbVL[i] = CreateWindowExA(0, "STATIC", vl[i], WS_CHILD,
-                           16, 84 + i * 15, 104, 14, hwnd, NULL,
+                           16, 84 + i * 18, 104, 14, hwnd, NULL,
                            GetModuleHandleA(NULL), NULL);
             SendMessageA(g_hAbVL[i], WM_SETFONT, (WPARAM)abBold, TRUE);
             g_hAbVV[i] = CreateWindowExA(0, "STATIC", vv[i], WS_CHILD,
-                           124, 84 + i * 15, 244, 14, hwnd, NULL,
+                           124, 84 + i * 18, 244, 14, hwnd, NULL,
                            GetModuleHandleA(NULL), NULL);
             SendMessageA(g_hAbVV[i], WM_SETFONT, (WPARAM)f, TRUE);
         }
     }
+    if (!abEdit) {
+        /* line padding inside an EDIT is font-driven, so the looser spacing
+         * the human asked for is a slightly taller line box */
+        LOGFONTA lf;
+        GetObjectA(f, sizeof(lf), &lf);
+        lf.lfHeight -= 2;
+        abEdit = CreateFontIndirectA(&lf);
+    }
     g_hAbText = CreateWindowExA(0, "EDIT", txt,
                            WS_CHILD | WS_VISIBLE |
                            ES_MULTILINE | ES_READONLY | ES_NOHIDESEL,
-                           16, 136, 348, 204, hwnd, NULL, GetModuleHandleA(NULL), NULL);
-    SendMessageA(g_hAbText, WM_SETFONT, (WPARAM)f, TRUE);
+                           16, 142, 348, 198, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+    SendMessageA(g_hAbText, WM_SETFONT, (WPARAM)abEdit, TRUE);
 
     /* Settings page (hidden until the tab is chosen) */
     g_hStAuto = CreateWindowExA(0, "BUTTON", "Start TS98 when Windows starts",
@@ -4463,20 +4485,18 @@ static void show_about(int tab)
                            "Switching accounts restarts the node on the selected tailnet.",
                            WS_CHILD,
                            24, 262, 330, 16, hwnd, NULL, GetModuleHandleA(NULL), NULL);
-    /* g98#99: Switch + Log Out share one row (slightly shortened), Add
-     * Account gets the row below at their combined width (human
-     * 2026-12-16) */
+    /* human 2026-12-23: one row, three equal-width buttons, no ellipses */
     g_hAcSwitch = CreateWindowExA(0, "BUTTON", "Switch",
                            WS_CHILD,
-                           24, 286, 105, 26, hwnd, (HMENU)IDA_ACCT_SWITCH,
+                           24, 286, 102, 26, hwnd, (HMENU)IDA_ACCT_SWITCH,
                            GetModuleHandleA(NULL), NULL);
-    g_hAcLogout = CreateWindowExA(0, "BUTTON", "Log Out...",
+    g_hAcLogout = CreateWindowExA(0, "BUTTON", "Log out",
                            WS_CHILD,
-                           137, 286, 105, 26, hwnd, (HMENU)IDA_ACCT_LOGOUT,
+                           134, 286, 102, 26, hwnd, (HMENU)IDA_ACCT_LOGOUT,
                            GetModuleHandleA(NULL), NULL);
-    g_hAcAdd = CreateWindowExA(0, "BUTTON", "Add Account...",
+    g_hAcAdd = CreateWindowExA(0, "BUTTON", "Add Account",
                            WS_CHILD,
-                           24, 318, 218, 26, hwnd, (HMENU)IDA_ACCT_ADD,
+                           244, 286, 102, 26, hwnd, (HMENU)IDA_ACCT_ADD,
                            GetModuleHandleA(NULL), NULL);
     {
         HWND hs[] = { g_hAcLbl, g_hAcList, g_hAcInfo, g_hAcNote, g_hAcSwitch, g_hAcLogout, g_hAcAdd };
@@ -5152,7 +5172,8 @@ static void menu_draw(LPDRAWITEMSTRUCT di)
     HBRUSH hb;
     int sel = (di->itemState & ODS_SELECTED) != 0;
 
-    if (di->itemID == IDT_STATUS || di->itemID == IDT_IP) sel = 0;
+    if (di->itemID == IDT_STATUS || di->itemID == IDT_IP ||
+        di->itemID == IDT_STATE) sel = 0;
     hb = CreateSolidBrush(GetSysColor(sel ? COLOR_HIGHLIGHT : COLOR_MENU));
     FillRect(di->hDC, &di->rcItem, hb);
     DeleteObject(hb);
@@ -5163,7 +5184,7 @@ static void menu_draw(LPDRAWITEMSTRUCT di)
     SetBkColor(di->hDC, GetSysColor(sel ? COLOR_HIGHLIGHT : COLOR_MENU));
     SelectObject(di->hDC, (HFONT)GetStockObject(DEFAULT_GUI_FONT));
     r = di->rcItem;
-    r.left += 4;
+    r.left += MENU_TEXT_INDENT();
     DrawTextA(di->hDC, txt, -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
@@ -5723,6 +5744,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (mis->CtlType != ODT_MENU) break;
         if (mis->itemID == IDT_STATUS)   t = g_menuStatus;
         else if (mis->itemID == IDT_IP) t = g_ip;
+        else if (mis->itemID == IDT_STATE) t = "(connected)";
         if (!t) break;
         f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
         dc = GetDC(NULL);
@@ -5730,7 +5752,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         GetTextExtentPoint32A(dc, t, (int)strlen(t), &sz);
         SelectObject(dc, ob);
         ReleaseDC(NULL, dc);
-        mis->itemWidth  = sz.cx;
+        mis->itemWidth  = sz.cx + MENU_TEXT_INDENT();
         mis->itemHeight = sz.cy;
         return TRUE;
     }
@@ -5754,29 +5776,30 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             GetCursorPos(&pt);
             hMenu = CreatePopupMenu();
             {
-                char line[128];
-                strcpy(line, "ts98 - ");
-                if (g_state && g_tailnet[0]) {
-                    lstrcatA(line, g_tailnet);
-                    lstrcatA(line, " (connected)");
-                } else {
-                    lstrcatA(line, "disconnected");
-                }
-                /* Tray layout (human 2026-12-15): unfaded non-selectable
-                 * status lines (owner-draw; menu_draw skips ODS_SELECTED
-                 * and WM_COMMAND is inert), divider, bold Open TS98,
-                 * Settings, divider, Disconnect, Exit. Win32 menus have no
-                 * bold flag, hence owner-draw. MEASURED: for MF_OWNERDRAW,
-                 * AppendMenuA's lParam is dwItemData, NOT text -- set the
-                 * string with SetMenuItemInfoA(MIIM_STRING) or it draws
-                 * blank. */
+                /* Tray layout (human 2026-12-15, status block reworked
+                 * 2026-12-23): unfaded non-selectable status lines
+                 * (owner-draw; menu_draw skips ODS_SELECTED and WM_COMMAND
+                 * is inert) -- tailnet name over "(connected)" over the
+                 * tailnet IP, no "ts98 - " prefix -- then divider, bold
+                 * Open TS98, Settings, divider, Disconnect, Exit. Win32
+                 * menus have no bold flag, hence owner-draw. MEASURED: for
+                 * MF_OWNERDRAW, AppendMenuA's lParam is dwItemData, NOT
+                 * text -- set the string with SetMenuItemInfoA(MIIM_STRING)
+                 * or it draws blank. */
                 AppendMenuA(hMenu, MF_OWNERDRAW, IDT_STATUS, NULL);
-                set_owner_text(hMenu, IDT_STATUS, line);
-                lstrcpynA(g_menuStatus, line, sizeof(g_menuStatus));
-                /* the node's tailnet IP; stale once disconnected */
-                if (g_state == 1 && g_ip[0]) {
-                    AppendMenuA(hMenu, MF_OWNERDRAW, IDT_IP, NULL);
-                    set_owner_text(hMenu, IDT_IP, g_ip);
+                if (g_state && g_tailnet[0]) {
+                    set_owner_text(hMenu, IDT_STATUS, g_tailnet);
+                    lstrcpynA(g_menuStatus, g_tailnet, sizeof(g_menuStatus));
+                    AppendMenuA(hMenu, MF_OWNERDRAW, IDT_STATE, NULL);
+                    set_owner_text(hMenu, IDT_STATE, "(connected)");
+                    /* the node's tailnet IP; stale once disconnected */
+                    if (g_ip[0]) {
+                        AppendMenuA(hMenu, MF_OWNERDRAW, IDT_IP, NULL);
+                        set_owner_text(hMenu, IDT_IP, g_ip);
+                    }
+                } else {
+                    set_owner_text(hMenu, IDT_STATUS, "disconnected");
+                    lstrcpynA(g_menuStatus, "disconnected", sizeof(g_menuStatus));
                 }
                 AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
                 AppendMenuA(hMenu, MF_STRING, IDT_OPEN, "Open TS98");
