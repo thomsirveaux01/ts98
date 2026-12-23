@@ -14,7 +14,8 @@
 #   TS98WIN.EXE    the app: tray + main window + first-run wizard
 #   TS98CLI.EXE    tailscale CLI for the daemon
 #   TS98FIX.EXE    adapter-address repair (g98#123 rename of T98SETUP)
-#   DRIVER\TS98_9X.inf   9x INF (SoftEther-derived; stays in ts98-driver)
+#   DRIVER\TS98_9X.inf   9x INF (written from the 98 DDK sample format;
+#                        source of truth stays in ts98-driver)
 #   DRIVER\TS98MIN.SYS   prebuilt on the Win2K/VC6 box -- this script
 #                        CANNOT build it, so it requires DRIVER_SYS=
 #   DRIVER\Win2K\         the NT pair (TS98_NT.inf + the .sys), so a

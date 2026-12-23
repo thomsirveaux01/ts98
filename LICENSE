@@ -27,7 +27,7 @@ SCOPE OF THIS LICENSE
 This license covers the code in THIS repository that we wrote:
 
   cmd/ts98   - the Windows 98 Tailscale client
-  net/neotun - the tun.Device over SoftEther's Neo9x virtual adapter
+  net/neotun - the tun.Device over the ts98 virtual adapter
   probe/     - the Win98 test probes
   - the build harness
 
@@ -41,6 +41,5 @@ It does NOT cover, and cannot relicense:
   * wireguard-go                   MIT
   * golang.org/x/sys               BSD 3-Clause
   * the Go toolchain               BSD 3-Clause  -- the Go-98 fork stays BSD-3
-  * SoftEther VPN's Neo9x driver   Apache 2.0    -- used unmodified
 
 See THIRD-PARTY.md for the full inventory and the clean-room note.

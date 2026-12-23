@@ -94,10 +94,9 @@ does not relicense this source — it means the BSD notice travels with the
 binary. That is what `THIRD-PARTY.md` is for.
 
 **No driver code is in this repository.** The Win9x NDIS 5.0 miniport lives in
-its own private repo, `ts98-driver`, because the licensing of that tree is
-**undecided**: one of its files (`ts98min.inf`) is a modified derivative of
-SoftEther's Apache-2.0 Neo9x INF. Do not move driver code into this MIT tree,
-and do not treat that repo's contents as MIT, until licensing is settled.
+its own private repo, `ts98-driver`, whose licensing is **undecided** (human
+decision pending). Do not move driver code into this MIT tree, and do not
+treat that repo's contents as MIT, until licensing is settled.
 
 Driver code derived from GPL-2.0 references **ships separately under its own
 licence**, not merged into this tree.

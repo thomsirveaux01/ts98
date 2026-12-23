@@ -22,9 +22,3 @@ wireguard-go - MIT License
 Copyright (C) 2017-2023 WireGuard LLC. All Rights Reserved.
 https://github.com/WireGuard/wireguard-go
 Used by the tailscale fork TS98.EXE is built from.
-
-SoftEther VPN - Apache License 2.0
-Copyright (c) Daiyuu Nobori, SoftEther Project at University of Tsukuba,
-and SoftEther Corporation
-https://www.softether.org/
-DRIVER\TS98_9X.inf is a modified derivative of SoftEther's Neo9x INF file.

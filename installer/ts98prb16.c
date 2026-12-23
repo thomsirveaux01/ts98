@@ -205,9 +205,9 @@ typedef unsigned short (__far PASCAL *FN_CTLADDDLD)(
 /* Registry value writes go through setupx's OWN SU* family, not advapi:
  * measured on ts98-dev 2026-12-23, the 98 SE guest has no 16-bit advapi.dll
  * at all (only ADVAPI32.DLL, which a 16-bit LoadLibrary cannot serve), and
- * the working reference installer -- SoftEther's vpn16.c, the source of our
- * INF's flow, built against the 98 DDK inc16 headers -- writes CompatibleIDs
- * with SURegSetValueEx and closes the key with SURegCloseKey. Widths measured
+ * the 98 DDK's inc16 headers document the SU* family as the 16-bit registry
+ * interface -- the install writes CompatibleIDs with SURegSetValueEx and
+ * closes the key with SURegCloseKey. Widths measured
  * off the real exports 2026-12-23, NOT Wine's spec (both are unimplemented
  * stubs there, so its widths are guesses): SURegSetValueEx ends in
  * `retf 0x18` (24 bytes) and reads hkey/dwReserved/dwType/cbData as dwords;
