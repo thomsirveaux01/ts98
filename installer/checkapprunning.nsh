@@ -63,12 +63,18 @@ Function ${CHKFN}
         IntCmp $4 1 procchk_loop procchk_done procchk_done
     procchk_found:
         StrCpy $AppRunning "1"
+        StrCpy $9 $5                 /* the name that matched, for the log */
     procchk_done:
     System::Call 'kernel32::CloseHandle(i r3)'
     System::Free $2
+    /* Breadcrumb: the v3 marker says which build ran; the matched name
+     * settles true-positive vs false-positive without another probe. */
     FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
     ${If} $2 <> 0
-        FileWrite $2 "proc check: running=$AppRunning$\r$\n"
+        FileWrite $2 "proc check v3: running=$AppRunning$\r$\n"
+        StrCmp $AppRunning "1" 0 bread_done
+        FileWrite $2 "  matched=[$9]$\r$\n"
+      bread_done:
         FileClose $2
     ${EndIf}
 FunctionEnd
