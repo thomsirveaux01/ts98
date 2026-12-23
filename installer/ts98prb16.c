@@ -120,12 +120,32 @@ typedef struct _DEVICE_INFO {
  * T15 verified the fix end-to-end (MessageBox called through a FARPROC
  * returns cleanly, args in order). */
 typedef RETERR (__far PASCAL *FN_DIINSTALLCLASS)(char __far *szInf, long dwFlags);
-typedef RETERR (__far PASCAL *FN_DICREATEDEVINFO)(DEVICE_INFO __far **lplpdi,
-        char __far *szDesc, long dnDevnode, HKEY16 hkey,
+/* Argument widths follow the real exports (Wine setupx.dll16.spec:
+ * DiCreateDeviceInfo (ptr str long long str str word), DiCreateDevRegKey
+ * (ptr ptr word str word) -- long/ptr slots are 32-bit, and the far-string
+ * behavior of DiInstallClass confirms it). Measured the hard way on ts98-dev
+ * 2026-12-23: hkey typed as a 16-bit HKEY16 shifted every later argument by
+ * two bytes and DiCreateDeviceInfo faulted before returning -- the install
+ * log's last line was the DiInstallClass one. hkey is 32-bit here; lphk is
+ * a 32-bit far pointer. (SURegSetValueEx keeps a 16-bit hkey: its spec slot
+ * is 'word'.)
+ *
+ * lplpdi is a FAR pointer to the output slot: SETUPX.DLL's real
+ * DiCreateDeviceInfo ends in `retf 26` (measured off the export table
+ * 2026-12-23 -- 26 bytes, matching Wine's 26-byte signature) and consumes
+ * arg 1 as a segment:offset pair it stores the result through. Watcom's
+ * `DEVICE_INFO __far **` is a NEAR pointer to a far pointer -- 2 bytes --
+ * so es:si pointed past everything the caller pushed and the first result
+ * store faulted. The typedef chain below (DDK-header style) makes arg 1 a
+ * true 4-byte far pointer, 26 bytes total. */
+typedef DEVICE_INFO __far *LPDEVICE_INFO;
+typedef LPDEVICE_INFO __far *LPLPDEVICE_INFO;
+typedef RETERR (__far PASCAL *FN_DICREATEDEVINFO)(LPLPDEVICE_INFO lplpdi,
+        char __far *szDesc, long dnDevnode, unsigned long hkey,
         char __far *szRegSubkey, char __far *szClass,
         unsigned short hwndPar);
 typedef RETERR (__far PASCAL *FN_DICREATEDEVREGKEY)(DEVICE_INFO __far *lpdi,
-        HKEY16 *lphk, unsigned short w3, char __far *szSect,
+        HKEY16 __far *lphk, unsigned short w3, char __far *szSect,
         unsigned short wType);
 typedef RETERR (__far PASCAL *FN_DIBUILDCOMPATLIST)(DEVICE_INFO __far *lpdi);
 typedef RETERR (__far PASCAL *FN_DISELECTDEVICE)(DEVICE_INFO __far *lpdi);
