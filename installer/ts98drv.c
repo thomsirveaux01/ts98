@@ -336,8 +336,14 @@ static int readInfVer(char *path)
     char *p, *c;
 
     h = open(path, O_RDONLY, 0);
-    if (h < 0)
+    if (h < 0) {
+        /* measured 2026-12-23: the 16-bit open() fails on long-path
+         * components ("Program Files"); the installer now passes the
+         * 8.3 short path -- this line is the tripwire if that ever
+         * regresses. */
+        logline("readInfVer: open(%s) FAILED", path);
         return 0;
+    }
     while (i < (int)sizeof(g_infBuf) - 1) {
         n = read(h, g_infBuf + i, (int)sizeof(g_infBuf) - 1 - i);
         if (n <= 0)

@@ -176,11 +176,30 @@ Section "TS98"
         "UninstallString" '"$INSTDIR\Uninstall TS98.exe"'
 
     DetailPrint "Installing the TS98 virtual network adapter..."
-    /* 16-bit helper, silent; exit 0 = sequence completed. The helper
-     * derives the copy engine's source folder from the INF's own path
-     * (the INF carries no embedded path by design); passing it as a
-     * second argument was measured lossy through NTVDM 2026-12-23. */
-    ExecWait '"$INSTDIR\TS98DRV.EXE" "$INSTDIR\DRIVER\TS98_9X.inf"' $DrvResult
+    /* The helper is 16-bit: its open() could not read the INF under
+     * "Program Files" and the 98 copy engine raised the labeled-disk
+     * prompt even with the source folder registered (measured
+     * ts98-dev 2026-12-23 -- both spaces-related). Pass the 8.3 short
+     * path instead; fall back to the long path if conversion fails.
+     * The helper derives the copy engine's source folder from the INF's
+     * own path; a second argument was measured lossy through NTVDM. */
+    StrCpy $8 "$INSTDIR\DRIVER\TS98_9X.inf"
+    System::Alloc 260
+    Pop $9
+    System::Call 'kernel32::GetShortPathNameA(t $8, t $9, i 260) i.r0'
+    IntCmp $0 0 drvpath_keep
+    StrCmp $9 "" 0 +2
+    Goto drvpath_keep
+    StrCpy $8 $9
+    drvpath_keep:
+    System::Free $9
+    FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
+    ${If} $2 <> 0
+        FileWrite $2 "drv path: ret=$0 arg=$8$\r$\n"
+        FileClose $2
+    ${EndIf}
+    /* 16-bit helper, silent; exit 0 = sequence completed. */
+    ExecWait '"$INSTDIR\TS98DRV.EXE" "$8"' $DrvResult
     CopyFiles /SILENT "C:\TS98DRV.LOG" "$INSTDIR\Logs\TS98DRV.LOG"
     ${If} $DrvResult != 0
         MessageBox MB_ICONEXCLAMATION \
