@@ -986,7 +986,7 @@ static void down_view_sync(void)
         if (g_hConnBtn)
             SetWindowTextA(g_hConnBtn, unauth ? "Sign in" : "Connect");
         if (g_hMenuOpts)
-            ModifyMenuA(g_hMenuOpts, 0, MF_BYPOSITION | MF_STRING,
+            ModifyMenuA(g_hMenuOpts, IDM_OPT_TOGGLE, MF_BYCOMMAND | MF_STRING,
                         IDM_OPT_TOGGLE,
                         g_state == 1 ? "Disconnect"
                                      : (unauth ? "Sign in" : "Connect"));
@@ -5017,13 +5017,16 @@ static void open_main_window(void)
         AppendMenuA(view, MF_STRING, IDM_VIEWLOG, "TS98 Log...");
         AppendMenuA(help, MF_STRING, IDM_ABOUT, "About TS98...");
         {
-            /* Options (human 2026-12-16): the Settings/Accounts pages live
-             * in the TS98 Settings window; the tray menu keeps only
-             * Settings, so the main window owns the Accounts entry point. */
+            /* Options (human 2026-12-16, order reworked 2026-12-23): the
+             * Settings/Accounts pages live in the TS98 Settings window; the
+             * tray menu keeps only Settings, so the main window owns the
+             * Accounts entry point. The connection toggle sits below the
+             * divider, its label tracking state (Disconnect/Connect/Sign in). */
             HMENU opts = CreatePopupMenu();
-            AppendMenuA(opts, MF_STRING, IDM_OPT_TOGGLE, "Disconnect");
             AppendMenuA(opts, MF_STRING, IDM_OPT_SETTINGS, "Settings");
             AppendMenuA(opts, MF_STRING, IDM_OPT_ACCOUNTS, "Accounts");
+            AppendMenuA(opts, MF_SEPARATOR, 0, NULL);
+            AppendMenuA(opts, MF_STRING, IDM_OPT_TOGGLE, "Disconnect");
             g_hMenuOpts = opts;
             AppendMenuA(menu, MF_POPUP, (UINT_PTR)opts, "Options");
         }
