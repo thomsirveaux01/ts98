@@ -61,6 +61,7 @@
 #define IDA_IPFIXRELAUNCH 331 /* repair-failed modal: Relaunch TS98 (g98#122) */
 #define IDA_SU_CONT     321 /* first-run setup: page-1 Continue button (g98#111) */
 #define IDA_SEND      323   /* detail-pane Send File button (g98#118) */
+#define IDA_ALLOW     324   /* Settings: Allow incoming connections (2026-12-23) */
 #define IDA_SU_FINISH   322 /* first-run setup: page-3 Finish button (g98#113) */
 #define IDA_AUTO      302
 #define IDA_RECV      303
@@ -2535,6 +2536,7 @@ static HWND g_hAbText = NULL;
 static HWND g_hAbIcon = NULL, g_hAbTitle = NULL, g_hAbTag = NULL;
 static HWND g_hAbVL[3] = {0}, g_hAbVV[3] = {0};   /* version-block label/value statics */
 static HWND g_hStAuto = NULL, g_hStRecv = NULL, g_hStLbl = NULL;
+static HWND g_hStAllow = NULL;   /* Allow incoming connections (2026-12-23) */
 static HWND g_hStDir = NULL, g_hStBrowse = NULL, g_hStNote = NULL;
 static HWND g_hStApply = NULL;
 
@@ -2568,7 +2570,7 @@ static int  g_acctLoggedIn = 0;
 static CHAR g_acctState[24] = "";
 /* last loaded/applied values — the dirty check compares against these
  * (g98#85) */
-static int  g_stBaseAuto = 0, g_stBaseRecv = 0;
+static int  g_stBaseAuto = 0, g_stBaseRecv = 0, g_stBaseAllow = 0;
 static CHAR g_stBaseDir[260];
 
 static void accounts_info(void);
@@ -4009,6 +4011,7 @@ static void about_show_page(int which)
     }
     ShowWindow(g_hStAuto,  set ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hStRecv,  set ? SW_SHOWNORMAL : SW_HIDE);
+    ShowWindow(g_hStAllow, set ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hStLbl,   set ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hStDir,   set ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hStBrowse,set ? SW_SHOWNORMAL : SW_HIDE);
@@ -4082,6 +4085,7 @@ static int settings_dirty(void)
 {
     return ((int)SendMessageA(g_hStAuto, BM_GETCHECK, 0, 0) != g_stBaseAuto)
         || ((int)SendMessageA(g_hStRecv, BM_GETCHECK, 0, 0) != g_stBaseRecv)
+        || ((int)SendMessageA(g_hStAllow, BM_GETCHECK, 0, 0) != g_stBaseAllow)
         || !st_dir_same();
 }
 
@@ -4099,6 +4103,7 @@ static void settings_capture(void)
 {
     g_stBaseAuto = (int)SendMessageA(g_hStAuto, BM_GETCHECK, 0, 0);
     g_stBaseRecv = (int)SendMessageA(g_hStRecv, BM_GETCHECK, 0, 0);
+    g_stBaseAllow = (int)SendMessageA(g_hStAllow, BM_GETCHECK, 0, 0);
     GetWindowTextA(g_hStDir, g_stBaseDir, sizeof(g_stBaseDir));
     if (g_hStApply) EnableWindow(g_hStApply, FALSE);
 }
@@ -4110,11 +4115,12 @@ static void settings_capture(void)
 static void settings_apply(void)
 {
     CHAR body[640], esc[520], resp[256], dir[260];
-    int autoOn, recvOn, el = 0;
+    int autoOn, recvOn, allowOn, el = 0;
     const CHAR *src;
     GetWindowTextA(g_hStDir, dir, sizeof(dir));
     autoOn = (SendMessageA(g_hStAuto, BM_GETCHECK, 0, 0) == BST_CHECKED);
     recvOn = (SendMessageA(g_hStRecv, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    allowOn = (SendMessageA(g_hStAllow, BM_GETCHECK, 0, 0) == BST_CHECKED);
     if (autoOn && !run_ts98_exists()) run_ts98_set();
     else if (!autoOn && run_ts98_exists()) run_ts98_del();
     body[el++] = '{';
@@ -4124,6 +4130,10 @@ static void settings_apply(void)
     /* "false" is FIVE characters — the g98#84 original wrote only fals,
      * and every receive-OFF PUT died with a 400 (guest-measured 2026-12-15:
      * "invalid character ',' in literal false"). */
+    else        { body[el++] = 'f'; body[el++] = 'a'; body[el++] = 'l'; body[el++] = 's'; body[el++] = 'e'; }
+    src = ",\"allowIncoming\":";
+    for (; *src; ) body[el++] = *src++;
+    if (allowOn) { body[el++] = 't'; body[el++] = 'r'; body[el++] = 'u'; body[el++] = 'e'; }
     else        { body[el++] = 'f'; body[el++] = 'a'; body[el++] = 'l'; body[el++] = 's'; body[el++] = 'e'; }
     src = ",\"taildropDir\":\"";
     for (; *src; ) body[el++] = *src++;
@@ -4162,6 +4172,7 @@ static LRESULT CALLBACK about_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         case IDA_AUTO:
         case IDA_RECV:
+        case IDA_ALLOW:
             settings_update_apply();
             return 0;
         case IDA_DIR:
@@ -4289,6 +4300,7 @@ static LRESULT CALLBACK about_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_hAbIcon = g_hAbTitle = g_hAbTag = NULL;
         { int i; for (i = 0; i < 3; i++) g_hAbVL[i] = g_hAbVV[i] = NULL; }
         g_hStAuto = g_hStRecv = g_hStLbl = NULL;
+        g_hStAllow = NULL;
         g_hStDir = g_hStBrowse = g_hStNote = NULL;
         g_hStApply = NULL;
         g_hAcLbl = g_hAcList = g_hAcInfo = NULL;
@@ -4441,27 +4453,33 @@ static void show_about(int tab)
                            WS_CHILD | BS_AUTOCHECKBOX,
                            24, 76, 330, 20, hwnd, (HMENU)IDA_RECV,
                            GetModuleHandleA(NULL), NULL);
+    /* human 2026-12-23: the Win11 app's "Allow incoming connections", checked
+     * by default; unchecked sets the daemon's ShieldsUp pref */
+    g_hStAllow = CreateWindowExA(0, "BUTTON", "Allow incoming connections",
+                           WS_CHILD | BS_AUTOCHECKBOX,
+                           24, 104, 330, 20, hwnd, (HMENU)IDA_ALLOW,
+                           GetModuleHandleA(NULL), NULL);
     g_hStLbl = CreateWindowExA(0, "STATIC", "Taildrop folder:",
                            WS_CHILD,
-                           24, 106, 200, 18, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+                           24, 134, 200, 18, hwnd, NULL, GetModuleHandleA(NULL), NULL);
     g_hStDir = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT", "",
                            WS_CHILD | ES_AUTOHSCROLL,
-                           24, 126, 324, 24, hwnd, (HMENU)IDA_DIR,
+                           24, 154, 324, 24, hwnd, (HMENU)IDA_DIR,
                            GetModuleHandleA(NULL), NULL);
     /* g98#99: Browse moves UNDER the folder field, its own row (human
      * 2026-12-16) — it no longer eats width beside it */
     g_hStBrowse = CreateWindowExA(0, "BUTTON", "Browse...",
                            WS_CHILD,
-                           24, 158, 100, 26, hwnd, (HMENU)IDA_BROWSE,
+                           24, 186, 100, 26, hwnd, (HMENU)IDA_BROWSE,
                            GetModuleHandleA(NULL), NULL);
     g_hStNote = CreateWindowExA(0, "STATIC",
                            "Folder changes apply the next time the node starts.",
                            WS_CHILD,
-                           24, 192, 330, 16, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+                           24, 220, 330, 16, hwnd, NULL, GetModuleHandleA(NULL), NULL);
     {
-        HWND hs[] = { g_hStAuto, g_hStRecv, g_hStLbl, g_hStDir, g_hStBrowse, g_hStNote };
+        HWND hs[] = { g_hStAuto, g_hStRecv, g_hStAllow, g_hStLbl, g_hStDir, g_hStBrowse, g_hStNote };
         int i;
-        for (i = 0; i < 6; i++) SendMessageA(hs[i], WM_SETFONT, (WPARAM)f, TRUE);
+        for (i = 0; i < 7; i++) SendMessageA(hs[i], WM_SETFONT, (WPARAM)f, TRUE);
     }
 
     /* Accounts page (g98#91), hidden until the tab is chosen: the profile
@@ -4509,11 +4527,19 @@ static void show_about(int tab)
     SendMessageA(g_hStAuto, BM_SETCHECK,
                  run_ts98_exists() ? BST_CHECKED : BST_UNCHECKED, 0);
     dir[0] = 0;
+    /* checked until the daemon says otherwise — a daemon old enough not to
+     * report allowIncoming keeps the human's default of ON */
+    SendMessageA(g_hStAllow, BM_SETCHECK, BST_CHECKED, 0);
     if (api_http("GET /settings", NULL, resp, sizeof(resp))) {
         /* \"recvFiles\": is 12 bytes — the value starts right after the colon */
         p = strstr(resp, "\"recvFiles\":");
         SendMessageA(g_hStRecv, BM_SETCHECK,
                      (p && strncmp(p + 12, "true", 4) == 0) ? BST_CHECKED : BST_UNCHECKED, 0);
+        /* \"allowIncoming\": is 16 bytes, same trick */
+        p = strstr(resp, "\"allowIncoming\":");
+        if (p)
+            SendMessageA(g_hStAllow, BM_SETCHECK,
+                         strncmp(p + 16, "true", 4) == 0 ? BST_CHECKED : BST_UNCHECKED, 0);
         /* land on the VALUE's opening quote, not the key's */
         p = strstr(resp, "\"taildropDir\":\"");
         if (p) {
