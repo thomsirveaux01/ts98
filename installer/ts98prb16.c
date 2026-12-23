@@ -104,23 +104,49 @@ typedef struct _DEVICE_INFO {
     char                    szClassGUID[MAX_GUID_STR_];
 } DEVICE_INFO;
 
-typedef RETERR (__far *FN_DIINSTALLCLASS)(char *szInf, long dwFlags);
-typedef RETERR (__far *FN_DICREATEDEVINFO)(DEVICE_INFO __far **lplpdi,
-        char *szDesc, long dnDevnode, HKEY16 hkey,
-        char *szRegSubkey, char *szClass, unsigned short hwndPar);
-typedef RETERR (__far *FN_DICREATEDEVREGKEY)(DEVICE_INFO __far *lpdi,
-        HKEY16 *lphk, unsigned short w3, char *szSect,
+/* Call contract: Win16 APIs are PASCAL (Watcom's win16.h declares WINAPI as
+ * __far __pascal) and string parameters are FAR pointers -- so the typedefs
+ * are (__far PASCAL *FN_...) with char __far * strings.
+ *
+ * The fault history behind those typedefs is NOT a calling-convention bug.
+ * Measured ts98-dev 2026-12-23 (probe T15, OMF disassembly via wdis): every
+ * assignment here used to read (FN_X)(void *)GetProcAddress(...). Routing a
+ * 32-bit FARPROC through the small model's 16-bit near void * makes Watcom
+ * rebuild the pointer as DS:AX -- "mov word ptr -2[bp],ds" -- so every call
+ * jumped into our own DGROUP instead of setupx.dll (GPF/divide-error at
+ * garbage EIP), and the ==NULL check compared the DS word, so it never
+ * fired: an "exports resolve" pass through that cast proved nothing.
+ * Function pointers now cast straight from FARPROC with no data-pointer hop;
+ * T15 verified the fix end-to-end (MessageBox called through a FARPROC
+ * returns cleanly, args in order). */
+typedef RETERR (__far PASCAL *FN_DIINSTALLCLASS)(char __far *szInf, long dwFlags);
+typedef RETERR (__far PASCAL *FN_DICREATEDEVINFO)(DEVICE_INFO __far **lplpdi,
+        char __far *szDesc, long dnDevnode, HKEY16 hkey,
+        char __far *szRegSubkey, char __far *szClass,
+        unsigned short hwndPar);
+typedef RETERR (__far PASCAL *FN_DICREATEDEVREGKEY)(DEVICE_INFO __far *lpdi,
+        HKEY16 *lphk, unsigned short w3, char __far *szSect,
         unsigned short wType);
-typedef RETERR (__far *FN_DIBUILDCOMPATLIST)(DEVICE_INFO __far *lpdi);
-typedef RETERR (__far *FN_DISELECTDEVICE)(DEVICE_INFO __far *lpdi);
-typedef RETERR (__far *FN_DICALLCLASSINSTALLER)(unsigned short wFctn,
+typedef RETERR (__far PASCAL *FN_DIBUILDCOMPATLIST)(DEVICE_INFO __far *lpdi);
+typedef RETERR (__far PASCAL *FN_DISELECTDEVICE)(DEVICE_INFO __far *lpdi);
+typedef RETERR (__far PASCAL *FN_DICALLCLASSINSTALLER)(unsigned short wFctn,
         DEVICE_INFO __far *lpdi);
-typedef RETERR (__far *FN_DIDESTROYDEVINFOLIST)(DEVICE_INFO __far *lpdi);
-typedef RETERR (__far *FN_DIDELETEDEVREGKEY)(DEVICE_INFO __far *lpdi,
+typedef RETERR (__far PASCAL *FN_DIDESTROYDEVINFOLIST)(DEVICE_INFO __far *lpdi);
+typedef RETERR (__far PASCAL *FN_DIDELETEDEVREGKEY)(DEVICE_INFO __far *lpdi,
         unsigned short wFlags);
-typedef long  (__far *FN_REGSETVALUEEX)(HKEY16 hkey, char *szValue,
+/* Registry value writes go through setupx's OWN SU* family, not advapi:
+ * measured on ts98-dev 2026-12-23, the 98 SE guest has no 16-bit advapi.dll
+ * at all (only ADVAPI32.DLL, which a 16-bit LoadLibrary cannot serve), and
+ * the working reference installer -- SoftEther's vpn16.c, the source of our
+ * INF's flow, built against the 98 DDK inc16 headers -- writes CompatibleIDs
+ * with SURegSetValueEx and closes the key with SURegCloseKey. Export names
+ * and argument shapes cross-checked against Wine's setupx.dll16.spec:
+ * SURegSetValueEx (word str long long ptr long), the SUReg* family PASCAL
+ * like the Di* family. Return is ERROR_SUCCESS semantics (0 = ok), not RETERR. */
+typedef long  (__far PASCAL *FN_SUREGSETVALUEEX)(HKEY16 hkey, char __far *szValue,
         unsigned short wRes, unsigned long dwType,
-        unsigned char *pData, unsigned long cbData);
+        unsigned char __far *pData, unsigned long cbData);
+typedef long  (__far PASCAL *FN_SUREGCLOSEKEY)(HKEY16 hkey);
 
 /* ---- small helpers --------------------------------------------------------
  * Small-model shape, matching the proven 16-bit installers: all strings we
@@ -142,6 +168,15 @@ static void fstrcpyFar(char __far *dst, char *src)
         ;
 }
 
+/* far-source variant: same walk in the other direction, for copying a
+ * far-resident string into a near buffer before logging it (vsprintf's %s
+ * wants near). */
+static void fstrcpyNear(char *dst, char __far *src)
+{
+    while ((*dst++ = *src++) != '\0')
+        ;
+}
+
 /* ---- logging ------------------------------------------------------------ */
 
 /* Measured on ts98-dev 2026-12-23:
@@ -151,25 +186,35 @@ static void fstrcpyFar(char __far *dst, char *src)
  *   empty string: it dereferences the argument as a FAR pointer, so a
  *   stack-local buffer reads as "" (measured via T10-T13: every %d landed,
  *   every %s came out empty; the static-CRT vsprintf on the same inputs is
- *   correct). logline therefore uses vsprintf, never wvsprintf. */
-static int hLog = -1;
-
+ *   correct). logline therefore uses vsprintf, never wvsprintf.
+ * - A GPF'd process never closes its log handle, and FAT records a file's
+ *   size only at close -- a one-handle log reads as 0 bytes after a crash
+ *   (measured: two GPF runs, log always 0). Each line is therefore opened,
+ *   seeked to end, written and closed individually: the log on disk is then
+ *   current up to the faulting line. */
 static void logline(char *fmt, ...)
 {
     char buf[600];
     va_list ap;
-    int n;
+    int n, h;
 
     va_start(ap, fmt);
     n = vsprintf(buf, fmt, ap);
     va_end(ap);
-    if (hLog >= 0 && n > 0) {
-        if (n > (int)sizeof(buf) - 2) n = (int)sizeof(buf) - 2;
-        buf[n++] = '\r';
-        buf[n++] = '\n';
-        _write(hLog, buf, n);
-    }
+    if (n <= 0)
+        return;
+    if (n > (int)sizeof(buf) - 2) n = (int)sizeof(buf) - 2;
+    buf[n++] = '\r';
+    buf[n++] = '\n';
+    h = open("C:\\TS98P16.LOG", O_WRONLY | O_CREAT, 0);
+    if (h < 0)
+        return;
+    _lseek(h, 0, SEEK_END);
+    _write(h, buf, n);
+    _close(h);
 }
+
+
 
 /* ---- setupx resolution -------------------------------------------------- */
 
@@ -181,7 +226,8 @@ static FN_DISELECTDEVICE        pDiSelectDevice;
 static FN_DICALLCLASSINSTALLER  pDiCallClassInstaller;
 static FN_DIDESTROYDEVINFOLIST  pDiDestroyDeviceInfoList;
 static FN_DIDELETEDEVREGKEY     pDiDeleteDevRegKey;
-static FN_REGSETVALUEEX          pRegSetValueEx;
+static FN_SUREGSETVALUEEX        pSURegSetValueEx;
+static FN_SUREGCLOSEKEY          pSURegCloseKey;
 
 /* Resolve one export and log where it landed. Every call site passes the
  * variable, the typedef and the export name explicitly -- no token paste. */
@@ -192,7 +238,7 @@ static FN_REGSETVALUEEX          pRegSetValueEx;
 
 static int resolveAll(void)
 {
-    HMODULE hSetupx, hAdvapi;
+    HMODULE hSetupx;
     int ok = 1;
 
     hSetupx = LoadLibrary("setupx.dll");
@@ -200,69 +246,71 @@ static int resolveAll(void)
         logline("LoadLibrary setupx.dll failed");
         return 0;
     }
-    hAdvapi = LoadLibrary("advapi.dll");
 
-    pDiInstallClass = (FN_DIINSTALLCLASS)(void *)
+    pDiInstallClass = (FN_DIINSTALLCLASS)
             GetProcAddress(hSetupx, "DiInstallClass");
     if (pDiInstallClass == NULL) { RESOLVE_LOG_NULL("DiInstallClass"); ok = 0; }
     else RESOLVE_LOG_OK("DiInstallClass");
 
-    pDiCreateDeviceInfo = (FN_DICREATEDEVINFO)(void *)
+    pDiCreateDeviceInfo = (FN_DICREATEDEVINFO)
             GetProcAddress(hSetupx, "DiCreateDeviceInfo");
     if (pDiCreateDeviceInfo == NULL) { RESOLVE_LOG_NULL("DiCreateDeviceInfo"); ok = 0; }
     else RESOLVE_LOG_OK("DiCreateDeviceInfo");
 
-    pDiCreateDevRegKey = (FN_DICREATEDEVREGKEY)(void *)
+    pDiCreateDevRegKey = (FN_DICREATEDEVREGKEY)
             GetProcAddress(hSetupx, "DiCreateDevRegKey");
     if (pDiCreateDevRegKey == NULL) { RESOLVE_LOG_NULL("DiCreateDevRegKey"); ok = 0; }
     else RESOLVE_LOG_OK("DiCreateDevRegKey");
 
-    pDiBuildCompatDrvList = (FN_DIBUILDCOMPATLIST)(void *)
+    pDiBuildCompatDrvList = (FN_DIBUILDCOMPATLIST)
             GetProcAddress(hSetupx, "DiBuildCompatDrvList");
     if (pDiBuildCompatDrvList == NULL) { RESOLVE_LOG_NULL("DiBuildCompatDrvList"); ok = 0; }
     else RESOLVE_LOG_OK("DiBuildCompatDrvList");
 
-    pDiSelectDevice = (FN_DISELECTDEVICE)(void *)
+    pDiSelectDevice = (FN_DISELECTDEVICE)
             GetProcAddress(hSetupx, "DiSelectDevice");
     if (pDiSelectDevice == NULL) { RESOLVE_LOG_NULL("DiSelectDevice"); ok = 0; }
     else RESOLVE_LOG_OK("DiSelectDevice");
 
-    pDiCallClassInstaller = (FN_DICALLCLASSINSTALLER)(void *)
+    pDiCallClassInstaller = (FN_DICALLCLASSINSTALLER)
             GetProcAddress(hSetupx, "DiCallClassInstaller");
     if (pDiCallClassInstaller == NULL) { RESOLVE_LOG_NULL("DiCallClassInstaller"); ok = 0; }
     else RESOLVE_LOG_OK("DiCallClassInstaller");
 
-    pDiDestroyDeviceInfoList = (FN_DIDESTROYDEVINFOLIST)(void *)
+    pDiDestroyDeviceInfoList = (FN_DIDESTROYDEVINFOLIST)
             GetProcAddress(hSetupx, "DiDestroyDeviceInfoList");
     if (pDiDestroyDeviceInfoList == NULL) { RESOLVE_LOG_NULL("DiDestroyDeviceInfoList"); ok = 0; }
     else RESOLVE_LOG_OK("DiDestroyDeviceInfoList");
 
-    pDiDeleteDevRegKey = (FN_DIDELETEDEVREGKEY)(void *)
+    pDiDeleteDevRegKey = (FN_DIDELETEDEVREGKEY)
             GetProcAddress(hSetupx, "DiDeleteDevRegKey");
     if (pDiDeleteDevRegKey == NULL) { RESOLVE_LOG_NULL("DiDeleteDevRegKey"); ok = 0; }
     else RESOLVE_LOG_OK("DiDeleteDevRegKey");
 
-    if (hAdvapi == NULL) {
-        logline("LoadLibrary advapi.dll failed");
-        ok = 0;
-    } else {
-        pRegSetValueEx = (FN_REGSETVALUEEX)(void *)
-                GetProcAddress(hAdvapi, "RegSetValueEx");
-        if (pRegSetValueEx == NULL) {
-            logline("GetProcAddress RegSetValueEx -> NULL");
-            ok = 0;
-        }
-    }
+    pSURegSetValueEx = (FN_SUREGSETVALUEEX)
+            GetProcAddress(hSetupx, "SURegSetValueEx");
+    if (pSURegSetValueEx == NULL) {
+        RESOLVE_LOG_NULL("SURegSetValueEx"); ok = 0;
+    } else RESOLVE_LOG_OK("SURegSetValueEx");
+
+    pSURegCloseKey = (FN_SUREGCLOSEKEY)
+            GetProcAddress(hSetupx, "SURegCloseKey");
+    if (pSURegCloseKey == NULL) {
+        RESOLVE_LOG_NULL("SURegCloseKey"); ok = 0;
+    } else RESOLVE_LOG_OK("SURegCloseKey");
+
     return ok;
 }
 
 /* ---- commands ----------------------------------------------------------- */
 
-static int cmdStage(char *szInf)
+static int cmdStage(char __far *szInf)
 {
+    char szN[260];
     RETERR r;
 
-    logline("stage: DiInstallClass(%s, 0)", szInf);
+    fstrcpyNear(szN, szInf);
+    logline("stage: DiInstallClass(%s, 0)", szN);
     r = pDiInstallClass(szInf, 0);
     logline("stage: DiInstallClass -> RETERR %lu%s", (unsigned long)r,
             r == RET_OK ? " (OK)" :
@@ -270,13 +318,21 @@ static int cmdStage(char *szInf)
     return r == RET_OK;
 }
 
-static int cmdInstall(char *szInf, char *szDeviceId)
+static int cmdInstall(char __far *szInf, char __far *szDeviceId)
 {
+    char szInfN[260];
+    char szDevN[64];
+    char __far szNet[8];
+    char __far szCompat[32];
     DEVICE_INFO __far *lpdi = NULL;
     HKEY16 hKeyTmp;
     RETERR r;
 
-    logline("install: inf=%s deviceid=%s", szInf, szDeviceId);
+    fstrcpyNear(szInfN, szInf);
+    fstrcpyNear(szDevN, szDeviceId);
+    fstrcpyFar(szNet, "Net");
+    fstrcpyFar(szCompat, "CompatibleIDs");
+    logline("install: inf=%s deviceid=%s", szInfN, szDevN);
 
     r = pDiInstallClass(szInf, 0);
     logline("install: DiInstallClass -> %lu", (unsigned long)r);
@@ -284,7 +340,7 @@ static int cmdInstall(char *szInf, char *szDeviceId)
         return 0;
 
     r = pDiCreateDeviceInfo(&lpdi, NULL, 0, 0,
-            NULL, "Net", 0);
+            NULL, szNet, 0);
     logline("install: DiCreateDeviceInfo(Net) -> %lu", (unsigned long)r);
     if (r != RET_OK || lpdi == NULL)
         return 0;
@@ -319,15 +375,24 @@ static int cmdInstall(char *szInf, char *szDeviceId)
     if (r != RET_OK)
         return 0;
 
-    r = pRegSetValueEx(hKeyTmp, "CompatibleIDs", 0, REG_SZ_V,
-            (unsigned char *)szDeviceId,
-            (unsigned long)fstrlen_(szDeviceId) + 1);
-    logline("install: RegSetValueEx CompatibleIDs -> %ld", r);
+    r = pSURegSetValueEx(hKeyTmp, szCompat, 0, REG_SZ_V,
+            (unsigned char __far *)szDeviceId,
+            (unsigned long)fstrlen_(szDevN) + 1);
+    logline("install: SURegSetValueEx CompatibleIDs -> %ld", r);
     if (r != 0)
         return 0;
 
     r = pDiBuildCompatDrvList(lpdi);
     logline("install: DiBuildCompatDrvList -> %lu", (unsigned long)r);
+
+    /* SoftEther's cleanup position: close the Temp key and delete it once
+     * the compat list is built, before device selection. */
+    logline("install: SURegCloseKey -> %ld",
+            (long)pSURegCloseKey(hKeyTmp));
+    logline("install: DiDeleteDevRegKey(DIREG_DEV) -> %lu",
+            (unsigned long)pDiDeleteDevRegKey(lpdi, DIREG_DEV));
+    lpdi->hRegKey = 0;
+    lpdi->szRegSubkey[0] = '\0';
     if (lpdi->lpCompatDrvList != NULL) {
         lpdi->lpSelectedDriver = lpdi->lpCompatDrvList;
     } else {
@@ -381,6 +446,13 @@ static char *nextTok(char *p, char *dst, int max)
  * WinMain, and then the defwin wrapper is never pulled in.
  * Watcom's 16-bit parser is strict C89: every declaration must precede the
  * first statement of the block. */
+/* Far copies of the arguments: setupx reads its string parameters as
+ * segment+offset, so the near token buffers must be mirrored into far
+ * storage before the call. Static (not local) because a local __far array
+ * would come off the 1k heap. */
+static char __far g_szInf[260];
+static char __far g_szDev[260];
+
 int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
         LPSTR lpszCmdLine, int nCmdShow)
 {
@@ -393,8 +465,11 @@ int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
     char *cmd, *inf, *dev;
     int n, result = 1;
 
-    /* O_TRUNC gives the fresh-run truncation the old _lopen call wanted */
-    hLog = open("C:\\TS98P16.LOG", O_WRONLY | O_CREAT | O_TRUNC, 0);
+    /* truncate for the fresh run; logline reopens per line */
+    {
+        int h = open("C:\\TS98P16.LOG", O_WRONLY | O_CREAT | O_TRUNC, 0);
+        if (h >= 0) _close(h);
+    }
     logline("ts98prb16 start");
 
     /* lpszCmdLine is a FAR string in 16-bit Windows: copy it into the
@@ -414,15 +489,13 @@ int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
     logline("cmdline=[%s] inf=[%s] dev=[%s]",
             szCmd, inf ? szInf : "", dev ? szDev : "");
     if (cmd == NULL) {
-        logline("usage: TS98PRB16 check | stage <inf> | "
+        logline("usage: TS98PRB16 check, stage <inf>, "
                 "install <inf> <deviceid>");
-        if (hLog >= 0) _close(hLog);
         return 1;
     }
 
     if (!resolveAll()) {
         logline("resolve: FAILED");
-        if (hLog >= 0) _close(hLog);
         return 1;
     }
     logline("resolve: all exports present");
@@ -430,15 +503,16 @@ int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
     if (_stricmp(szCmd, "check") == 0) {
         result = 0;                      /* resolveAll already passed */
     } else if (_stricmp(szCmd, "stage") == 0 && inf != NULL) {
-        result = cmdStage(szInf);
+        fstrcpyFar(g_szInf, szInf);
+        result = cmdStage(g_szInf);
     } else if (_stricmp(szCmd, "install") == 0 && inf != NULL && dev != NULL) {
-        result = cmdInstall(szInf, szDev);
+        fstrcpyFar(g_szInf, szInf);
+        fstrcpyFar(g_szDev, szDev);
+        result = cmdInstall(g_szInf, g_szDev);
     } else {
         logline("bad command or missing inf/deviceid argument");
     }
 
     logline("ts98prb16 end, result=%d", result);
-    if (hLog >= 0)
-        _close(hLog);
     return result;
 }
