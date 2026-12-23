@@ -1,19 +1,9 @@
-// Package report is the only way our Win98 tools write results: to the console
-// and to a file, with every failure announced.
-//
-// WHY THIS EXISTS
-//
-// ts98ip and ts98udp each opened their report file with os.OpenFile and, until
-// 2026-12-10, simply `return`ed when it failed. On the guest that meant a tool
-// which could not create its output file at all still looked like it had
-// succeeded — all of docs/20 §10.22 had to be read off a screenshot for exactly
-// this reason. A tool whose whole job is to tell you what happened on a machine
-// nobody is sitting in front of is not allowed to fail quietly about its own
-// output.
-//
-// So: the console gets every line whatever happens, the first file failure is
-// announced on the console in the same breath it happens, and Summary() says
-// how many lines made it to disk. One implementation, used by every tool, so
+// Package report: how our Win98 tools write results -- console AND file,
+// with every failure announced. A tool whose job is to report on an
+// unattended machine is not allowed to fail quietly about its own output
+// (before 2026-12-10 ts98ip/ts98udp returned silently when the report file
+// would not open, and docs/20 §10.22 had to be read off a screenshot).
+// Summary() says how many lines reached disk.
 // the next one cannot reintroduce the bug.
 package report
 
@@ -42,32 +32,13 @@ type Log struct {
 // New returns a Log writing to stdout and, if path is not "", to path.
 func New(path string) *Log { return &Log{Path: path} }
 
-// appendLine appends one line to Path WITHOUT O_APPEND, and that is the whole
-// point of this function.
-//
-// O_APPEND IS BROKEN ON WINDOWS 98. Measured on this guest 2026-12-10: every
-// os.OpenFile with O_APPEND fails with ERROR_INVALID_PARAMETER (#87), and the
-// equivalent raw CreateFileA carrying the FILE_APPEND_DATA access right fails
-// too — so it is the platform rejecting the access right, not a Go bug. Go's
-// syscall.Open (go-fork/src/syscall/syscall_windows.go:385-393) builds the
-// append mask as FILE_APPEND_DATA|FILE_WRITE_ATTRIBUTES|_FILE_WRITE_EA|
-// STANDARD_RIGHTS_WRITE|SYNCHRONIZE, deliberately REMOVES GENERIC_WRITE, and
-// never seeks: it relies entirely on the kernel to append. On 9x there is
-// nothing to rely on. The same call WITHOUT O_APPEND succeeds, which is why
-// tsnet's state file (O_TRUNC) was written on the same boot that its two log
-// files came out at 0 bytes.
-//
-// The replacement is open-read/write, seek to end, write, close. Because F
-// opens and closes the file on every line, seek-at-open gives exactly append
-// semantics here: no one else holds the handle between writes.
-//
-// CAVEAT, and it is a real one: this is append-for-a-single-writer-that-
-// reopens-each-time, not a general O_APPEND. A long-lived handle shared with a
-// second writer would overwrite instead of appending, because nothing forces
-// each write to the end. Nothing in this project does that; if something
-// starts to, this function is the place it breaks.
-//
-// It returns the stage that failed so the caller can count open vs seek vs
+// appendLine appends one line WITHOUT O_APPEND, and that is the point: 98's
+// CreateFileA rejects FILE_APPEND_DATA with #87 (measured 2026-12-10;
+// go-fork #28), and Go's syscall.Open append path removes GENERIC_WRITE and
+// never seeks. The replacement is open/read-write, seek to end, write, close
+// -- exact append semantics only because each line reopens (single writer; a
+// long-lived shared handle would overwrite, and nothing here does that).
+// Returns the failed stage so callers count open vs seek vs write vs close.
 // write vs close separately.
 func (l *Log) appendLine(line string) (stage string, err error) {
 	f, err := os.OpenFile(l.Path, os.O_CREATE|os.O_RDWR, 0o644)

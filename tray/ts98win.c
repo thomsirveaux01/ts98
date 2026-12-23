@@ -1,31 +1,9 @@
-/* ts98tray.c — tray agent for the ts98 node.
- *
- * Polls the node's status API (127.0.0.1:41112 /status) over a raw ws2_32
- * loopback socket, swaps the tray icon when the connection state changes, and
- * offers Connect/Disconnect (node lifecycle) and Exit (tray + node) from the
- * right-click menu.
- *
- * The node is the tailscaled-mode daemon TS98.EXE (--tun=ts98), whose
- * go98-patch trayapi9x.go serves this same 41112 schema:
- *   GET  /status    the status JSON (self.online drives the icon)
- *   POST /down      node offline, daemon keeps running  (Disconnect)
- *   POST /up        node online again                  (Connect, daemon up)
- *   POST /shutdown  daemon process exits               (Exit)
- * Connect with no daemon running spawns TS98.EXE hidden.
- *
- * Built to the Shell 4.x contract (win9x-win32-apps skill §9):
- *   - hand-written 88-byte tray struct (cbSize pins the layout, §9.1)
- *   - raw mouse messages in the callback; MEASURED on ts98-dev: wParam = icon
- *     uID, lParam = the mouse message; a single right-click can arrive as
- *     WM_RBUTTONDBLCLK, so accept up AND dblclk (§9.8.3)
- *   - hidden 0x0 WS_POPUP as the message sink; NEVER HWND_MESSAGE (§9.3)
- *   - WS_EX_TOOLWINDOW so no taskbar button appears (§9.4)
- *   - callback message is WM_APP+1 (§9.5)
- *   - the three-step TrackPopupMenu dance (§9.7)
- *   - icons live in the exe's resources (BMP-entry ICOs — PNG-compressed
- *     ICO entries are Vista+ and do not load on 98)
- *   - Shell_NotifyIconA's return is checked
- */
+/* ts98win.c — the TS98 app: tray + main window + first-run wizard + Settings,
+ * one process. Speaks the daemon's 41112 tray API over a raw ws2_32 loopback
+ * socket (GET /status; POST /down, /up, /shutdown). The Shell 4.x tray
+ * contract this file is built to (88-byte struct, tray-mouse message quirks,
+ * popup-menu steps, BMP-entry ICOs) is recorded in the win9x-win32-apps
+ * skill §9 with its ts98-dev measurements. */
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>   /* BEFORE windows.h, or winsock.h wins and the
                          * stdcall decorations fail to link */
@@ -106,7 +84,7 @@
 #define POLL_MS       5000
 #define API_ADDR      "127.0.0.1"
 #define API_PORT      41112
-/* The REAL LocalAPI (the /localapi/v0/* routes, incl. taildrop file-put)
+/* The REAL LocalAPI (the /localapi/v0/... routes, incl. taildrop file-put)
  * lives on safesocket's 9x loopback-fallback port, not on the tray API's
  * 41112 -- measured on ts98-dev 2026-12-22: file-put on 41112 gets a bare
  * mux 404 and closes without reading the body, which surfaced as the worker's
@@ -116,28 +94,19 @@
 #define NODE_EXE      INSTALL_DIR "\\TS98.EXE"
 #define CLI_EXE       INSTALL_DIR "\\T98CLI.EXE"
 #define REPAIR_EXE    INSTALL_DIR "\\T98REPAIR.EXE"  /* g98#123: renamed+trimmed from T98SETUP */
-/* The state-directory account system (g98#91b): an account IS a tailscaled
- * state directory. DEFAULT keeps INSTALL_DIR\TS98DSTATE; extra accounts are
- * INSTALL_DIR\TS98ACCT\01, 02, ...; INSTALL_DIR\TS98ACCT\ACTIVE records which
- * one a launch uses. Switching = stop the daemon, rewrite ACTIVE, respawn with
- * the new --statedir. The daemon needs no upstream support: it reports each
- * directory's identity from the directory's own tailscaled.state.
- * The space in the install path is handled by quoting everywhere a path meets
- * a command line or the Run key (see spawn_node_in / run_ts98_set). */
+/* State-dir accounts (g98#91b): one tailscaled state dir per account;
+ * DEFAULT is TS98DSTATE, extras are TS98ACCT\NN, the ACTIVE file picks the
+ * one a launch uses. Switching = stop daemon, rewrite ACTIVE, respawn with
+ * the new --statedir. */
 #define ACCT_ROOT     INSTALL_DIR "\\TS98ACCT"
 #define ACTIVE_F      ACCT_ROOT "\\ACTIVE"
 #define DEF_STATEDIR  INSTALL_DIR "\\TS98DSTATE"
 
-/* diagnostics: breadcrumb every event to a file (open-write-close, 9x-safe).
- * All logs live in INSTALL_DIR\Logs (g98#99; the directory is created once in
- * WinMain before the first blog can run).
- *
- * g98#117: size cap, mirroring internal/uplog's writer (same 4 MB, same
- * truncate-plus-marker shape) - measured 2026-12-21, win2k-ts98's
- * TS98WIN.LOG had grown to 9.4 MB with nothing capping it. Rotation by
- * rename is not an option on 9x (MoveFileEx W is a #120 stub; see uplog's
- * header), so over the cap the file is truncated in place and the next line
- * carries the marker. One writer (the GUI thread), no lock needed. */
+/* blog: breadcrumb to INSTALL_DIR\Logs\TS98WIN.LOG (open-write-close,
+ * 9x-safe; dir created in WinMain, g98#99). g98#117 cap: 4 MB then
+ * truncate-in-place + marker on the next line -- rename rotation is a #120
+ * stub on 9x, and an uncapped log measured 9.4 MB on win2k-ts98.
+ * Single writer (GUI thread), no lock. */
 #define BLOG_MAX (4096 * 1024)
 static void blog(const char *fmt, ...)
 {
@@ -637,13 +606,10 @@ static const CHAR *active_dir(void)
 
 static void spawn_node(void) { spawn_node_in(active_dir()); }
 
-/* Connect/Disconnect toggle, shared by the tray menu, the main window's
- * Options menu, and the disconnected view's Connect button (human
- * 2026-12-21). Branch order is the tray handler's, root-caused 2026-12-16
- * (the "toggle trap"): Disconnect persists WantRunning=false, so a PAUSED
- * daemon still answers /status — the daemon-up branch must come before the
- * pending-spawn branch or every click terminates the node instead of
- * unpausing it. */
+/* Connect/Disconnect toggle. ORDERING CONSTRAINT (2026-12-16 "toggle trap"):
+ * Disconnect persists WantRunning=false and a paused daemon still answers
+ * /status, so the daemon-up branch must precede the pending-spawn branch or
+ * every click terminates the node instead of unpausing it. */
 static void toggle_connect(void)
 {
     /* g98#122: connecting on a machine that has not authed shows the setup
@@ -812,13 +778,10 @@ static void maybe_reicon(HWND hwnd)
     blog("tray icon %d -> %d", g_iconCode, code);
     g_iconCode = code;
     fill_nid(hwnd, &nid);
-    /* Wholesale re-register, NOT NIM_MODIFY — guest-verified twice. The
-     * period HOWTOs (Q149276, Q162613) present NIM_MODIFY+NIF_TIP as the
-     * standard 95/98 tooltip update, and the g98#94 experiment confirmed
-     * the shell takes it: NIM_MODIFY returns success AND swaps the icon —
-     * but the tooltip association dies with it (measured on ts98-dev
-     * 2026-12-16: hover showed the tip before the flip, nothing after).
-     * DELETE+ADD is the only path that keeps the tooltip alive on 98. */
+    /* Wholesale re-register, NOT NIM_MODIFY: NIM_MODIFY+NIF_TIP succeeds and
+     * swaps the icon but kills the tooltip association (measured ts98-dev
+     * 2026-12-16, g98#94; Q149276/Q162613 present the wrong path). DELETE+ADD
+     * is the only route that keeps the tooltip alive on 98. */
     Shell_NotifyIconA(2 /* NIM_DELETE */, &nid);
     Shell_NotifyIconA(0 /* NIM_ADD */, &nid);
 }
@@ -844,18 +807,11 @@ static void set_state(HWND hwnd, int state)
     down_view_sync();
 }
 
-/* ---- node list data (g98#71) ---------------------------------------------
- * The daemon serves /nodes as a flat line protocol (see trayapi9x.go):
- *   tag \t name \t ip \t online \t lastSeen \t exitOpt \t exitSel \t os \t user
- * Parsed with plain string walking — no JSON in C on purpose. The list is
- * refetched on a timer while the window is visible.
- *
- * Ordering and selection (human 2026-12-15, "like the real Tailscale app"):
- * entries are grouped by USER with a "-- user --" header row, sorted
- * deterministically (user, then self-first, then name) so a refresh can
- * never reorder the list; the selected node is tracked by NAME and restored
- * after any rebuild; when only statuses changed, labels are updated IN PLACE
- * so the selection and scroll never move at all. */
+/* Node list (g98#71): /nodes is a flat tab-separated line protocol (see
+ * trayapi9x.go), parsed by string walking -- no JSON in C on purpose.
+ * ORDERING (human 2026-12-15): grouped by user, sorted deterministically so
+ * a refresh never reorders; selection tracked by name; status-only changes
+ * update labels in place so scroll and selection never move. */
 
 typedef struct {
     int  is_self;
@@ -880,24 +836,15 @@ static int      g_nNodes = 0;
 static char     g_nodesBuf[16384];
 static HWND     g_hList   = NULL;
 static HWND     g_hDetail = NULL;
-/* Sidebar search box (human 2026-12-18, the modern-client behavior): text
- * present -> flat filtered matches, no group headers; empty -> grouped list
- * restored. The query lives here and build_rows reads it on every rebuild.
- * The field sits at the TOP of the sidebar (human 2026-12-18, moved back)
- * and wears
- * the modern-client dress, macOS-client style (human 2026-12-18): the
- * human-drawn 8x8 magnifier on the LEFT edge, always visible, with text and
- * hint starting to its right, and a faded "Search..." hint while empty and
- * unfocused (no EM_SETCUEBANNER on 9x: the hint is painted by the subclass
- * after the edit paints itself).
+/* Sidebar search (human 2026-12-18): text -> flat filtered matches, empty ->
+ * grouped list restored; 8x8 magnifier on the left, faded "Search..." hint
+ * painted by the subclass (no EM_SETCUEBANNER on 9x).
  *
- * The indent is EM_SETRECTNP -- processed ONLY by MULTILINE edit controls
- * (Platform SDK), so the field carries ES_MULTILINE with Enter swallowed in
- * the subclass; it stays one line. Two dead ends measured on ts98-dev
- * before this: a single-line edit silently ignores the format-rect messages,
- * and an SS_ICON overlay STATIC on the field's left strip works until the
- * first keystroke -- the edit's synchronous character blit paints over its
- * sibling's pixels and typed text slides under it. */
+ * The indent is EM_SETRECTNP -- processed ONLY by MULTILINE edits (Platform
+ * SDK), so the field carries ES_MULTILINE with Enter swallowed in the
+ * subclass. Dead ends measured on ts98-dev: a single-line edit silently
+ * ignores the format-rect messages, and an SS_ICON overlay sibling gets
+ * painted over by the edit's character blit on the first keystroke. */
 #define SEARCH_ICON_W 18   /* left strip the magnifier owns */
 static HWND     g_hSearch = NULL;
 static CHAR     g_searchQ[64];
@@ -1022,13 +969,9 @@ static void down_view_sync(void)
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         InvalidateRect(g_hConnBtn, NULL, TRUE);   /* paint over any pane erase */
     }
-    /* g98#127: on a machine that has not authed there is nothing to
-     * CONNECT to -- the click opens the wizard (toggle_connect's first
-     * branch), so the label says that instead of hanging (human 2026-12-22).
-     * !g_daemon counts too, measured on win2k-ts98 2026-12-22: a dead daemon
-     * leaves g_backend empty and an empty leftover state file makes
-     * setup_needed() lie -- and a daemon that never answers is exactly the
-     * case the wizard's own gate now handles. */
+    /* g98#127: unauthed machines get "Sign in" -- the click opens the wizard.
+     * !g_daemon counts too: a dead daemon leaves g_backend empty and a leftover
+     * state file makes setup_needed() lie (measured win2k-ts98 2026-12-22). */
     {
         int unauth = setup_needed() || !strcmp(g_backend, "NeedsLogin") || !g_daemon;
         if (g_hConnBtn)
@@ -1214,13 +1157,10 @@ static void pin_button_sync(void)
 static HWND g_hExitBtn = NULL, g_hExitTT = NULL;
 static HICON g_icon_exitb = NULL;   /* NULL -> no icon, face only */
 
-/* Optimistic toggle (human 2026-12-18): the button face, pane text and menu
- * labels must switch ON THE CLICK, not wait for the daemon's IP->ID
- * reconciliation to flip the /nodes exitSel column (minutes). The click
- * records the wanted state against the node's IP; every display reads
- * exit_sel_eff() until the daemon's own exitSel matches the wish, then the
- * daemon wins again. The 10-minute cap guarantees daemon truth wins even if
- * the POST never lands. */
+/* Optimistic exit-node toggle (human 2026-12-18): displays switch on the
+ * click and read exit_sel_eff() until the daemon's exitSel reconciliation
+ * (minutes) matches the wish; a 10-minute cap guarantees daemon truth wins
+ * even if the POST never lands. */
 static CHAR  g_exitWantIp[46];
 static int   g_exitWantSel;
 static DWORD g_exitWantAt;
@@ -1454,14 +1394,11 @@ static void det_group(HDC dc, int x, int y, int w, int h, const CHAR *label)
     TextOutA(dc, x + 9, y - ts.cy / 2, label, lstrlenA(label));
 }
 
-/* ---- Ping (g98#87): the daemon measures it. Raw ICMP from the guest CANNOT
- * work — the tailnet stack is gvisor netstack, which does not process echo
- * for raw sockets (measured 2026-12-15: 0 of 4 to a node that answers pings
- * from everywhere else, and 0 of 4 to our own IP). Instead the button asks
- * the daemon's /ping endpoint, which runs LocalBackend.Ping(PingPeerAPI) —
- * the same machinery as the macOS app's "Ping device". The HTTP call runs on
- * its own thread (up to ~10 s) so the UI never freezes; the result comes
- * back as WM_PING_DONE with a heap string in wParam. ------------------------ */
+/* Ping (g98#87): the daemon measures it -- raw ICMP from the guest cannot
+ * work because gvisor netstack does not process echo for raw sockets
+ * (measured 2026-12-15: 0 of 4 even to our own IP). The button asks the
+ * daemon's /ping endpoint on its own thread (up to ~10 s); the result comes
+ * back as WM_PING_DONE with a heap string in wParam. */
 #define WM_PING_DONE (WM_APP + 2)
 static CHAR  g_pingResult[80] = "";
 static int   g_pingActive = 0;
@@ -1578,15 +1515,11 @@ static void start_ping(void)
     }
 }
 
-/* ---- Taildrop send (g98#118): the daemon already ships the sender side
- * (feature/taildrop/localapi.go): PUT /localapi/v0/file-put/<stableID>/<escaped-
- * name> streams the request body to the peer and answers only once the
- * transfer finished. So sending is the same loopback-HTTP shape as ping, with
- * a request body, on its own thread. The target's stableID arrives as the 10th
- * /nodes column (trayapi9x.go, g98#118); "-" means an older daemon without the
- * column and the button explains that instead of failing mysteriously.
- * Progress is bytes-already-sent on the socket, posted every 2% — the daemon
- * only answers at the end, so without this a big file looks frozen. ------ */
+/* Taildrop send (g98#118): PUT /localapi/v0/file-put/<stableID>/<escaped-name>
+ * streams the body and answers only when the transfer finished, so this runs
+ * on its own thread and posts bytes-sent progress every 2% (without it a big
+ * file looks frozen). The target's stableID is the 10th /nodes column;
+ * "-" means an older daemon without the column and the button says so. */
 #define WM_SEND_DONE  (WM_APP + 4)
 #define WM_SEND_PROG  (WM_APP + 5)
 static CHAR  g_sendResult[360] = "";
@@ -2228,13 +2161,11 @@ static void refresh_nodes(void)
     }
 
     if (sameMap && anyDiff) {
-        /* in-place: overwrite the changed labels and repaint — no list
-         * messages at all. The listbox was created WITHOUT LBS_HASSTRINGS,
-         * so it never owned the text: it holds the g_rowLab pointers from
-         * LB_ADDSTRING and list_draw paints from them, so a label is live
-         * the moment the array is written. (The old delete+re-insert here
-         * reset scroll and selection on 9x — measured 2026-12-16: a peer
-         * flipping status below the fold yanked the sidebar to the top.) */
+        /* In-place label overwrite + repaint, no list messages: the listbox
+         * has no LBS_HASSTRINGS, so it paints from the g_rowLab pointers and
+         * a label is live the moment the array is written. (The old
+         * delete+re-insert reset scroll and selection on 9x -- measured
+         * 2026-12-16: a status flip below the fold yanked the sidebar up.) */
         for (i = 0; i < g_tmpRows; i++)
             if (strcmp(g_rowLab[i], g_tmpLab[i]) != 0)
                 lstrcpynA(g_rowLab[i], g_tmpLab[i], 160);
@@ -2405,14 +2336,10 @@ static LRESULT CALLBACK search_subproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     return rr;
 }
 
-/* ---- Exit node flyout (g98#80) ------------------------------------------
- * The right-click menu carries an "Exit node" submenu listing the peers that
- * advertise exit service (/nodes' exitOpt column). Selecting one POSTs
- * /exitnode?ip=...; "(none)" clears the selection (POST /exitnode). The
- * daemon reconciles the OS default route on its own (fork: exitroute9x.go),
- * so the tray's job ends at the POST. Own buffer on purpose: TrackPopupMenu
- * runs a modal message loop that can fire the main window's NODES_TIMER, and
- * that would clobber the shared g_nodesBuf mid-menu. */
+/* Exit node flyout (g98#80): the submenu lists exitOpt peers; selecting one
+ * POSTs /exitnode?ip=..., "(none)" POSTs /exitnode. Route reconciliation is
+ * the daemon's job (exitroute9x.go). Own buffer on purpose: TrackPopupMenu's
+ * modal loop can fire NODES_TIMER and clobber the shared g_nodesBuf. */
 
 typedef struct { char name[64]; char ip[46]; int sel; } exit_ent;
 #define IDT_EXITNONE 300    /* submenu ids: 300 = (none), 301+i = peer i */
@@ -2584,14 +2511,9 @@ static void list_draw(LPDRAWITEMSTRUCT di)
     }
 }
 
-/* ---- About/Settings window (g98#71; tabbed in g98#84; caption "TS98
- * Settings" 2026-12-16): opened from the main window's Options menu and
- * Help, and the tray's "Settings". Three tabs —
- * Settings (first/default, human 2026-12-15: autostart, Taildrop receive
- * switch and folder), Accounts (g98#91: profile list, switch, log out), and
- * About (the original text). Cancel/Close discard;
- * OK applies and closes; Apply applies WITHOUT closing and is enabled only
- * while a control differs from the last loaded/applied state (g98#85). */
+/* About/Settings window (g98#71, tabbed g98#84): Settings (default tab),
+ * Accounts (g98#91), About. Apply stays disabled until a control differs
+ * from the last loaded/applied state (g98#85). */
 
 static HWND g_hAbout = NULL;
 static HWND g_hAbText = NULL;
@@ -2601,14 +2523,10 @@ static HWND g_hStAuto = NULL, g_hStRecv = NULL, g_hStLbl = NULL;
 static HWND g_hStDir = NULL, g_hStBrowse = NULL, g_hStNote = NULL;
 static HWND g_hStApply = NULL;
 
-/* Tab strip (g98#84): a plain SysTabControl32 — the native control IS the
- * System-Properties look (tabs riding the page frame, dotted focus rect),
- * painted by comctl32 itself. The g98#103 hand-drawn strip could not
- * reproduce that and is gone. WM_SETFONT with the GUI font is explicit:
- * the control's unset default renders its labels bold and oversized
- * (measured on ts98-dev 2026-12-17: the "except for the bold text"
- * complaint) — the documented message is "Sets the font used for
- * labels". */
+/* Tab strip (g98#84): plain SysTabControl32 -- the native control IS the
+ * System-Properties look. WM_SETFONT with the GUI font is explicit: the
+ * unset default renders labels bold and oversized (measured ts98-dev
+ * 2026-12-17). */
 static HWND g_hAbTab = NULL;
 
 static void about_show_page(int which);   /* defined with the page controls */
@@ -2640,14 +2558,11 @@ static CHAR g_stBaseDir[260];
 
 static void accounts_info(void);
 
-/* ---- Accounts tab data (g98#91/#91b) -------------------------------------
- * The account system is folder-based: each account is a tailscaled state
- * directory (DEFAULT = INSTALL_DIR\TS98DSTATE, others INSTALL_DIR\TS98ACCT\NN).
- * The tray enumerates the directories with FindFirstFileA — the Go fork
- * cannot open directories on 98 (measured 2026-12-16: #5), so the daemon
- * answers ONE account's identity per request (its own, or ?id=NN) in the
- * line protocol "state <state> <haveKey> <curToken>" + "acct <token>
- * <display> <email> <tailnet> <name>". */
+/* Accounts tab data (g98#91/#91b): the tray enumerates the state dirs with
+ * FindFirstFileA because the Go side cannot open directories on 98 (measured
+ * #5, 2026-12-16); the daemon answers ONE account per request (its own or
+ * ?id=NN) in the line protocol "state <state> <haveKey> <curToken>" +
+ * "acct <token> <display> <email> <tailnet> <name>". */
 
 /* One response -> state globals + one account's fields. 1 if an acct line
  * was found. */
@@ -2987,21 +2902,16 @@ static void show_auth_wait(void)
     blog("auth dialog shown");
 }
 
-/* ---- first-run setup dialog (g98#102, human 2026-12-17) ------------------
- * A machine with no profile (no tailscaled.state in the active state
- * directory) has nothing to show but a tray icon, which is not a signal.
- * Running the EXE there now opens THIS dialog: the boxed auth URL (open it
- * on ANY other device - 98's IE cannot load the site, rules.md §13) and an
- * auth-key field. Either path authenticates; when the backend reaches
- * Running the dialog closes and the main window opens - that is the
- * unmissable completion signal. The same routing covers re-auth after a
- * wipe or logout, since the condition is identical: no live profile.
+/* First-run setup wizard (g98#102): no profile -> the wizard IS the entry
+ * point. Boxed auth URL (open it on ANY other device -- 98's IE cannot
+ * load the site, rules.md §13) or an auth key; when the backend reaches
+ * Running the dialog closes and the main window opens -- the completion
+ * signal. Same routing covers re-auth after wipe or logout.
  *
- * Auth-key submission runs T98CLI up --authkey=<key> with the console
- * hidden (SW_HIDE + CREATE_NEW_CONSOLE, the guest-proven construction from
- * internal/spawn) and stdout/stderr into Logs\T98AUTHK.OUT; the first line
- * of that file becomes the status text. No process-handle waits anywhere:
- * /status is the honest source, per spawn.go's measured notes. */
+ * Auth-key submission runs T98CLI up --authkey=<key> hidden (SW_HIDE +
+ * CREATE_NEW_CONSOLE) with output into Logs\T98AUTHK.OUT; its first line
+ * becomes the status text. No process-handle waits: /status is the honest
+ * source. */
 #define KEYOUT_F INSTALL_DIR "\\Logs\\T98AUTHK.OUT"
 #define NAMEOUT_F INSTALL_DIR "\\Logs\\T98NAME.OUT"   /* g98#115: rename output */
 #define ADPOUT_F  INSTALL_DIR "\\Logs\\T98ADPCHK.OUT" /* g98#116: adapter load-check output */
@@ -3042,14 +2952,11 @@ static void su_status(const CHAR *msg)
     if (g_hSuStat) SetWindowTextA(g_hSuStat, msg);
 }
 
-/* g98#102: the adapter's IP write stays the repair tool's job - netconf is
- * 800 lines of registry walking, and its fast path on a Running node is
- * exactly the missing step: write the daemon's CURRENT IP to the virtual
- * adapter, log to T98REPAIR.LOG (its default -out), exit in seconds.
- * Spawned hidden (SW_HIDE + CREATE_NEW_CONSOLE, the spawn.go-measured
- * construction); it needs no stdin and its console output is redundant with
- * its log. (g98#123: this was T98SETUP's full setup flow; the tool is now
- * repair-only and the wizard owns everything around it.) */
+/* g98#102: the adapter's IP write stays the repair tool's job -- T98REPAIR
+ * writes the daemon's CURRENT IP to the virtual adapter, logs to
+ * T98REPAIR.LOG, exits in seconds. Spawned hidden (SW_HIDE +
+ * CREATE_NEW_CONSOLE). (g98#123: this was T98SETUP's full setup flow; the
+ * wizard owns everything around the tool now.) */
 static void su_run_netconf(void)
 {
     STARTUPINFOA si;
@@ -3123,20 +3030,13 @@ static void su_submit_key(HWND hwnd)
     blog("setup: auth key submitted");
 }
 
-/* g98#112: is the ts98 adapter INSTALLED? A registry fact, answerable with
- * no daemon running (human 2026-12-21: this check gates the auth page).
- *   9x  - the same probe netconf.Find makes: Class\Net\NNNN instances whose
- *         DeviceVxDs contains TS98MIN.SYS. DeviceVxDs is the discriminator,
- *         not DriverDesc: it is what the loader loads, and the description is
- *         renameable in the Network applet.
- *   NT  - the w2k INF's AddService creates Services\Ts98Miniport; that key's
- *         presence is the install signal.
- * Paths measured with a read-only probe on both OSes 2026-12-21 (the first
- * version of this check had both wrong — 9x missing the Services\ segment,
- * NT looking for Enum\Root\Ts98Miniport, which W2K never creates for a
- * root-enumerated node; the probe output is in the transcript).
- * An unreadable OS version does NOT block: refusing setup on uncertainty is
- * worse than one honest failed auth attempt. */
+/* g98#112: is the ts98 adapter INSTALLED? Registry facts, no daemon needed
+ * (paths measured with a read-only probe on both OSes 2026-12-21).
+ *   9x  - Class\Net\NNNN instances whose DeviceVxDs contains TS98MIN.SYS;
+ *         DeviceVxDs is the discriminator, not the renameable DriverDesc.
+ *   NT  - Services\Ts98Miniport (the w2k INF's AddService), cross-checked
+ *         against class instances below (g98#127).
+ * An unreadable OS version does NOT block setup. */
 static int su_adapter_installed(void)
 {
     HKEY h = NULL;
@@ -3171,16 +3071,11 @@ static int su_adapter_installed(void)
         }
         return 0;
     }
-    /* g98#127: the SERVICE key is not the device. Measured on win2k-ts98
-     * 2026-12-22 (WMI probe): after the device was uninstalled, the
-     * Services\Ts98Miniport key remained -- state=Running at that -- while
-     * Win32_PnPEntity listed no ts98 device and ipconfig showed no adapter.
-     * A service-key check therefore called a removed driver "installed" and
-     * the wizard said "broken" on a clean machine. What the uninstall DOES
-     * remove is the network class instance key, so scan those for our
-     * description -- the NT twin of the 9x DeviceVxDs scan above. (The
-     * negative case is measured; the positive case -- device installed,
-     * key present -- is inference until the next driver reinstall.) */
+    /* g98#127: the service key SURVIVES device uninstall (measured
+     * win2k-ts98 2026-12-22: Services\Ts98Miniport stayed with state=
+     * Running while the device and adapter were gone), so the class
+     * instance key -- which uninstall DOES remove -- is the install signal
+     * (negative case measured; positive case inference until next reinstall). */
     {
         for (i = 0; i < 64; i++) {
             wsprintfA(name, "%04u", i);
@@ -3230,22 +3125,15 @@ static void su_note(const CHAR *msg)
     "adapter is not responding. Try restarting your computer, or " \
     "reinstalling the driver."
 
-/* g98#116: is the adapter LOADED, not just installed? Installed is a
- * registry fact; loaded shows up where the IP stack sees it: ipconfig /all.
- * Measured 2026-12-21 on healthy boxes (both VMs):
- *   NT — the adapter block carries the INF's description string.
- *   9x — the block carries NO name (9x prints none, measured) but the
- *        station MAC, which stays in the 02-54-39 family: the driver
- *        default is 02-54-39-38-00-01 and provisioning keeps the prefix
- *        (netconf mac.go; ts98-dev shows 02-54-39-68-30).
- * Returns 1 seen, 0 not seen, -1 unknown (ipconfig could not run — an
- * unverifiable check must not block setup). A devnode with a problem code
- * binds no transport and gets no ipconfig block — the Code-10 case this
- * catches; the not-seen branch is inference from that model, the seen
- * branch is measured. The child is spawned like the daemon's hidden
- * console children (g98#82): STARTF_USESTDHANDLES + SW_HIDE, no
- * CREATE_NEW_CONSOLE. The wait is bounded so a hung ipconfig can never
- * freeze the dialog. */
+/* g98#116: is the adapter LOADED (not just installed)? The ipconfig /all
+ * block is the check (measured 2026-12-21, both VMs): NT carries the INF's
+ * description string; 9x prints no name but the station MAC, which stays in
+ * the 02-54-39 family (provisioning keeps the driver-default prefix).
+ * Returns 1 seen / 0 not seen / -1 unknown -- an unverifiable check must not
+ * block setup. The not-seen branch (a problem-code devnode binds no
+ * transport, so no ipconfig block) is inference; the seen branch is
+ * measured. Child spawned hidden like the daemon's console children
+ * (g98#82). */
 static int su_adapter_running_impl(void)
 {
     CHAR out[8192];
@@ -3699,15 +3587,12 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 }
             }
             /* Auth-key follow-up: the child holds KEYOUT_F exclusively while
-             * it runs, so a sharing violation means "still working" and a
-             * successful open means it exited - then the file's first
-             * MEANINGFUL line is the answer. Measured 2026-12-22 on ts98-dev:
-             * the first line was a Go-runtime banner ("runtime.minit:
-             * DuplicateHandle ... win98se-fork ..."), which wrapped to three
-             * lines in the status box and poured over the Close button to the
-             * window's bottom edge. Runtime diagnostics and version Warning:
-             * lines are skipped; the survivor is capped so two lines always
-             * fit the 32px box. */
+             * it runs, so a sharing violation means "still working"; a
+             * successful open means it exited and the first MEANINGFUL line
+             * is the answer (measured 2026-12-22: the raw first line was a
+             * Go-runtime banner that overflowed the status box -- runtime
+             * diagnostics and version Warning: lines are skipped, survivor
+             * capped to two lines). */
             if (g_suKeyPending) {
                 CHAR buf[640], line[160], m[220];
                 DWORD n = 0, e;
@@ -3800,15 +3685,12 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
-/* the welcome header font: created once, NEVER deleted. The original
- * g98#111 pattern deleted the handle immediately after WM_SETFONT; measured
- * 2026-12-22 (user screenshot, both VMs) that breaks on Win98 only — 9x GDI
- * frees the deleted font's data and the static falls back to the plain
- * default font (header renders at body size), while NT GDI's server-side
- * reference counting keeps it alive and paints the intended 26px bold. The
- * face name stays EMPTY so each OS's mapper picks its own native bold UI
- * face (98: MS Sans Serif, 2K: Tahoma); "MS Sans Serif" is not a name that
- * exists on NT ("Microsoft Sans Serif" is). */
+/* Welcome header font: created once, NEVER deleted -- deleting the handle
+ * immediately after WM_SETFONT breaks on Win98 only (9x GDI frees the font
+ * data and the static falls back to the default face; NT refcounts and
+ * survives; measured 2026-12-22, both VMs). Face name stays EMPTY so each
+ * OS mapper picks its own native bold UI face ("MS Sans Serif" does not
+ * exist on NT). */
 static HFONT g_hSuHead = NULL;
 
 static void show_setup(void)
@@ -3924,13 +3806,11 @@ static void show_setup(void)
     g_suPage = 1;
 
     /* ---- page 2: authentication (created hidden; su_show_page2 shows) ---- */
-    /* g98#127: no hand-placed \r\n line breaks -- the paragraphs wrap at the
-     * full text width (measured line widths showed the top paragraph fits in
-     * TWO lines, not the three the breaks forced), every row chains off
-     * MEASURED text heights, and su_show_page2 fits the client area to
-     * g_suP2ClientH exactly so Close cannot hang off the bottom on any OS
-     * frame metrics (measured on win2k-ts98 2026-12-22: Close was cut off at
-     * SU_H=296 because W2K's frame eats more client than 98's). */
+    /* g98#127: no hand-placed line breaks -- paragraphs wrap at the full
+     * text width, rows chain off MEASURED text heights, and su_show_page2
+     * fits the client area to g_suP2ClientH so Close cannot hang off the
+     * bottom (measured win2k-ts98 2026-12-22: W2K's frame eats more client
+     * than 98's and Close was cut off at SU_H=296). */
     const CHAR *suTopTxt =
         "To add this system to your tailnet, you'll need to authenticate. "
         "Type the URL below into a modern browser (NOT the installed copy "
@@ -4058,16 +3938,11 @@ static void show_setup(void)
         g_suP3ClientH = y3 + 28 + 16;
     }
 
-    /* ---- page 1a: the adapter check (g98#114; created hidden; the
-     * status line is g_hSuNote, shown by su_show_adapter_page). Layout
-     * (g98#121): the Device Manager screenshot flush at the top, then
-     * header, note and Continue stacked SU_GAP apart -- the same geometry
-     * as the welcome page. ---- */
-    /* g98#127: SS_BITMAP is what makes a static PAINT an STM_SETIMAGE image;
-     * SS_REALSIZEIMAGE alone only sizes it. Measured on win2k-ts98 2026-12-22:
-     * the log said "adapter screenshot loaded" while the control showed bare
-     * button-face grey. The welcome static always carried SS_BITMAP, which is
-     * why only this page was blank. */
+    /* Page 1a adapter check (g98#114): created hidden; the status line is
+     * g_hSuNote. SS_BITMAP is what makes a static PAINT an STM_SETIMAGE
+     * image -- SS_REALSIZEIMAGE alone only sizes it (measured win2k-ts98
+     * 2026-12-22: control showed bare button-face grey while the log claimed
+     * the image loaded). */
     g_hSuAd[1] = CreateWindowExA(0, "STATIC", "",
                         WS_CHILD | SS_BITMAP | SS_REALSIZEIMAGE, 0, 0, 500, SU_IMG_H,
                         g_hSetup, NULL, GetModuleHandleA(NULL), NULL);
@@ -4661,15 +4536,10 @@ static void show_about(int tab)
     about_show_page(tab);
 }
 
-/* ---- Log window (g98#75; command-prompt look g98#99) ----------------------
- * The node ships console-less and tees every runtime line to
- * INSTALL_DIR\Logs\TS98D.LOG (4 MB cap, truncated in place when exceeded). This
- * is a tail viewer, not a full log: it seeds with the file tail at open,
- * appends new bytes on a timer, and re-seeds whenever the file shrinks (the
- * cap's truncate) or its own EDIT text passes LOG_CAP, so neither file nor
- * window can grow without bound. Styled like a command prompt (human
- * 2026-12-16): black background, the Terminal raster font the windowed DOS
- * prompt uses, and a bottom strip with "Open Log Folder". */
+/* Log window (g98#75, command-prompt look g98#99): a tail viewer for
+ * TS98D.LOG -- seeds with the file tail, appends on a timer, and re-seeds
+ * whenever the file shrinks (the 4 MB cap's truncate) or its own EDIT text
+ * passes LOG_CAP, so neither file nor window grows without bound. */
 
 #define LOG_BAR 30   /* the bottom strip's height */
 
@@ -4904,13 +4774,11 @@ static void show_log_at(const CHAR *path)
 
 static void show_log(void) { show_log_at(NULL); }
 
-/* ---- Sidebar right-click (human 2026-12-18): a stock LISTBOX never reports
- * right-clicks (no NM_RCLICK, no WM_CONTEXTMENU — those are comctl ListView
- * behaviors), so the list is subclassed and WM_RBUTTONUP handled here. A
- * right-click selects the row Explorer-style and, when the node carries exit
- * service, pops "Use exit node" / "Disconnect exit node" depending on whether
- * it IS the selected exit. The POSTs are the flyout's: /exitnode?ip=... and
- * /exitnode (the daemon reconciles the route itself, exitroute9x.go). */
+/* Sidebar right-click (human 2026-12-18): a stock LISTBOX never reports
+ * right-clicks (NM_RCLICK/WM_CONTEXTMENU are comctl ListView behaviors), so
+ * the list is subclassed and WM_RBUTTONUP handled here: Explorer-style row
+ * select plus the exit-node menu for exitOpt peers (same /exitnode POSTs as
+ * the flyout). */
 static WNDPROC g_listOrig = NULL;
 static CHAR    g_lsExitIp[46];   /* the node the popped menu belongs to */
 
@@ -5181,13 +5049,10 @@ static void open_main_window(void)
                                     0, 0, 26, 26, g_hDetail, (HMENU)IDA_PIN,
                                     hm, NULL);
         if (g_hPinBtn) {
-            /* The documented v4.70 approach ("About Tooltip Controls"):
-             * WS_POPUP + TTS_ALWAYSTIP, EXPLICITLY TOPMOST ("you must
-             * explicitly define a tooltip control as topmost, otherwise it
-             * might be covered by the parent window" — without the
-             * SetWindowPos the tip painted invisibly under the pane on
-             * ts98-dev), and for a window-based tool TTF_IDISHWND with the
-             * window handle as uId. TTF_SUBCLASS relays the mouse messages. */
+            /* v4.70 tooltip contract: WS_POPUP + TTS_ALWAYSTIP + EXPLICITLY
+             * topmost (without the SetWindowPos the tip painted invisibly
+             * under the pane on ts98-dev); TTF_IDISHWND with the window
+             * handle, TTF_SUBCLASS relays the mouse messages. */
             g_hPinTT = CreateWindowExA(0, TOOLTIPS_CLASSA, NULL,
                                        WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
                                        CW_USEDEFAULT, CW_USEDEFAULT, 0, 0,
@@ -5300,43 +5165,29 @@ static void menu_draw(LPDRAWITEMSTRUCT di)
     DrawTextA(di->hDC, txt, -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
-/* ---- g98#120: stale adapter IP -- detect, repair, ask to reboot ----------------
- * A re-auth (or any re-issue of the node key) gives the node a NEW tailnet
- * IP, but the ts98 virtual adapter's IP is bound from the registry only at
- * boot, so it keeps the OLD one: the control plane and tray say "connected"
- * while every outbound packet sources an address no peer answers (measured
- * on ts98-dev 2026-12-22: adapter .79, node .102, ping 100% loss). The
- * repair tool (T98REPAIR.EXE, g98#123; then T98SETUP) already knows HOW to
- * repair this (guard -> force retry -> netconf write); what was missing is
- * WHEN: this runs from the tray poller.
+/* g98#120: stale adapter IP -- detect, repair, ask to reboot.
+ * A re-auth gives the node a NEW tailnet IP but the virtual adapter binds
+ * its IP from the registry only at boot, so it keeps the OLD one: "connected"
+ * while every packet sources an address no peer answers (measured ts98-dev
+ * 2026-12-22: adapter .79, node .102, ping 100% loss). This poller supplies
+ * the WHEN; T98REPAIR (g98#123) supplies the HOW.
  *
- * Detect: while connected, compare the daemon's current IP (g_ip) with the
- * IP the ts98 adapter actually holds -- enumerated through GetAdaptersInfo,
- * the only interface enumeration that works on 98 (win9x #25, probe t29:
- * the MIB tables return plausible-looking garbage). The adapter is found by
- * its MAC family prefix 02-54-39-38 (mac.go's macPrefix; the INF and
- * provisioning both keep it). TWO consecutive mismatches trigger the repair,
- * so one stale status read can never ask for a reboot.
+ * Detect: compare the daemon's IP (g_ip) with the adapter's actual IP via
+ * GetAdaptersInfo -- the only enumeration that works on 98 (probe t29: MIB
+ * tables return plausible garbage) -- finding the adapter by its 02-54-39-38
+ * MAC prefix. TWO consecutive mismatches trigger repair, so one stale read
+ * never asks for a reboot. Repair spawns T98REPAIR -force hidden with its own
+ * log (Logs\T98IPFIX.LOG), async with a 60 s kill deadline; success comes
+ * from the child's log lines. A written address means reboot required (98
+ * binds at boot only); yes calls ExitWindowsEx.
  *
- * Repair: spawn T98REPAIR.EXE hidden with -force and its own log
- * (Logs\T98IPFIX.LOG). The child exits in seconds. The spawn is ASYNC -- the
- * poller must not block -- with a 60 s kill deadline; success is judged by
- * the child's own log lines. A written address means "reboot required" (98
- * binds it only at boot), so the user is asked to reboot now; yes calls
- * ExitWindowsEx (the only shutdown API 9x has -- the same call the repair
- * tool's rebootNow makes).
- *
- * IPHLPAPI.DLL is resolved at RUNTIME (LoadLibrary/GetProcAddress), never
- * linked: a machine without the DLL loses this one check instead of
- * TS98WIN.EXE refusing to start at all (gate policy: unproven DLLs WARN,
- * never FAIL). The struct below is the documented IP_ADAPTER_INFO layout,
- * which t29 decoded byte-for-byte on this guest (one 640-byte record:
- * Next an absolute pointer at 0, AddressLength 400, Address 404,
- * IpAddressList at 428 with the address string at entry+4 -- i.e. the
- * documented IP_ADDR_STRING). Sizes are compile-time pinned per the
- * short-struct rule; the toolchain's own <iphlpapi.h> is NOT included
- * (declare-what-you-use convention, and it drags in the MIB-table
- * declarations known-broken on 98 that we must never call).
+ * IPHLPAPI.DLL is resolved at RUNTIME, never linked: without the DLL the
+ * machine loses this check, not the whole app. The struct below is the
+ * documented IP_ADAPTER_INFO layout t29 decoded byte-for-byte on this guest
+ * (640-byte record; Next ptr at 0, AddressLength 400, Address 404,
+ * IpAddressList 428). Sizes are compile-time pinned per the short-struct
+ * rule; <iphlpapi.h> is deliberately NOT included (it drags in the MIB-table
+ * declarations known-broken on 98).
  */
 #define IPFIXLOG_F INSTALL_DIR "\\Logs\\T98IPFIX.LOG"
 #define IPFIX_KILL_MS 60000
@@ -5796,12 +5647,10 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         set_state(hwnd, st == 1 ? 1 : 0);
         maybe_reicon(hwnd);   /* g98#80: exit-state changes arrive with the
                                * connection state unchanged */
-        /* g98#102: NeedsLogin IS "no profile" - show the setup dialog
-         * (unless dismissed this run; show_setup is idempotent). NOT
-         * NoState: a RUNNING daemon reports NoState for its first seconds
-         * before prefs load (measured 2026-12-17: the dialog wrongly popped
-         * over an authorized node at boot). The true fresh-install case is
-         * caught earlier, in WinMain, by the absent state file. */
+        /* g98#102: NeedsLogin IS "no profile" -> setup dialog (idempotent).
+         * NOT NoState: a RUNNING daemon reports NoState for its first seconds
+         * before prefs load (measured 2026-12-17: dialog popped over an
+         * authorized node at boot). Fresh installs are caught in WinMain. */
         if (!g_suClassified && g_daemon) {
             if (st == 1 || !strcmp(g_backend, "Stopped")) {
                 g_suClassified = 1;   /* logged in and settled */
@@ -5813,12 +5662,10 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             /* Starting / NoState / unparsed: undetermined, re-check next tick */
         }
         /* g98#127: a daemon that never answers cannot report NeedsLogin, so
-         * the gate above stays shut forever -- measured on win2k-ts98
-         * 2026-12-22 with the driver uninstalled: the daemon died at
-         * ts98tun.Open every spawn and the app sat silent with no wizard and
-         * no error UI. 12 silent ticks (60 s; a healthy daemon answers in
-         * ~20 s worst case here) classify as "no daemon" and show the setup
-         * flow, whose adapter check then lands on the right page. */
+         * the gate above stays shut (measured win2k-ts98 2026-12-22: daemon
+         * died at ts98tun.Open every spawn, app sat silent). 12 silent ticks
+         * (60 s) classify as "no daemon" and open the setup flow, whose
+         * adapter check lands on the right page. */
         else if (!g_suClassified && !g_daemon) {
             if (++g_suNoDaemon >= 12) {
                 g_suClassified = 1;
@@ -5827,13 +5674,11 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     show_setup();
             }
         }
-        /* g98#124: keep coming back until authed. W2K measured 2026-12-22:
-         * the wizard is created ("setup dialog shown" in the log) and then
-         * is simply not on screen, with no destroy logged; the one-shot
-         * above leaves the machine with no way to auth. While the backend
-         * says NeedsLogin, re-show whenever the window is gone -- throttled
-         * to one attempt per 30 s. An in-run dismissal still holds until
-         * the next launch. */
+        /* g98#124: keep coming back until authed -- W2K measured 2026-12-22
+         * with the wizard created-but-not-on-screen and no destroy logged,
+         * leaving a one-shot with no way to auth. While NeedsLogin, re-show
+         * when the window is gone, throttled to one attempt per 30 s; an
+         * in-run dismissal still holds until the next launch. */
         if (g_suClassified && !g_suDismissed && g_daemon &&
             !strcmp(g_backend, "NeedsLogin") &&
             GetTickCount() - g_suReShowAt >= 30000) {
@@ -5915,17 +5760,14 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 } else {
                     lstrcatA(line, "disconnected");
                 }
-                /* layout (human 2026-12-15): status on top -- owner-draw so
-                 * it paints unfaded yet ignores selection (menu_draw skips
-                 * ODS_SELECTED for these, and their WM_COMMAND is inert);
-                 * divider; bold Open TS98; Settings; divider;
-                 * Disconnect; Exit ("About ts98" left the tray 2026-12-16 —
-                 * the main window's Options menu owns the pages now).
-                 * Win32 menus have no bold flag, hence
-                 * owner-draw.
-                 * MEASURED: for MF_OWNERDRAW, AppendMenuA's lParam is
-                 * dwItemData, NOT text -- the string must be set with
-                 * SetMenuItemInfoA(MIIM_STRING) or the item draws blank. */
+                /* Tray layout (human 2026-12-15): unfaded non-selectable
+                 * status lines (owner-draw; menu_draw skips ODS_SELECTED
+                 * and WM_COMMAND is inert), divider, bold Open TS98,
+                 * Settings, divider, Disconnect, Exit. Win32 menus have no
+                 * bold flag, hence owner-draw. MEASURED: for MF_OWNERDRAW,
+                 * AppendMenuA's lParam is dwItemData, NOT text -- set the
+                 * string with SetMenuItemInfoA(MIIM_STRING) or it draws
+                 * blank. */
                 AppendMenuA(hMenu, MF_OWNERDRAW, IDT_STATUS, NULL);
                 set_owner_text(hMenu, IDT_STATUS, line);
                 lstrcpynA(g_menuStatus, line, sizeof(g_menuStatus));
@@ -6044,13 +5886,11 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_QUERYENDSESSION:
-        /* Stop the daemon through the tray API FIRST — this is the channel we
-         * know works. The daemon also carries its own quit98 listener for the
-         * OS broadcast, but TS98DQUIT.LOG has never once shown that broadcast
-         * arriving, and a daemon that lives through the query is the "you must
-         * quit this program before you quit Windows" chain that blocks reboots.
-         * post_cmd is capped by 2 s socket timeouts, so this handler cannot
-         * hold the shutdown up. */
+        /* Stop the daemon through the tray API FIRST: TS98DQUIT.LOG has never
+         * shown the OS broadcast arriving at the daemon's own quit98 listener,
+         * and a daemon that lives through the query is the "you must quit this
+         * program" chain that blocks reboots. post_cmd's 2 s socket timeouts
+         * cap how long this handler can hold the shutdown. */
         post_shutdown();
         tray_remove(hwnd);
         return TRUE;
@@ -6068,23 +5908,14 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
-/* g98#102: sweep tray icons left behind by processes that died without
- * removing theirs (crash, TerminateProcess). Such buttons stay painted in
- * the notification area forever (measured on win2k-ts98: two grey ghosts
- * beside the live icon after WMI kills).
- *
- * Method: move a virtual mouse across every button. The shell re-validates
- * each icon under the cursor and deletes the ones whose owner is gone
- * (message trace WM_MOUSEMOVE -> TB_HITTEST -> TB_DELETEBUTTON; the shell
- * does the liveness check, so no cross-process memory reading is needed --
- * the heavier TB_GETBUTTON/dwData/TRAYDATA VirtualAllocEx technique would
- * be required only if the shell did not self-clean on hover).
- *
- * Window walk: Win2000 has NO SysPager -- its notification toolbar hangs
- * off TrayNotifyWnd directly; XP+ puts it under SysPager (period tray-
- * refresh writeups, 2006/2008).
- *
- * NT-only; Win9x returns immediately, untouched. */
+/* g98#102: sweep ghost tray icons left by processes that died without
+ * removing theirs (measured win2k-ts98: two grey ghosts after WMI kills).
+ * Method: move a virtual mouse across every button -- the shell
+ * re-validates each icon under the cursor and deletes dead owners
+ * (WM_MOUSEMOVE -> TB_HITTEST -> TB_DELETEBUTTON), so no cross-process
+ * memory reading is needed. Window walk: Win2000 has NO SysPager (toolbar
+ * hangs off TrayNotifyWnd directly); XP+ nests it under SysPager.
+ * NT-only; Win9x returns immediately. */
 static void sweep_dead_tray_icons(void)
 {
     OSVERSIONINFOA oi;
@@ -6137,15 +5968,11 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
         return 1;
     }
 
-    /* g98#102: W2K foreground lock. SetForegroundWindow before
-     * TrackPopupMenu fails unless the caller already owns the foreground,
-     * and the tray menu then closes instantly (measured on win2k-ts98
-     * 2026-12-19: two right-clicks logged "rbuttonup -> menu" followed by
-     * an instant "after TrackPopupMenu" with no menu on screen, until the
-     * app's own window had focus first). Zeroing the lock timeout makes
-     * SetForegroundWindow always succeed. SPI 0x2001 is NT-only; on Win9x
-     * SystemParametersInfoA returns FALSE for it and nothing changes, so
-     * the 9x path is untouched. */
+    /* g98#102: W2K foreground lock -- SetForegroundWindow before
+     * TrackPopupMenu fails without foreground ownership and the menu closes
+     * instantly (measured win2k-ts98 2026-12-19); zeroing the lock timeout
+     * makes it always succeed. SPI 0x2001 is NT-only: on Win9x the call
+     * returns FALSE and nothing changes. */
     {
         DWORD zero = 0;
         (void)SystemParametersInfoA(0x2001 /* SPI_SETFOREGROUNDLOCKTIMEOUT */,

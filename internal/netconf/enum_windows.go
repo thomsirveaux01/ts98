@@ -1,24 +1,14 @@
-// internal/netconf/enum_windows.go — real subkey enumeration.
+// enum_windows.go -- real subkey enumeration (RegEnumKeyExA via advapi32).
 //
-// WHY THIS FILE EXISTS. Everything else in this package probes fixed names
-// (0000..001F) because a measurement said RegEnumKeyA "reports zero subkeys" on
-// this guest. That measurement was wrong, and the correction is worth keeping in
-// prose because it changed what the code is allowed to do: re-measured on the guest
-// 2026-12-10 (docs/20 §10.28, NC3.TXT), RegEnumKeyA returns #87
-// ERROR_INVALID_PARAMETER for EVERY key, at buffer sizes 33/132/260/512, under both
-// KEY_READ and KEY_ENUMERATE_SUB_KEYS -- it is a stub that rejects every call, not
-// an enumerator that returns nothing. **RegEnumKeyExA enumerates correctly**, and
-// RegQueryInfoKeyA and RegEnumValueA both work. kernel32 exports neither enum
-// function, so advapi32 is the only option and it is the one that works.
+// The package's probing style came from a wrong measurement: re-measured on
+// the guest 2026-12-10 (docs/20 §10.28, NC3.TXT), RegEnumKeyA returns #87
+// for EVERY key at every buffer size and access mask, while RegEnumKeyExA
+// enumerates correctly (RegQueryInfoKeyA/RegEnumValueA also work; kernel32
+// exports none of them). Enumeration is what lets the collision audit see
+// PCI adapters, whose enum keys are hardware-ID names no probe can guess.
 //
-// What that unlocks: PCI adapters. Their enum keys are named after hardware IDs
-// (`VEN_1022&DEV_2000&SUBSYS_20001022&REV_40\BUS_00&DEV_0A&FUNC_00`), so they are
-// unreachable by probing and were invisible to the collision audit. Enumerating
-// makes the audit complete.
-//
-// The probe style is kept as a fallback rather than deleted, for two reasons: it is
-// what every other walk in the package does, and if enumeration ever regresses on a
-// different 98 build the audit should degrade to "partial" with a stated reason, not
+// The probe style stays as a fallback so a regression degrades the audit to
+// "partial" with a stated reason instead of failing outright.
 // fail outright.
 package netconf
 

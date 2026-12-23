@@ -1,41 +1,19 @@
-// internal/netconf/audit_windows.go — the pre-write collision check.
+// audit_windows.go -- the pre-write collision check.
 //
-// WHY THIS EXISTS. Find() resolves OUR adapter to one Class\NetTrans instance by
-// ordinal (netconf_windows.go, docs/20 §10.26/§10.27). The target key is anonymous:
-// every Class\NetTrans instance in the MSTCP family carries the same values and
-// differs only in IPAddress/IPMask — measured on the guest (RTNT.TXT, re-confirmed
-// NC2.TXT), 0001/0002/0003/0005 are identical apart from the address. There is no
-// back-pointer from a TCP/IP key to the adapter that owns it.
+// Find() resolves our adapter to an anonymous Class\NetTrans key (family
+// members look identical apart from the address; no back-pointer exists). A
+// wrong-ordinal write would land on another adapter's key and pass Apply's
+// address guard, because every other instance reads 0.0.0.0 -- on the
+// measured machine that peer is SLiRP, the box's only control-plane route.
+// So the audit walks EVERY adapter through the same chain and reports
+// collisions (Apply refuses on any) and unresolved adapters (a partial
+// audit is never a clean bill of health).
 //
-// So if the ordinal is ever wrong the write lands on ANOTHER adapter's TCP/IP key,
-// and nothing in the target key reveals that. Apply's address guard does not catch
-// it either, because every other instance in the family reads 0.0.0.0 — a
-// wrong-ordinal write onto SLiRP, the box's only route to the control plane, would
-// pass the guard and quietly take SLiRP's address away.
-//
-// This file is what catches it. It walks EVERY adapter the registry knows about,
-// resolves each through the same chain Find() uses, and reports:
-//
-//   - Collisions: two adapters resolving to the same Class\NetTrans instance.
-//     That is the failure mode. Apply refuses to write when it is non-empty.
-//   - Unresolved: adapters this code could not place. The audit is then partial and
-//     says so; a partial audit must never be read as a clean bill of health.
-//
-// IT COVERS PCI ADAPTERS, AND DID NOT USED TO. The first version probed fixed
-// 0000..001F key names, like the rest of the package, and so could only see
-// root-enumerated devices: a PCI NIC's enum key is named after its hardware ID
-// (VEN_1022&DEV_2000&SUBSYS_20001022&REV_40\BUS_00&DEV_0A&FUNC_00) and cannot be
-// guessed. That limitation was inherited from a wrong measurement, not imposed by
-// Windows — see enum_windows.go and docs/20 §10.28. RegEnumKeyExA enumerates fine,
-// so ScanEnumTree walks every bus under HKLM\Enum by name and PCI adapters are now
-// resolved like any other.
-//
-// PROVEN READ-ONLY ON THE GUEST 2026-12-10 (NC2.TXT, the probe-only version): 5
-// adapters, 3 resolved, 0 collisions, ours -> NetTrans\0005. Combined with the
-// offline Enum\PCI export that formed a complete bijection — bindings 0,1,2,3 onto
-// family members 0001,0002,0003,0005, each used once — which is both the strongest
-// confirmation of 0-based indexing and proof that no collision exists on that
-// machine. docs/20 §10.29. The enumerated version below should reproduce that AND
+// ScanEnumTree walks HKLM\Enum by name, so PCI adapters are covered --
+// probing fixed names could only see root-enumerated devices, a limitation
+// inherited from a wrong measurement (enum_windows.go, docs/20 §10.28).
+// Proven read-only on the guest 2026-12-10 (NC2.TXT/NC4.TXT, docs/20
+// §10.29): 5 adapters, 3 resolved, 0 collisions, ours -> NetTrans\0005.
 // resolve the fourth adapter itself; NC4.TXT is the check.
 package netconf
 
@@ -136,17 +114,10 @@ func (a *AuditReport) String() string {
 // from "no collisions": an audit that could not see half the adapters is not clean.
 func (a *AuditReport) Complete() bool { return len(a.Unresolved) == 0 }
 
-// ScanEnumTree walks HKLM\Enum looking for keys whose Driver value names a
-// Class\Net instance.
-//
-// The tree is not one shape. Root-enumerated devices live at
-// Enum\Root\Net\<instance>; PCI devices at Enum\PCI\<HardwareID>\<instance>. So the
-// walk goes three levels under Enum and tests BOTH depth-2 and depth-3 keys for a
-// Net Driver value, which covers the container form and the instance form without
-// hardcoding either bus name.
-//
-// Depth is capped deliberately: instance keys have LogConfig, Bindings and
-// ChildNNNN children, and nothing interesting lives below them. Walking into those
+// ScanEnumTree walks HKLM\Enum three levels deep, testing both depth-2 and
+// depth-3 keys for a Net Driver value: root devices live at Enum\Root\Net\<i>,
+// PCI at Enum\PCI\<HardwareID>\<i>. Depth stops there on purpose -- instance
+// children (LogConfig, Bindings, ChildNNNN) hold no adapters.
 // would multiply the work for no extra adapters.
 func ScanEnumTree() (hits []EnumHit, method string) {
 	buses, busHow := EnumKeysOrProbe(`Enum`)

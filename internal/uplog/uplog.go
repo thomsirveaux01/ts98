@@ -1,37 +1,17 @@
-// Package uplog is the client's log writer: one line per call, file opened,
-// written and CLOSED on every call, with an in-place size cap.
+// Package uplog: one line per call, file opened/written/CLOSED every call,
+// with an in-place size cap. Vendored verbatim between the ts98 repo and
+// tailscale-98 -- keep the copies in sync.
 //
-// Vendored verbatim from the ts98 repo (ts98/internal/uplog) so the daemon and
-// the CLI log the same proven way; keep the two copies in sync when one changes.
-//
-// WHY NOT KEEP A HANDLE OPEN -- two measured reasons, both from the Win98 SE
-// guest, both of which cost a debugging cycle:
-//
-//  1. Sharing. A handle held for the life of the process holds read+write, and
-//     the sharing check is BIDIRECTIONAL: a reader that asks for "deny write" is
-//     refused with ERROR_SHARING_VIOLATION because of what OUR handle already
-//     holds. That is the measured `find /i c:\ts98\up.log` failure while `copy`
-//     of the same path succeeds. It was never a missing FILE_SHARE_READ -- the
-//     Go fork already passes it (rules.md, "up.log cannot be read by every
-//     tool"). Nobody holds the file, so any tool can open it any way.
-//  2. Size. FAT writes a file's size into its directory entry when the LAST
-//     HANDLE CLOSES, so a log held open for hours reads back at the host as the
-//     size as of the last close -- 281,178 recorded against 305,325 actually
-//     written, measured live 2026-12-11. Closing every line keeps the directory
-//     entry truthful, which is what makes a host-side read of the VHD a usable
-//     proof channel with no copy-to-a-fresh-name ritual.
-//
-// WHY OPEN/SEEK/WRITE/CLOSE AND NOT O_APPEND: 98's CreateFileA rejects the
-// FILE_APPEND_DATA access right with ERROR_INVALID_PARAMETER (#87), so an
-// O_APPEND open fails outright and the file is never created (go-fork #28). The
-// append primitive here is open + Seek(0, END). Single writer only.
-//
-// WHY TRUNCATE IN PLACE AND NOT ROTATE: rotation by rename needs MoveFileEx,
-// which is a #120 ERROR_CALL_NOT_IMPLEMENTED W-stub on 9x (docs/18). A silent
-// no-op rotation is worse than no rotation, because it looks configured.
-//
-// This package deliberately uses no Windows-specific API, so it compiles for any
-// GOOS and its own tests run on the build machine. That is the point: the code
+// Close-every-line for two measured 9x reasons: (1) sharing checks are
+// BIDIRECTIONAL, so a held handle makes "deny write" readers fail with
+// ERROR_SHARING_VIOLATION while `copy` of the same path succeeds; (2) FAT
+// writes the size into the directory entry at the LAST close, so a held-open
+// log reads back stale from the host (measured 2026-12-11: 281,178 recorded
+// vs 305,325 written). Open+seek+write+close instead of O_APPEND because
+// 98's CreateFileA rejects FILE_APPEND_DATA with #87 (go-fork #28).
+// Truncate in place, not rotate: rename needs MoveFileEx, a #120 stub on 9x
+// (docs/18). No Windows-specific API, so the tests run on the build machine
+// -- the code under test is the code that ships. Single writer per file.
 // under test is the code that ships to the guest.
 package uplog
 
@@ -109,14 +89,10 @@ func MaxBytes() int64 {
 	return max
 }
 
-// Append writes one line, terminated, and closes the file. An empty dest makes
-// it a no-op returning nil, so callers do not have to check whether logging is
-// enabled.
-//
-// The mutex serialises whole lines. With one long-lived handle this did not
-// matter (one Write per line); with open/seek/write/close per line, two
-// goroutines could each seek to end and clobber each other's bytes. There IS a
-// second writer in the client: the LocalAPI serve goroutine logs independently
+// Append writes one line, terminated, and closes the file; an empty dest is
+// a no-op. The mutex serialises whole lines: with open/seek/write/close per
+// line, two goroutines could each seek to end and clobber each other (there
+// IS a second writer -- the LocalAPI serve goroutine).
 // of the main one.
 func Append(line string) error {
 	mu.Lock()

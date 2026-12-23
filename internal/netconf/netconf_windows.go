@@ -4,71 +4,28 @@
 //go:build windows
 
 // Package netconf gives this node an IP address on the ts98 miniport adapter
-// without a human editing the registry. It is the step that turns "the node
-// authenticated" into "this machine is on the tailnet".
+// without a human editing the registry: the step that turns "authenticated"
+// into "on the tailnet".
 //
-// # WHY THIS IS NOT JUST WRITING A KNOWN REGISTRY VALUE
+// The address lives in Class\NetTrans\<NNNN> as IPAddress/IPMask REG_SZ, and
+// the instance number is not guessable -- four TCP/IP instances on the build
+// guest look identical inside. The identifying chain (measured 2026-12-10;
+// full walks and exports in docs/20 §10.26-§10.29):
 //
-// The address lives in
+//	Class\Net\<n> "DeviceVxDs"="TS98MIN.SYS"       <- names OUR driver
+//	Enum\Root\Net\<i> "Driver"="Net\<n>"           <- same object, enumerated
+//	...\Bindings value named "MSTCP\<NNNN>"        <- the bound transport
+//	Enum\Network\MSTCP\<NNNN> "Driver"             <- the exact NetTrans key
 //
-//	HKLM\System\CurrentControlSet\Services\Class\NetTrans\<NNNN>
-//	   "IPAddress"=REG_SZ   "IPMask"=REG_SZ
+// Step 4 reads what 98 itself wrote at bind time, not an ordinal inference
+// (the inference picked orphan keys in the field -- to-do X2). Apply's guard
+// stays: a key holding a different non-zero address is refused, not clobbered.
 //
-// and the instance number is not stable and not guessable. On the build guest
-// the working key is 0005, and 0005 is also the number a hand-written .reg file
-// used for a week, which is exactly how a coincidence gets mistaken for a rule.
-// The same box holds four TCP/IP instances -- 0001, 0002, 0003 and 0005 -- and
-// every one of them has "DriverDesc"="TCP/IP" and an identical DeviceVxDs list.
-// Nothing inside a NetTrans instance says which network adapter it belongs to.
-// That is why probe/ts98ip's DriverDesc match cannot work: it matches four keys
-// and picks one.
-//
-// THE CHAIN THAT DOES IDENTIFY IT (measured on the build guest 2026-12-10 by
-// exporting all three keys to a floppy and reading them here)
-//
-//	(1) Class\Net\<n>            "DeviceVxDs"="TS98MIN.SYS"      <- names OUR driver
-//	                             "NetworkAddress"="02-54-39-38-00-01"
-//	                             "DriverDesc"="ts98 Virtual Network Adapter"
-//	(2) Enum\Root\Net\<i>        "Driver"="Net\<n>"              <- same object, enumerated
-//	                             "DeviceDesc"="ts98 Virtual Network Adapter"
-//	(3) Enum\Root\Net\<i>\Bindings  a value NAMED "MSTCP\<NNNN>" <- the transport bound to it
-//	(4) Enum\Network\MSTCP\<NNNN>  "Driver" value <- names the exact Class\NetTrans key
-//
-// Step 4 used to be an ordinal inference (the Nth MSTCP-family NetTrans instance,
-// ascending), corroborated on one machine and wrong in the field: on a box where
-// an orphan instance shifts the list, the ordinal picks a key that is not the
-// adapter's binding (to-do X2, the APIPA-after-clean-setup failure of 2026-12-11).
-// The binding's NNNN is an instance under Enum\Network\MSTCP whose "Driver" value
-// 98 itself wrote at bind time — a read, not an inference. findNetTransForBinding
-// refuses any key that lacks DeviceVxDs (an orphan cannot be a live binding).
-//
-// The guard in Apply stays regardless: a key that already holds a different,
-// non-zero address is evidence something upstream is wrong, and Apply refuses to
-// write rather than clobbering somebody else's adapter.
-//
-// ENFORCEMENT OF THE 9x RULES THIS PACKAGE RUNS UNDER
-//
-//   - RegOpenKeyExA is NOT exported by 98's kernel32 (measured: #127). Each
-//     procedure is resolved on its own and its providing module recorded, because
-//     the registry API here is split across two DLLs and picking one module for
-//     the whole set is the wrong shape.
-//   - The walks in THIS FILE still probe the fixed names 0000..001F with
-//     RegOpenKeyExA rather than enumerating. That is a workaround, and the
-//     measurement behind it was wrong: the note it came from said "RegEnumKeyA
-//     reports zero subkeys", and re-measuring on the guest (docs/20 10.28) shows
-//     RegEnumKeyA actually returns #87 ERROR_INVALID_PARAMETER for every key, at
-//     every buffer size from 33 to 512, under both KEY_READ and
-//     KEY_ENUMERATE_SUB_KEYS -- and kernel32 exports it not at all. RegEnumKeyExA
-//     from advapi32 enumerates correctly, and RegQueryInfoKeyA and RegEnumValueA
-//     both work. So enumeration IS available here: Audit() uses it
-//     (audit_windows.go via enum_windows.go) and therefore sees PCI adapters.
-//     Find() and mstcpFamily() still probe, which is correct but capped at 32
-//     instances -- converting them is an open item in rules.md, not a correctness
-//     problem, because the keys they look for are always the numeric form.
-//   - HKLM\Enum is used directly. The CurrentControlSet alias for it is not
-//     assumed to exist on 9x; the path used here is the one that actually
-//     exported on the guest.
-//   - No O_APPEND, no ntdll, no W-form APIs. Logging goes through the caller's
+// 9x API facts this package runs under (rules.md §10): no RegOpenKeyExA in
+// kernel32 (#127 -- procedures resolve across advapi32/kernel32 individually);
+// HKLM\Enum used directly (no CurrentControlSet alias assumed); no O_APPEND,
+// no ntdll, no W-form APIs. Find()/mstcpFamily() still probe fixed names
+// 0000..001F (correct, capped at 32 instances); Audit() enumerates.
 //     logf, not through a file this package opens.
 package netconf
 
@@ -408,18 +365,12 @@ func findMstcpBinding(enumInst string) (int, error) {
 	return findMstcpBindingAt(pathEnumRootNet + `\` + enumInst)
 }
 
-// findMstcpBindingAt returns the MSTCP ordinal named by the Bindings subkey of ANY
-// enumerated adapter instance, given that instance's full HKLM-relative path. It
-// takes a path rather than an instance number because the instance number only
-// identifies the key on the ROOT bus: a PCI adapter's instance key is
-// Enum\PCI\<HardwareID>\<instance>, and Audit() has to resolve adapters on both.
-//
-// The value NAMES under Bindings are the answer ("MSTCP\0003"), and the suffix is
-// the ordinal into the MSTCP-family NetTrans list (docs/20 10.27, proven on two
-// buses). They are probed with RegQueryValueExA rather than enumerated with
-// RegEnumValueA: the probe is what has actually run on the guest (NC2.TXT resolved
-// three adapters through it), and RegEnumValueA, while measured working in
-// isolation (docs/20 10.28), has never resolved a binding here. Proven beats
+// findMstcpBindingAt returns the MSTCP ordinal named by the Bindings subkey
+// of any enumerated adapter instance, given its full HKLM-relative path (a
+// path, not an instance number, because PCI adapters live under
+// Enum\PCI\<HardwareID>). The Bindings value NAMES are the answer, probed
+// with RegQueryValueExA because that is what has actually run on the guest
+// (docs/20 §10.27) -- proven beats plausible.
 // plausible.
 func findMstcpBindingAt(enumPath string) (int, error) {
 	h, err := regOpen(hklm, enumPath+`\Bindings`, keyRead)
@@ -596,36 +547,14 @@ func (t *Target) Read() (ip, mask string, err error) {
 	return ip, mask, nil
 }
 
-// Set writes the static address AND TURNS DHCP OFF. The second half is not a
-// nicety: without it the first half does nothing at all.
-//
-// WHY EnableDHCP BELONGS HERE. On a fresh install 98 creates the adapter's
-// TCP/IP key with EnableDHCP=1, and while that flag is set MSTCP ignores
-// IPAddress/IPMask entirely -- it broadcasts a DHCPREQUEST, gets no answer on a
-// tunnel interface with no server behind it, and self-assigns an APIPA address
-// out of 169.254/16 with a /16 mask. Measured on the second guest 2026-12-11:
-// setup wrote 100.101.188.88/255.192.0.0, the read-back matched, the reboot
-// happened, and ipconfig STILL reported "DHCP Enabled: Yes" with
-// 169.254.253.186/255.255.0.0 and a fresh lease timestamp. The first guest never
-// showed this because its key had been made static by hand during the TSA.REG
-// week, so the flag was already 0 there -- a machine-specific accident that let a
-// broken setup look correct for weeks.
-//
-// NECESSARY, NOT SUFFICIENT -- and the insufficiency was the expensive part.
-// Clearing the flag on the WRONG key does nothing, and reading the value back
-// successfully does not tell you the key was wrong. On that second guest the flag
-// WAS cleared and verified and the adapter STILL came up APIPA after a clean
-// reboot, because the ordinal chain netconf then used picked Class\NetTrans\0004,
-// an orphan instance, instead of the adapter's real binding. That misidentification
-// is now fixed by reading the binding's Driver pointer (X2), but the standing rule
-// outlives the bug: a clean setup log does NOT prove the adapter holds the address;
-// ipconfig on the adapter's MAC does.
-//
-// The Dhcp* values are deliberately left alone. With EnableDHCP=0 the stack does
-// not consult them, and deleting values we do not have to delete is just extra
-// ways to be wrong.
-//
-// Set does NOT rebind or reboot: 9x reads these at bind time, so the caller
+// Set writes the static address AND turns DHCP off -- while EnableDHCP=1 the
+// stack ignores IPAddress/IPMask entirely and self-assigns APIPA (measured
+// 2026-12-11: correct write, verified read-back, still 169.254/16 after
+// reboot). Clearing the flag on the WRONG key also does nothing and reads
+// back fine, so a clean setup log does NOT prove the adapter holds the
+// address; ipconfig on the adapter's MAC does. Dhcp* values are left alone.
+// Set does not rebind or reboot: 9x reads these at bind time, so the caller
+// decides (setup reboots).
 // decides whether to reboot (setup does, deliberately).
 func (t *Target) Set(ip, mask string) error {
 	if strings.TrimSpace(ip) == "" || strings.TrimSpace(mask) == "" {
@@ -691,14 +620,11 @@ func (t *Target) DHCPEnabled() (enabled, exists bool, err error) {
 	return v != 0, true, nil
 }
 
-// Apply resolves the target, guards, and writes.
-//
-// The guard is the whole reason Apply exists as distinct from Set. Before
-// writing, Apply looks at what is already in the key: an empty or 0.0.0.0 key is
-// what a fresh or unconfigured instance looks like and is safe to write; a key
-// that already holds some OTHER address is evidence the chain resolved wrong (or
-// the key was configured by hand), and clobbering a working adapter's static
-// address is a much worse outcome than not configuring ours. Force overrides the
+// Apply resolves the target, guards, and writes. The guard is why Apply
+// exists apart from Set: an empty or 0.0.0.0 key is safe to write; a key
+// holding another address means the chain resolved wrong (or hand
+// configuration), and clobbering a working adapter is worse than not
+// configuring ours. Only force overrides it.
 // guard; nothing else does.
 func Apply(ip, mask string, force bool, logf func(string, ...interface{})) (*Target, error) {
 	log := func(f string, a ...interface{}) {
@@ -716,19 +642,13 @@ func Apply(ip, mask string, force bool, logf func(string, ...interface{})) (*Tar
 	log("netconf: registry API from %s", RegFrom())
 	log("netconf: target %s", t)
 
-	// COLLISION AUDIT -- the check the address guard below cannot be.
-	//
-	// Every other Class\NetTrans instance in the family reads 0.0.0.0 (measured,
-	// RTNT.TXT), so a wrong-ordinal write onto a PEER adapter passes the
-	// "different non-zero address" test further down and silently takes that
-	// adapter's address away. On the one machine we have measured, that peer is
-	// SLiRP -- the only route off the box. The audit resolves every adapter the
-	// registry knows about through the same chain Find() just used, and refuses if
-	// two of them claim the key we are about to write. See audit_windows.go, whose
-	// header records what the audit provably cannot see.
-	//
-	// An audit that ERRORS is a refusal, not a pass: Find() just succeeded, so a
-	// failure here means the walk went wrong -- exactly the condition we must not
+	// COLLISION AUDIT -- the check the address guard cannot be: every other
+	// NetTrans instance in the family reads 0.0.0.0 (measured, RTNT.TXT), so
+	// a wrong-ordinal write onto a peer (on the measured machine, SLiRP --
+	// the only route off the box) passes the guard and steals that adapter's
+	// address. The audit resolves every adapter through Find()'s chain and
+	// refuses if two claim the target key. An audit that ERRORS is a refusal:
+	// Find() just succeeded, so the walk went wrong. See audit_windows.go.
 	// write through.
 	au, aerr := Audit()
 	if aerr != nil {

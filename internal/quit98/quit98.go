@@ -2,38 +2,18 @@
 
 // Package quit98 gives a ts98 program a way to be told to leave.
 //
-// WHY THIS EXISTS. A console program on Windows 9x cannot be asked to close.
-// Microsoft KB 130717, "BUG: Some Console Control Events Not Received Under
-// Windows 95" -- an article whose applies-to list names Windows 95, Windows 98
-// and Windows Millennium -- says a console application that installs a handler
-// with SetConsoleCtrlHandler is called ONLY for CTRL_C_EVENT and
-// CTRL_BREAK_EVENT: "the signal handler function is never called for the
-// CTRL_SHUTDOWN_EVENT, CTRL_LOGOFF_EVENT, or CTRL_CLOSE_EVENT signals."
+// A console program on 9x gets no CTRL_SHUTDOWN_EVENT (KB 130717): a
+// SetConsoleCtrlHandler handler fires only for Ctrl+C/Break, and Alt+F4 and
+// End Task ride the same missing channel -- the entire "you must quit this
+// program before you quit Windows" family. The documented alternative (MS
+// Learn, "Registering a Control Handler Function") is a hidden top-level
+// window listening for WM_QUERYENDSESSION/WM_ENDSESSION; this package adds
+// WM_CLOSE for window closes, os/signal for the two console events 9x does
+// deliver, and a watchdog so nothing we build outlives its welcome even
+// while stuck.
 //
-// That single fact explains every "you must quit this program before you quit
-// Windows" this project has caused. Windows had no channel to ask our process
-// to stop, and the two things an operator reaches for -- Alt+F4 and the
-// Ctrl+Alt+Del End Task button -- both go through the channel that does not
-// exist on this OS. A stuck console window therefore blocks a clean shutdown,
-// and the only way out is a hard power-off, which risks the FAT.
-//
-// The documented alternative, from MS Learn's "Registering a Control Handler
-// Function": a process that needs these notifications "create[s] a hidden
-// window ... and listen[s] for the WM_QUERYENDSESSION and WM_ENDSESSION window
-// messages". USER sends WM_QUERYENDSESSION to the top-level windows of every
-// process when the session is ending, and a hidden 0x0 window is a top-level
-// window. So that is what this package is.
-//
-// What each channel buys:
-//
-//	WM_QUERYENDSESSION / WM_ENDSESSION   logoff and shutdown -- the one that matters
-//	WM_CLOSE                             somebody closed the window
-//	os/signal                            Ctrl+C and Ctrl+Break, the two console
-//	                                     events 9x DOES deliver
-//	Watchdog                             the guarantee that nothing we build can
-//	                                     outlive its welcome even while stuck
-//
-// Every ts98 binary should call Start. If Windows cannot ask us to leave, we
+// Every ts98 binary should call Start: if Windows cannot ask us to leave,
+// we are the reason the machine cannot restart.
 // are the reason the machine cannot restart.
 package quit98
 

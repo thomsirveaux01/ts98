@@ -1,21 +1,9 @@
-// internal/netconf/enumcap_windows.go — what the registry ENUMERATION primitives
-// actually do on this machine, reported in words.
-//
-// WHY THIS EXISTS. Everything in this package probes fixed key names (0000..001F)
-// instead of enumerating, because RegEnumKeyA was measured to resolve and then
-// report zero subkeys on this guest. That is a load-bearing limitation, not a
-// style choice: it is the only reason Audit() cannot see PCI adapters, whose enum
-// keys are named after hardware IDs and cannot be guessed (see audit_windows.go).
-//
-// It is also the kind of measured fact this project has been wrong about before,
-// and the standing rule is to suspect our own code before the platform. A
-// RegEnumKeyA call is easy to get subtly wrong -- the length parameter is bytes on
-// the A form and characters on the W form, and passing the buffer size by value
-// instead of by reference makes the call succeed while advancing nothing. So this
-// file exists to re-measure it properly, on the guest, and print every number,
-// rather than to assume the old measurement holds.
-//
-// IT READS AND WRITES NOTHING THAT MATTERS: RegOpenKeyExA with KEY_READ,
+// enumcap_windows.go -- the on-guest measurement harness behind this
+// package's enumeration facts (docs/20 §10.28). It re-measures the registry
+// enumeration primitives in words instead of trusting an old note: the
+// original "RegEnumKeyA reports zero subkeys" claim turned out wrong (it
+// rejects every call, #87). Reads only: KEY_READ opens, RegQueryInfoKeyA,
+// RegEnumKeyA.
 // RegQueryInfoKeyA and RegEnumKeyA. No create, no set, no delete.
 package netconf
 
@@ -197,45 +185,17 @@ func cstring(b []byte) string {
 
 // ---- the RegEnumKeyA variant matrix ----------------------------------------
 //
-// MEASURED 2026-12-10 (NC2.TXT, guest), and it changes the story:
+// MEASURED 2026-12-10 (NC2.TXT, guest): RegQueryInfoKeyA and RegEnumValueA
+// WORK (correct counts, 259 on genuinely empty keys); RegEnumKeyA FAILS with
+// #87 on every key, including ones RegQueryInfoKeyA says have children. It
+// is a rejecting stub, not an empty enumerator, and kernel32 does not export
+// it -- RegEnumKeyExA from advapi32 is the working enumerator (docs/20
+// §10.28).
 //
-//	RegQueryInfoKeyA  WORKS.  Enum\PCI reports cSubKeys=7, Class\Net 5,
-//	                          Enum\Root\Net 4, a leaf key 2. Every number is right.
-//	RegEnumValueA     WORKS.  Returns "Link", "DriverDesc"; ERROR_NO_MORE_ITEMS
-//	                          (259) on keys that genuinely have no values.
-//	RegEnumKeyA       FAILS with 87 == ERROR_INVALID_PARAMETER, on every key tried,
-//	                          including keys that RegQueryInfoKeyA just said have
-//	                          five children.
-//
-// So the old note ("RegEnumKeyA resolves and then reports zero subkeys") was wrong
-// in a way that matters: it is not returning an empty list, it is REJECTING THE
-// CALL, and only that one function in a family whose other two members work fine
-// on the same handles. A function that returns ERROR_INVALID_PARAMETER while its
-// siblings succeed on the same key is almost always being called wrongly, not
-// missing from the platform -- and the standing rule here is to suspect our own
-// code before the OS.
-//
-// That matters because cSubKeys=7 for Enum\PCI means Windows KNOWS the seven PCI
-// children; we just cannot get their names. If any variant below succeeds, the
-// collision audit stops being partial and starts covering PCI network cards, which
-// is the one gap audit_windows.go documents.
-//
-// The candidate reasons, each tested as its own row so the answer names the cause
-// rather than guessing afterwards:
-//
-//	a) buffer too large. 512 was the first guess and may exceed what 9x's thunk
-//	   accepts; MAX_PATH-ish sizes are the documented expectation.
-//	b) wrong module. advapi32.dll on 9x is a forwarding layer over kernel32; the
-//	   thunk may validate differently from the real implementation.
-//	c) access mask. KEY_READ is 0x20019 and carries STANDARD_RIGHTS_READ. 9x's
-//	   advapi32 entry points have historically disliked inherited rights bits;
-//	   KEY_ENUMERATE_SUB_KEYS alone (0x8) is what the call actually needs.
-//	d) wrong function. RegEnumKeyExA is the newer form and may be the one that is
-//	   actually implemented on this box.
-//
-// READ THE ROWS AGAINST cSubKeys. A row that returns a name on a key with
-// cSubKeys>0 is a working enumeration. A row that returns 259 (NO_MORE_ITEMS) on
-// such a key is a DIFFERENT and worse failure than 87 -- it means the call was
+// Each variant row below tests one candidate cause (buffer size, module,
+// access mask, function form) so the answer names the cause. Read rows
+// against cSubKeys: a name on a key with cSubKeys>0 is working enumeration;
+// 259 there would be the original (wrong) claim.
 // accepted and the list came back empty, which is the original claim.
 
 // EnumTry is one RegEnumKeyA experiment.

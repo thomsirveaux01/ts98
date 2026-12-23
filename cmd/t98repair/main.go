@@ -3,25 +3,19 @@
 
 //go:build windows
 
-// Command t98repair is the adapter-address repair tool (renamed and trimmed
-// from t98setup, g98#123: the interactive setup half moved into TS98WIN's
-// first-run wizard, which owns auth, node naming and the adapter IP write
-// through this same tool). What remains is ONE job:
+// Command t98repair: the adapter-address repair tool (trimmed from t98setup
+// in g98#123; the wizard owns auth and naming now). ONE job: read the node's
+// tailnet IPv4 from the daemon's 41112 status endpoint, give the ts98 adapter
+// that address with a /10 mask through netconf.Apply (-force writes past the
+// "already holds" refusal, which on this machine means our own stale address),
+// and report -- a written address ends with REBOOT REQUIRED because 9x binds
+// the registry IP at boot only (-reboot performs it).
 //
-//	1. read the node's tailnet IPv4 from the daemon's own status endpoint
-//	   (127.0.0.1:41112, the tsapi schema trayapi9x.go serves),
-//	2. give the ts98 adapter that address with a /10 mask through
-//	   netconf.Apply -- the identification chain, collision audit and
-//	   address guard; -force writes past the guard's "already holds"
-//	   refusal, which on this machine means our own stale address
-//	   (Find() has already proven the key belongs to our MAC),
-//	3. report: the registry IP binds only at boot, so a written address
-//	   ends with REBOOT REQUIRED (-reboot performs it).
-//
-// Two callers: TS98WIN's post-auth netconf pass (no arguments, default log)
-// and its stale-IP repair (g98#120: -force with -out Logs\T98IPFIX.LOG,
-// spawned hidden and killed after 60 s). TS98WIN greps this tool's report
-// for "adapter IP written", "LIVE stack does not hold it" and "NO reboot
+// CONTRACT: TS98WIN greps this tool's report for "adapter IP written",
+// "LIVE stack does not hold it" and "NO reboot needed" -- those strings are
+// a contract, not prose. Callers: the post-auth netconf pass (no arguments)
+// and the g98#120 stale-IP repair (-force -out Logs\T98IPFIX.LOG, hidden,
+// killed after 60 s).
 // needed" -- those strings are a contract, not prose.
 package main
 

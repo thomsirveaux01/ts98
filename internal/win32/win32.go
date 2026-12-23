@@ -3,25 +3,16 @@
 
 //go:build windows
 
-// Package win32 is the raw-Win32 layer the ts98 window needs, behind plain Go
-// signatures so that no caller has to touch unsafe.
+// Package win32 is the raw-Win32 layer behind plain Go signatures (no unsafe
+// for callers). Raw syscalls, not a binding library or cgo: cgo does not
+// work in this toolchain, and a dependency surface is a liability on a
+// 233 MHz PII.
 //
-// # WHY RAW SYSCALLS AND NOT A BINDING LIBRARY
-//
-// The usual Go options are a binding library or cgo. Both are out: cgo does not
-// work in this toolchain, and a binding drags in a dependency surface that has
-// never run on a 233 MHz PII. Everything here is a LazyDLL procedure plus a
-// struct whose layout is copied from the Win32 headers.
-//
-// EVERY ENTRY POINT IS THE A (ANSI) SUFFIX. The W variants are stubs on this
-// guest -- CreateProcessW returns #120 ERROR_CALL_NOT_IMPLEMENTED and the
-// registry W forms are #120 too (docs/18). Assume W is unavailable unless
-// measured otherwise.
-//
-// SCOPE: one window, painted by hand with GDI. No common controls, no COM.
-//
-// Deliberately NOT wrapped: DrawEdge. Its style constants are easy to misremember
-// from the headers and a wrong value draws the wrong bevel rather than failing
+// EVERY entry point is the A (ANSI) form -- W variants are #120 stubs on
+// this guest (docs/18). Scope: one hand-painted GDI window, no common
+// controls, no COM. DrawEdge is deliberately NOT wrapped: a misremembered
+// style constant draws the wrong bevel instead of failing loudly
+// (gui.drawBevel uses FillRect).
 // loudly. gui.drawBevel uses FillRect instead, which is fully under our control.
 package win32
 
@@ -51,19 +42,12 @@ type POINT struct{ X, Y int32 }
 
 type RECT struct{ Left, Top, Right, Bottom int32 }
 
-// MSG is the win32 message structure. Field ORDER matters: this is a memory
-// image, not a bag of named values.
-//
-// lPrivate is NOT optional padding. MS Learn, MSG (winuser.h) declares:
-// HWND, UINT message, WPARAM, LPARAM, DWORD time, POINT pt, DWORD lPrivate
-// -- 4+4+4+4+4+8+4 = 32 bytes. Without lPrivate the struct was 28, so
-// GetMessageA wrote 4 bytes past the end of it on every message the loop
-// pulled off the queue.
-//
-// The documented minimum client for lPrivate is Windows 2000, and it is
-// plausible Win98's user32 stops at 28. Modelling it anyway is safe both
-// ways: if the system writes fewer bytes than we provide nothing happens; if
-// it writes all 32 and we only gave it 28 we corrupt our own stack. Never
+// MSG is a memory image, not a bag of named values -- field ORDER matters.
+// lPrivate is NOT optional padding: the documented struct is 32 bytes
+// (winuser.h), and without it GetMessageA wrote 4 bytes past the end on
+// every message. lPrivate's documented minimum client is Win2000 and 98's
+// user32 may stop at 28 -- modelling all 32 is safe in both directions.
+// Never size a foreign struct to the smallest guess.
 // size a foreign struct to the smallest guess.
 type MSG struct {
 	HWND    HWND
@@ -215,16 +199,12 @@ const (
 
 // ---- procedure lookup ------------------------------------------------------
 
-// lazyProc resolves an entry point on first USE, not at package init.
-//
-// This is not a micro-optimisation. Eager resolution panics during package
-// init, which runs BEFORE main() -- before the caller can open a log file or
-// install a recover(). On a GUI-subsystem binary, where stderr is a dead
-// handle, that panic is completely silent: the process vanishes with no log,
-// no window and no error. That is exactly how the first VM run of ts98gui
-// behaved, and we could not tell which of ~25 entry points was responsible.
-//
-// Resolving lazily turns "the whole program died at startup" into "this one
+// lazyProc resolves an entry point on first USE, not at init: an init-time
+// panic runs before main() can open a log or recover(), and on a GUI binary
+// (dead stderr) it is completely silent -- exactly how the first ts98gui VM
+// run died with no clue which of ~25 entry points failed. Lazy resolution
+// turns "the program died at startup" into "this call is unavailable",
+// recorded where the caller can read it.
 // call is unavailable", recorded where the caller can read it.
 type lazyProc struct {
 	lib  *syscall.LazyDLL
@@ -311,19 +291,11 @@ var (
 	pGetModuleHandleA = proc(kernel32, "GetModuleHandleA")
 )
 
-// The call helpers deliberately use syscall.SyscallN, whose argument count is
-// len(args), instead of the deprecated syscall.Syscall/Syscall6, whose count is
-// a number we type by hand. They behave identically -- both reach
-// syscall.syscalln -- but a hand-typed count can silently disagree with the
-// function being called, and here it did: GetMessageA takes four parameters and
-// was being called with two, so wMsgFilterMin and wMsgFilterMax were whatever
-// happened to be on the stack. PostMessage returned TRUE, creation and paint
-// messages still arrived (they are SENT straight to the window procedure), and
-// only posted messages -- including our own self-test -- silently never came
-// back. That single wrong "2" is the best explanation this project has found for
-// the long-standing "the message loop never wakes" symptom.
-//
-// With SyscallN the count cannot disagree with the call, so the bug class is
+// The helpers use syscall.SyscallN (count = len(args)), never the
+// hand-counted Syscall/Syscall6: a typed count silently disagreed once --
+// GetMessageA called with two of its four parameters left the filter range
+// as stack garbage, so posted messages never came back while sent ones still
+// arrived. SyscallN removes the bug class, not just the instance.
 // gone rather than this instance of it.
 func call1(l *lazyProc, a uintptr) uintptr {
 	p := l.resolve()
@@ -548,25 +520,13 @@ func RegisterClass(c Class) {
 
 // ---- layout pins -----------------------------------------------------------
 //
-// A Win32 struct declared the wrong size is not a cosmetic bug. The OS fills
-// in the WHOLE structure whether or not we modelled all of it, so a short
-// struct is a buffer overrun straight into the Go stack frame. That is what
-// killed the window: PAINTSTRUCT was 32 bytes and BeginPaint writes 64, so
-// every paint clobbered 32 bytes belonging to the code around it. The guest
-// reported it as an invalid page fault at an address in .text, which reads
-// like "we jumped into data" but is really "we dereferenced a pointer that
-// the overrun had already destroyed".
-//
-// These are COMPILE-TIME checks, not runtime tests, which is the only kind
-// that is any use here: the guest is the one place we cannot run a unit
-// test. An array type with a negative length is a compile error, so a
-// mis-sized struct cannot be built, let alone shipped.
-//
-// Each pair catches one direction: the first fails if the struct is SMALLER
-// than the header says (the dangerous one), the second if it is LARGER (a
-// layout mistake, harmless at runtime but wrong).
-//
-// Sizes are from the MS Learn structure pages, not from memory. If one ever
+// A short Win32 struct is a buffer overrun: the OS fills the WHOLE
+// structure, so PAINTSTRUCT modelled at 32 bytes against BeginPaint's 64
+// clobbered 32 bytes of the Go stack frame on every paint (the guest reported
+// it as an invalid page fault in .text). These are COMPILE-TIME checks
+// (negative-length array = build error) because the guest cannot run unit
+// tests; each pair catches smaller AND larger than the header. Sizes come
+// from the MS Learn structure pages -- change number and citation together.
 // needs changing, change the number and the citation together.
 const (
 	sizePOINT       = 8  // two LONGs
@@ -635,18 +595,11 @@ func CreateWindow(class, title string, style uint32, x, y, w, h uint32) HWND {
 	return HWND(r)
 }
 
-// GetMessage waits for a message. Returns 0 to quit, -1 on error.
-//
-// GetMessageA has FOUR parameters -- lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax
-// -- and all four have to be passed. This function used to pass two, which is
-// not a compile error and not a crash: the callee read two stack slots we never
-// filled and used them as the message filter range, so the loop silently
-// retrieved almost nothing. Sent messages (WM_CREATE, WM_NCCALCSIZE, WM_PAINT
-// from UpdateWindow) still reached the window procedure because they never go
-// through this call, which is why the symptom was "creation works, the loop
-// never wakes" rather than "nothing works".
-//
-// hWnd NULL and both filters 0 means "every message for any window of this
+// GetMessage waits for a message; 0 = quit, -1 = error. GetMessageA takes
+// FOUR parameters and all four must be passed: passing two left the filter
+// range as stack garbage, so the loop silently retrieved almost nothing
+// while sent messages still reached the window proc ("creation works, the
+// loop never wakes"). NULL/0/0 means every message for this thread.
 // thread" -- the only sane thing for a pump.
 func GetMessage(msg *MSG) int32 {
 	gm := pGetMessageA.resolve()

@@ -3,45 +3,21 @@
 
 //go:build windows
 
-// netconf_nt.go -- the Windows NT (2000 and later) branch of Find/Apply.
+// netconf_nt.go -- the NT (2000+) branch of Find/Apply, dispatched at run
+// time by IsNT() from one T98REPAIR build; the 9x path stays byte-identical.
 //
-// WHY A BRANCH AND NOT A SECOND TOOL. T98REPAIR ships to both worlds from one
-// build; which registry world it lives in is decided at run time by IsNT(). The
-// 9x machinery in netconf_windows.go is untouched: every NT entry point below
-// hangs off a one-line dispatch in Find/Apply/Read, and a 9x box takes the
-// byte-identical path it always did.
+// NT layout (measured win2k-ts98 2026-12-22): the adapter's class key is
+// Control\Class\{4D36E972-E325-11CE-BFC1-00002BE10318}\NNNN, and its
+// "NetCfgInstanceId" joins to TCP/IP in one hop; the per-interface config
+// lives under Services\Tcpip\Parameters\Interfaces\{GUID} with "IPAddress"
+// and "SubnetMask" REG_MULTI_SZ (NOT 9x's "IPMask"), EnableDHCP REG_DWORD,
+// and "0.0.0.0" as first IPAddress entry = unconfigured -- so the 9x guard
+// logic maps over 1:1.
 //
-// THE NT LAYOUT (measured on win2k-ts98 2026-12-22, registry export of
-// Control\Class and of the interface key):
-//
-//   - The adapter's class key is
-//     HKLM\SYSTEM\CurrentControlSet\Control\Class\{4D36E972-E325-11CE-BFC1-00002BE10318}\NNNN
-//     (the network-adapters class GUID). Its "DriverDesc" carries the INF's
-//     description ("ts98 Virtual Network Adapter (NT)") and "NetCfgInstanceId"
-//     is the {GUID} TCP/IP knows the adapter by -- the same join the 9x chain
-//     needs four registry hops to build, and here it is one key deep.
-//   - The per-interface TCP/IP configuration lives under
-//     HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{GUID}:
-//     "EnableDHCP" REG_DWORD, "IPAddress" REG_MULTI_SZ, and the mask value is
-//     named "SubnetMask" REG_MULTI_SZ (NOT "IPMask" -- that is the 9x name;
-//     measured: both read hex(7) "0.0.0.0" on a DHCP-enabled fresh instance).
-//   - "0.0.0.0" as the first IPAddress entry is NT's spelling of "unconfigured",
-//     so the 9x guard logic (empty-or-0.0.0.0 is safe to write) maps over 1:1.
-//   - The Dhcp* values (DhcpIPAddress, ...) are maintained by the DHCP client;
-//     with EnableDHCP=0 the stack ignores them, and deleting values we do not
-//     have to delete is just extra ways to be wrong (same rule as the 9x Set).
-//
-// WHAT THIS FILE DOES NOT DO. No collision audit: the audit walks 9x's
-// Class\NetTrans/Enum\Root\Net machinery, which does not exist on NT, and NT's
-// layout makes the wrong-key failure mode structurally impossible -- the target
-// key IS the adapter's, named by its own class key. The address guard from
-// Apply is kept verbatim in spirit: a key holding a different non-zero address
-// is refused unless force says otherwise.
-//
-// Live apply (changing the address without a reboot) would need
-// DhcpNotifyConfigChange from dhcpcsvc.dll; that is deliberately NOT here. The
-// MS-documented behavior for registry edits is that a reboot applies them, and
-// the 9x UX already has a reboot-required flow, so the repair tool's
+// No collision audit: the target key IS the adapter's, named by its own
+// class key, so the wrong-key failure mode is structurally impossible. Live
+// apply (DhcpNotifyConfigChange) is deliberately absent: reboot applies
+// registry edits, and REBOOT REQUIRED stands on both platforms.
 // REBOOT REQUIRED verdict stands on both platforms.
 
 package netconf

@@ -1,28 +1,16 @@
 // Copyright (c) 2026 Andrew Cunningham. MIT licensed -- see LICENSE.
 // SPDX-License-Identifier: MIT
 
-// Station MAC address: parse, format, generate.
+// Station MAC address: parse, format, generate. No build constraint on
+// purpose: these are the SAME rules the driver applies (Ts98ParseMac in
+// ts98min.c), and this copy is testable on the build machine -- one rule in
+// two languages with only one testable is how they drift apart.
 //
-// This file carries NO build constraint on purpose. Everything else in this
-// package is windows-only and therefore untestable on the host, and these rules
-// are the SAME rules the driver applies to the same bytes (Ts98ParseMac in
-// ts98min.c). One rule in two languages with only one of them testable is how
-// the two drift apart, so the rule lives here where it can be tested and the
-// driver's copy is checked against these vectors by hand.
-//
-// # THE FORM WINDOWS 9x USES
-//
-// The adapter's connection key holds
-//
-//	Class\Net\<NNNN>\NetworkAddress   REG_SZ   "02-54-39-38-00-01"
-//
-// a dashed string, not six raw bytes. Measured on the guest and written that way
-// by the INF (%DefaultAddress), with LimitText 12 and UpperCase 1 on the
-// Advanced page so a human types twelve hex digits.
-//
-// Whether NdisReadNetworkAddress hands a 9x miniport that string or a converted
-// six-byte buffer is not documented anywhere we can find. The driver accepts
-// both and reports which one arrived (TS98_MAC_INFO.Source/RawLen/Raw), so the
+// The 9x form is Class\Net\<NNNN>\NetworkAddress REG_SZ "02-54-39-38-00-01"
+// (dashed; the INF writes it with LimitText 12 / UpperCase 1). Whether
+// NdisReadNetworkAddress hands a miniport the string or converted bytes is
+// undocumented; the driver accepts both and reports which arrived
+// (TS98_MAC_INFO.Source/RawLen/Raw).
 // first guest run answers that instead of a guess being written down as a fact.
 
 package netconf

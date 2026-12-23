@@ -30,15 +30,9 @@ func AdapterMac() (inst, desc, mac string, err error) {
 	return findClassNet()
 }
 
-// SetAdapterMac writes the station address on our adapter's Class\Net instance
-// and reads it back through a fresh lookup. old is whatever was stored before.
-//
-// The write is REG_SZ in the dashed form, because that is the form the INF
-// writes and the form the guest's registry actually holds (measured:
-// Class\Net\0005\NetworkAddress = "02-54-39-38-00-01"). Writing six raw bytes
-// instead would be a bet that NDIS wants the NT layout on 9x, and a wrong bet
-// here costs a reboot to discover.
-//
+// SetAdapterMac writes the station address on our adapter's Class\Net
+// instance (REG_SZ, dashed form -- what the INF writes and the guest holds,
+// measured) and reads it back. Taking effect: next reboot.
 // It takes effect when the adapter is next read -- that is, at the next reboot.
 func SetAdapterMac(mac string) (inst, old string, err error) {
 	want := NormaliseMac(mac)
