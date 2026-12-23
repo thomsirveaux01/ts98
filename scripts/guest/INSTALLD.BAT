@@ -26,7 +26,7 @@ copy /y D:\TS98CLI.EXE    "C:\Program Files\TS98\TS98CLI.EXE"
 copy /y D:\TS98FIX.EXE    "C:\Program Files\TS98\TS98FIX.EXE"
 copy /y D:\LICENSE.TXT    "C:\Program Files\TS98\LICENSE.TXT"
 copy /y D:\3RDPARTY.TXT   "C:\Program Files\TS98\3RDPARTY.TXT"
-xcopy /y /i D:\DRIVER\*.* "C:\Program Files\TS98\DRIVER\"
+xcopy /y /i /s D:\DRIVER\*.* "C:\Program Files\TS98\DRIVER\"
 
 if not exist "C:\Program Files\TS98\TS98.EXE"      goto :miss_d
 if not exist "C:\Program Files\TS98\TS98WIN.EXE"   goto :miss_t
@@ -39,8 +39,10 @@ echo ============================================================
 echo  Files staged to C:\Program Files\TS98. Two steps left:
 echo
 echo  1. Install the driver: Add New Hardware (or Device
-echo     Manager) -^> Have Disk -^> C:\Program Files\TS98\DRIVER
-echo     (TS98_9X.INF on 9x, TS98_NT.INF on Windows 2000). REBOOT.
+echo     Manager) -^> Have Disk. On 9x point at
+echo     C:\Program Files\TS98\DRIVER (TS98_9X.INF);
+echo     on Windows 2000 point at C:\Program Files\TS98\DRIVER\Win2K
+echo     (TS98_NT.INF). Then REBOOT.
 echo
 echo  2. After the reboot, start TS98WIN. It walks you through
 echo     authentication (URL or auth key) and picks the node

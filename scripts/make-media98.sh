@@ -17,7 +17,9 @@
 #   DRIVER\TS98_9X.inf   9x INF (SoftEther-derived; stays in ts98-driver)
 #   DRIVER\TS98MIN.SYS   prebuilt on the Win2K/VC6 box -- this script
 #                        CANNOT build it, so it requires DRIVER_SYS=
-#   DRIVER\TS98_NT.inf   shipped when present (W2K guests)
+#   DRIVER\Win2K\         the NT pair (TS98_NT.inf + the .sys), so a
+#                        Win2K Have Disk never sees the 9x INF and vice
+#                        versa (human 2026-12-23)
 #   LICENSE.TXT / 3RDPARTY.TXT
 #
 # The EXEs are NOT built here -- they are produced by the container
@@ -52,11 +54,20 @@ for f in TS98.EXE TS98WIN.EXE TS98CLI.EXE TS98FIX.EXE; do
   [ -f "$EXE_DIR/$f" ] || die "missing $EXE_DIR/$f (build it in the container first)"
   cp "$EXE_DIR/$f" "$MEDIA/$f"
 done
+# Platform-separated driver layout (human 2026-12-23: Have Disk on Win2K
+# offered the 9x adapter with both INFs side by side -- it scans the whole
+# folder). 9x points Have Disk at DRIVER\ and sees only TS98_9X.inf; NT
+# points at DRIVER\Win2K and sees only TS98_NT.inf. Each folder carries
+# the .sys its INF copies.
 [ -f "$DRIVER/TS98_9X.inf" ] || die "missing $DRIVER/TS98_9X.inf"
 cp "$DRIVER/TS98_9X.inf" "$MEDIA/DRIVER/TS98_9X.inf"
 [ -f "$DRIVER_SYS" ] || die "missing driver binary; set DRIVER_SYS=/path/to/TS98MIN.SYS"
 cp "$DRIVER_SYS" "$MEDIA/DRIVER/TS98MIN.SYS"
-[ -f "$DRIVER/TS98_NT.inf" ] && cp "$DRIVER/TS98_NT.inf" "$MEDIA/DRIVER/TS98_NT.inf"
+mkdir -p "$MEDIA/DRIVER/Win2K"
+[ -f "$DRIVER/TS98_NT.inf" ] && {
+  cp "$DRIVER/TS98_NT.inf" "$MEDIA/DRIVER/Win2K/TS98_NT.inf"
+  cp "$DRIVER_SYS" "$MEDIA/DRIVER/Win2K/TS98MIN.SYS"
+}
 # test-harness convenience: copied only when the staging dir carries one
 [ -f "$EXE_DIR/tightvnc-1.3.10-setup.exe" ] && \
   cp "$EXE_DIR/tightvnc-1.3.10-setup.exe" "$MEDIA/"
