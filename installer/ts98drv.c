@@ -37,10 +37,14 @@
  * (the DDK's ERR_DI_* enum) are treated as failure here; everything else
  * is logged and passed through.
  *
- * Log: <install dir>\Logs\TS98DRV.LOG (truncated each run), stamp at
- * <install dir>\TS98DRV.VER. The install dir is derived from the INF
- * path; C:\TS98DRV.LOG / C:\TS98DRV.VER are the fallback for a manual
- * run before the install dir exists. NE apps have no console; the base
+ * Log: <INF folder>\TS98DRV.LOG (truncated each run); the installer
+ * stages the INF under C:\WINDOWS\TS98STG and relocates the log to the
+ * install dir's Logs\ afterwards -- the helper's own 16-bit open()
+ * cannot write into a spaced install dir. Stamp:
+ * C:\WINDOWS\TS98DRV.VER -- spaceless, and stable across a change of
+ * install dir so the version gate keeps working. The C:\TS98DRV.LOG /
+ * C:\TS98DRV.VER defaults are the fallback for a manual run with a
+ * separatorless INF. NE apps have no console; the base
  * names stay within FAT 8.3 because the 16-bit file API cannot express
  * a longer base name (measured: "TS98PRB16.LOG" opened as
  * "TS98PRB1.LOG").
@@ -221,10 +225,10 @@ static void fstrcpyNear(char *dst, char __far *src)
  * records size at close, so each line is opened, seeked to end, written
  * and closed individually -- the log on disk is then current up to the
  * faulting line. */
-/* Log/stamp live in the INSTALL dir (derived from the INF path in
- * WinMain); C:\\ is the fallback for a manual run whose install dir
- * has no Logs\\ yet. Measured 2026-12-23: writing to C:\\ root left
- * detritus the human had to hunt down. */
+/* WinMain derives the log path from the INF's own folder and points
+ * the stamp at C:\WINDOWS; the C:\ defaults are the fallback for a
+ * manual run with a separatorless INF. Measured 2026-12-23: loose
+ * files at the C:\ root are detritus the human has to hunt down. */
 static char g_logPath[280] = "C:\\TS98DRV.LOG";
 
 static void logline(char *fmt, ...)
@@ -241,16 +245,16 @@ static void logline(char *fmt, ...)
     if (n > (int)sizeof(buf) - 2) n = (int)sizeof(buf) - 2;
     buf[n++] = '\r';
     buf[n++] = '\n';
+    /* Try the real path first, fall back per line. A one-shot latch
+     * was measured losing every line after the first when the derived
+     * path could not be opened (ts98-dev 2026-12-26: the log held only
+     * its header line). Two opens per line is nothing next to a silent
+     * stage log. */
     h = open(g_logPath, O_WRONLY | O_CREAT, 0);
-    if (h < 0) {
-        static int fellback = 0;
-        if (!fellback) {
-            fellback = 1;
-            h = open("C:\\TS98DRV.LOG", O_WRONLY | O_CREAT, 0);
-        }
-        if (h < 0)
-            return;
-    }
+    if (h < 0)
+        h = open("C:\\TS98DRV.LOG", O_WRONLY | O_CREAT, 0);
+    if (h < 0)
+        return;
     _lseek(h, 0, SEEK_END);
     _write(h, buf, n);
     _close(h);
@@ -336,8 +340,9 @@ static int countNetDevs(void)
  *   stamp >= INF DriverVer          -> skip (same or newer installed)
  *   deployed .sys identical to the staged one -> stamp, skip
  *   otherwise                       -> install; stamp on success
- * The stamp (C:\TS98DRV.VER) is written only after a completed install;
- * machines predating the stamp fall through to the byte compare, which is
+ * The stamp (C:\WINDOWS\TS98DRV.VER, set in WinMain) is written only
+ * after a completed install; machines predating the stamp fall through
+ * to the byte compare, which is
  * exact for the identical-build case. Version source of truth: the INF's
  * DriverVer line ("DriverVer = MM/DD/YYYY, X.Y.Z.W"). */
 
@@ -355,9 +360,9 @@ static int readInfVer(char *path)
     h = open(path, O_RDONLY, 0);
     if (h < 0) {
         /* measured 2026-12-23: the 16-bit open() fails on long-path
-         * components ("Program Files"); the installer now passes the
-         * 8.3 short path -- this line is the tripwire if that ever
-         * regresses. */
+         * components ("Program Files") and on paths containing spaces;
+         * the installer now stages the INF under a spaceless folder --
+         * this line is the tripwire if that ever regresses. */
         logline("readInfVer: open(%s) FAILED", path);
         return 0;
     }
@@ -729,36 +734,40 @@ int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
         srcDerived = 1;
     }
 
-    /* Log and stamp go to the install dir: INF sits at
-     * <install>\\DRIVER\\*.inf, so strip two components. A shallow
-     * path leaves the C:\\ defaults in place. */
+    /* Log goes beside the INF: the installer stages the INF (and the
+     * .sys) under a spaceless folder precisely so the 16-bit file API
+     * can reach them, and NSIS relocates the log to the install dir
+     * after the run. A separatorless INF keeps the C:\ defaults. */
     {
-        char root[260];
-        fstrcpyNear(root, szInf);
-        /* strip file name */
-        deriveSrcDir(root, root, (int)sizeof(root));   /* ...\\DRIVER */
-        if (root[0] != '\0' && root[fstrlen_(root) - 1] != '\\') {
-            char tmp[260];
-            fstrcpyNear(tmp, root);
-            deriveSrcDir(tmp, root, (int)sizeof(root)); /* ...\\TS98 */
+        char dir[260];
+        fstrcpyNear(dir, szInf);
+        deriveSrcDir(dir, dir, (int)sizeof(dir));
+        if (dir[0] != '\0') {
+            if (dir[fstrlen_(dir) - 1] == '\\')
+                sprintf(g_logPath, "%sTS98DRV.LOG", dir);
+            else
+                sprintf(g_logPath, "%s\\TS98DRV.LOG", dir);
         }
-        if (root[0] != '\0') {   /* a separatorless INF leaves root empty:
-                                  * keep the C:\ defaults in that case */
-            if (root[fstrlen_(root) - 1] == '\\') {
-                sprintf(g_logPath, "%sLogs\\TS98DRV.LOG", root);
-                sprintf(g_stampPath, "%sTS98DRV.VER", root);
-            } else {
-                sprintf(g_logPath, "%s\\Logs\\TS98DRV.LOG", root);
-                sprintf(g_stampPath, "%s\\TS98DRV.VER", root);
-            }
-            /* truncate the log each run (open succeeds only once the
-             * install dir's Logs\ exists; logline falls back to C:\
-             * otherwise) */
-            {
-                int h = open(g_logPath, O_WRONLY | O_CREAT | O_TRUNC, 0);
-                if (h >= 0)
-                    _close(h);
-            }
+        /* Stamp: a spaceless system path. The install dir may contain
+         * spaces (its default does), which the 16-bit open() refuses;
+         * C:\WINDOWS also survives a change of install dir, so the
+         * version gate keeps working across reinstalls elsewhere. */
+        {
+            char win[64];
+            if (GetWindowsDirectory(win, (int)sizeof(win) - 1) == 0
+                    || win[0] == '\0')
+                sprintf(win, "C:\\WINDOWS");
+            if (win[fstrlen_(win) - 1] == '\\')
+                sprintf(g_stampPath, "%sTS98DRV.VER", win);
+            else
+                sprintf(g_stampPath, "%s\\TS98DRV.VER", win);
+        }
+        /* truncate the log each run (open succeeds only once the folder
+         * exists; logline falls back to C:\ otherwise) */
+        {
+            int h = open(g_logPath, O_WRONLY | O_CREAT | O_TRUNC, 0);
+            if (h >= 0)
+                _close(h);
         }
         logline("log=%s stamp=%s", g_logPath, g_stampPath);
     }

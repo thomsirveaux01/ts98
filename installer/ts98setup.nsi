@@ -144,35 +144,46 @@ install_gate_done:
         "UninstallString" '"$INSTDIR\Uninstall TS98.exe"'
 
     DetailPrint "Installing the TS98 virtual network adapter..."
-    /* The helper is 16-bit: its open() could not read the INF under
-     * "Program Files" and the 98 copy engine raised the labeled-disk
-     * prompt even with the source folder registered (measured
-     * ts98-dev 2026-12-23 -- both spaces-related). Pass the 8.3 short
-     * path instead; fall back to the long path if conversion fails.
-     * The helper derives the copy engine's source folder from the INF's
-     * own path; a second argument was measured lossy through NTVDM. */
-    StrCpy $8 "$INSTDIR\DRIVER\TS98_9X.inf"
-    System::Alloc 260
-    Pop $9
-    System::Call 'kernel32::GetShortPathNameA(t $8, t $9, i 260) i.r0'
-    IntCmp $0 0 drvpath_keep
-    StrCmp $9 "" 0 +2
-    Goto drvpath_keep
-    StrCpy $8 $9
-    drvpath_keep:
-    System::Free $9
+    /* The helper is 16-bit and the 98 copy engine behind it only opens
+     * spaceless paths (measured ts98-dev 2026-12-26: the labeled-disk
+     * prompt showed 'Copy files from: C:\Program Files\TS98\DRIVER' and
+     * the copy completed the moment the field was retyped to the 8.3
+     * form). Converting the path at runtime is not a way out: on the
+     * guest GetShortPathNameA returns 0 with error 80 even for
+     * already-spaceless paths (measured ts98-dev 2026-12-26), and short
+     * names are not guaranteed to exist at all (MS: Naming Files, Paths,
+     * and Namespaces; Old New Thing 2018-10-04 recommends staging under
+     * a spaceless path instead). So remove the need: stage the INF and
+     * .sys under C:\WINDOWS\TS98STG -- every component valid 8.3 -- and
+     * point the helper there. The helper derives the copy engine's
+     * source folder from the INF's own path; a second argument was
+     * measured lossy through NTVDM, so one argument is the contract. */
+    RMDir /r "$WINDIR\TS98STG"
+    CreateDirectory "$WINDIR\TS98STG"
+    SetOutPath "$WINDIR\TS98STG"
+    File "${SRCDIR}\DRIVER\TS98_9X.inf"
+    File "${SRCDIR}\DRIVER\TS98MIN.SYS"
+    ClearErrors
     FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
-    ${If} $2 <> 0
-        FileWrite $2 "drv path: ret=$0 arg=$8$\r$\n"
-        FileClose $2
-    ${EndIf}
+    IfErrors drvlog_skip
+    FileSeek $2 0 END
+    FileWrite $2 "drv stage: $WINDIR\TS98STG$\r$\n"
+    FileClose $2
+  drvlog_skip:
     /* Migrate away from the pre-fix layout, which left the helper's
      * log and stamp at the C:\ root. */
     Delete "C:\TS98DRV.LOG"
     Delete "C:\TS98DRV.VER"
-    /* 16-bit helper, silent; exit 0 = sequence completed. Writes its
-     * log to $INSTDIR\Logs (created above) and stamps $INSTDIR. */
-    ExecWait '"$INSTDIR\TS98DRV.EXE" "$8"' $DrvResult
+    /* 16-bit helper, silent, one spaceless argument; exit 0 = sequence
+     * completed. */
+    ExecWait '"$INSTDIR\TS98DRV.EXE" "$WINDIR\TS98STG\TS98_9X.inf"' $DrvResult
+    /* The helper logs beside the INF (its 16-bit open() cannot reach a
+     * spaced install dir); relocate the log for the user, then drop the
+     * staging folder. */
+    IfFileExists "$WINDIR\TS98STG\TS98DRV.LOG" 0 drvlog_move_done
+    CopyFiles /SILENT "$WINDIR\TS98STG\TS98DRV.LOG" "$INSTDIR\Logs\TS98DRV.LOG"
+  drvlog_move_done:
+    RMDir /r "$WINDIR\TS98STG"
     ${If} $DrvResult != 0
         MessageBox MB_ICONEXCLAMATION \
             "The adapter install returned $DrvResult.$\r$\nSee $INSTDIR\Logs\TS98DRV.LOG for the stage log."
@@ -231,6 +242,8 @@ uninstall_gate_done:
     Delete "$INSTDIR\Logs\*.*"
     RMDir "$INSTDIR\Logs"
     Delete "$WINDIR\TS98SETUP.LOG"
+    Delete "$WINDIR\TS98DRV.VER"
+    RMDir /r "$WINDIR\TS98STG"
     ; Pre-fix layout leftovers at the C:\ root.
     Delete "C:\TS98DRV.LOG"
     Delete "C:\TS98DRV.VER"
