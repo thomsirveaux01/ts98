@@ -21,6 +21,18 @@
  * survived, and the installer falls back to its manual "exit TS98"
  * prompt.
  *
+ * Second mode, `reboot` (g98#134 follow-up): the installer cannot
+ * call ExitWindowsEx itself -- NSIS's own window returns FALSE to
+ * WM_QUERYENDSESSION (NSIS maintainer, nsis-dev forums 2005-07-08),
+ * so an in-process call is denied by the installer and nothing
+ * happens (measured on ts98-dev 2026-12-26). The installer instead
+ * launches `TS98QUIT.EXE reboot` as it exits; this mode never creates
+ * a window (nothing to deny the broadcast), waits for the installer
+ * process to be gone, then calls ExitWindowsEx(EWX_REBOOT, 0) -- KB
+ * Q168796: no privileges needed on 9x; on NT the SE_SHUTDOWN_NAME
+ * privilege is enabled first, the KB's documented pattern. The result
+ * and GetLastError go to C:\WINDOWS\TS98SETUP.LOG as a breadcrumb.
+ *
  * Build: i686-w64-mingw32-gcc -O2 -static -mwindows (GUI subsystem:
  * ExecWait from NSIS must not pop a console). Toolhelp and the WSA
  * calls are the 32-bit ANSI forms the guest exports (the W twins are
@@ -29,6 +41,7 @@
 #include <winsock2.h>   /* BEFORE windows.h, or winsock.h wins (ts98win.c) */
 #include <windows.h>
 #include <tlhelp32.h>
+#include <stdio.h>
 #include <string.h>
 
 #define DAEMON_PORT 41112   /* the tray API; rules.md loopback table */
@@ -124,10 +137,75 @@ static void terminate_name(const char *name)
     walk_processes(name, terminate_cb);
 }
 
-int main(void)
+/* Append one line to the installer's log; same file and shape as the
+ * NSIS-side breadcrumbs so the whole story is in one place. */
+static void log_line(const char *fmt, long a, long b)
+{
+    FILE *f = fopen("C:\\WINDOWS\\TS98SETUP.LOG", "a");
+
+    if (f == NULL)
+        return;
+    fseek(f, 0, SEEK_END);
+    fprintf(f, fmt, a, b);
+    fclose(f);
+}
+
+/* `reboot` mode: see the header. Returns 0 when ExitWindowsEx was
+ * accepted (the machine is going down), 1 when it was denied. */
+static int do_reboot(void)
+{
+    OSVERSIONINFOA oi;
+    BOOL ok;
+    DWORD err;
+
+    /* Outlive the installer: its window is the thing that denies the
+     * shutdown, and it is exiting the moment it launched us. */
+    Sleep(3000);
+
+    oi.dwOSVersionInfoSize = sizeof(oi);
+    if (GetVersionExA(&oi) && oi.dwPlatformId == VER_PLATFORM_WIN32_NT) {
+        /* NT/2K/XP: ExitWindowsEx needs SE_SHUTDOWN_NAME enabled
+         * (KB Q168796). The guest's ADVAPI32.DLL exports all three
+         * token functions (measured 2026-12-26, host-side VHD export
+         * table read), so the static imports resolve on 9x; the calls
+         * stay inside the NT branch because 9x has no security model
+         * for them to act on. */
+        HANDLE tok;
+        TOKEN_PRIVILEGES tp;
+
+        if (OpenProcessToken(GetCurrentProcess(),
+                TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok)) {
+            if (LookupPrivilegeValueA(NULL, SE_SHUTDOWN_NAME, &tp.Privileges[0].Luid)) {
+                tp.PrivilegeCount = 1;
+                tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+                AdjustTokenPrivileges(tok, FALSE, &tp, 0, NULL, NULL);
+            }
+            CloseHandle(tok);
+        }
+    }
+
+    ok = ExitWindowsEx(EWX_REBOOT, 0);
+    err = GetLastError();
+    log_line("reboot helper: ExitWindowsEx=%ld err=%ld\r\n", ok ? 1 : 0, (long)err);
+    if (!ok) {
+        /* Denied or failed: remove ourselves so nothing lingers, and
+         * let the installer's log be the record. */
+        char self[MAX_PATH];
+
+        if (GetModuleFileNameA(NULL, self, MAX_PATH))
+            DeleteFileA(self);
+        return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv)
 {
     WSADATA wsa;
     int i;
+
+    if (argc > 1 && _stricmp(argv[1], "reboot") == 0)
+        return do_reboot();
 
     WSAStartup(MAKEWORD(2, 2), &wsa);
     post_shutdown();                 /* daemon: coordinated exit */

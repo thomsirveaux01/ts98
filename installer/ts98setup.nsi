@@ -11,9 +11,13 @@
  *     required for the app to function, so there is no checkbox (human
  *     2026-12-23)
  *   - Desktop and Start-menu shortcuts -- checked by default
- *   - offers to restart at the end (user32 ExitWindowsEx EWX_REBOOT --
- *     the period-documented 9x restart, KB Q168796; SHExitWindowsEx
- *     only logged the guest out, human-measured 2026-12-26)
+ *   - offers to restart at the end. The call itself runs in
+ *     TS98QUIT.EXE reboot mode, launched as the installer exits:
+ *     NSIS's own window denies WM_QUERYENDSESSION, so an in-process
+ *     ExitWindowsEx is silently cancelled by the installer itself
+ *     (measured on ts98-dev 2026-12-26; NSIS dev, forums 2005-07).
+ *     ExitWindowsEx(EWX_REBOOT) is the period-documented 9x restart,
+ *     KB Q168796
  *
  * Upgrade-in-place: the installer refuses to run over a live installation
  * -- TS98WIN.EXE holds its own file and the copy fails on the sharing
@@ -50,6 +54,7 @@ Var StartChk
 Var DrvResult
 Var AppRunning
 Var QuitResult
+Var RebootRequested
 
 Page directory
 Page custom OptionsPageCreate OptionsPageLeave
@@ -210,15 +215,34 @@ install_gate_done:
         /SD IDYES IDYES sect_reboot
     Goto sect_done
 sect_reboot:
-    /* ExitWindowsEx, not SHExitWindowsEx: the shell wrapper logged the
-     * guest out instead of restarting it (human-measured 2026-12-26).
-     * KB Q168796: ExitWindowsEx(EWX_REBOOT) is the documented 9x
-     * restart and needs no privileges there; the guest's USER32.DLL
-     * exports it (measured via pefile 2026-12-26). dwReason is 0 on
-     * 9x. No EWX_FORCE: unsaved-work prompts should still work. */
-    System::Call 'user32::ExitWindowsEx(i 2, i 0)'
+    /* The call happens in .onInstSuccess, from the helper -- see the
+     * note there for why not in-process. */
+    StrCpy $RebootRequested "1"
   sect_done:
 SectionEnd
+
+/* The reboot runs from TS98QUIT.EXE, after this installer has exited:
+ * NSIS's own window returns FALSE to WM_QUERYENDSESSION (NSIS dev,
+ * nsis-dev forums 2005-07-08), so ExitWindowsEx called in-process is
+ * denied by the installer and nothing happens -- measured on ts98-dev
+ * 2026-12-26. .onInstSuccess is the hook that runs as the installer
+ * closes after a successful install (measured 2026-12-26); the helper
+ * sleeps 3 s before calling, so the denying window is already gone.
+ * The helper logs the ExitWindowsEx result to TS98SETUP.LOG. */
+Function .onInstSuccess
+    ${If} $RebootRequested == "1"
+        SetOutPath "$WINDIR"
+        File "/oname=TS98QUIT.EXE" "ts98quit.exe"
+        ClearErrors
+        FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
+        IfErrors rb_log_skip
+        FileSeek $2 0 END
+        FileWrite $2 "reboot: helper staged, launching$\r$\n"
+        FileClose $2
+      rb_log_skip:
+        Exec '"$WINDIR\TS98QUIT.EXE" reboot'
+    ${EndIf}
+FunctionEnd
 
 Section "Uninstall"
     ; Helper-first: the uninstaller ALWAYS runs TS98QUIT.EXE before any
