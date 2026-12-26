@@ -20,6 +20,13 @@
  * LoadLibrary it, so the install call must come from 16-bit code.
  *
  * Usage:  TS98DRV.EXE "C:\path\TS98_9X.inf" ["C:\path\to\srcdir"]
+ *         TS98DRV.EXE remove
+ *   remove = uninstaller mode: DIF_REMOVE the adapter instance through
+ *     the same engine, verify by re-enumeration, unlink the deployed
+ *     .sys and the version stamp (see the removal section). No INF is
+ *     needed; the instance key names everything. Logs to
+ *     C:\WINDOWS\TS98DRV.LOG (NSIS relocates it) instead of beside an
+ *     INF. Exit 0 = removed or already absent, 1 = failure.
  *   srcdir = folder holding the .sys the INF copies (registered as the
  *   copy engine's source disk 1 -- the INF deliberately carries no
  *   embedded path, so an unattended installer must supply it). When the
@@ -51,13 +58,14 @@
  *
  * Build: build16.sh (OpenWatcom arml64 host, wcc -zq + global-directive
  * wlink response file; see the script header for the measured quirks).
- * Stack is linked at 58k: KB Q310644 says DiCallClassInstaller faults
+ * Stack is linked at 56k: KB Q310644 says DiCallClassInstaller faults
  * below 32k, and a GPF at 32k was measured on ts98-dev 2026-12-23. The
  * option is not the whole story -- watcom's 16-bit linker reserves the
  * option PLUS the frame requirement inside the 64k segment ceiling
- * (measured 2026-12-23: 60k + 4336 of frames = E2021, 240 bytes over).
- * 58k leaves ~2k of headroom for frame growth; revisit before raising
- * either number.
+ * (measured 2026-12-23: 60k + 4336 of frames = E2021, 240 bytes over;
+ * 2026-12-26 the remove-mode functions grew frames past 58k + 144,
+ * hence 56k, which still leaves ~1.8k of headroom). Revisit before
+ * raising either number.
  *
  * Every calling-convention and width note below is MEASURED against the
  * guest's SETUPX.DLL, not from memory or Wine's spec; the probe's commit
@@ -93,6 +101,15 @@ typedef unsigned long   HKEYSX;           /* setupx registry handle        */
  * officially DI_DIDCOMPAT -- which starved the copy engine (ERR_GEN_DO_FILES
  * = 414). Values below are transcribed from the DDK header. */
 #define DIF_INSTALLDEVICE 0x00000002
+/* The removal function code, 0x00000005 in the DIF_ numbering shared by
+ * the NT setupapi.h family (verified in the cross toolchain's header:
+ * DIF_INSTALLDEVICE 2, DIF_REMOVE 5). The 98 DDK's own SETUPX.H went
+ * away with the old dev guest and could not be re-checked; the install
+ * codes transcribed from it matched the NT values exactly, so the
+ * numbering carries over. As always in this flow the return code is NOT
+ * the verdict (414 on every completed install) -- remove judges by
+ * re-enumeration. */
+#define DIF_REMOVE        0x00000005
 #define DI_ENUMSINGLEINF  0x00010000
 #define DI_QUIETINSTALL   0x00800000
 #define DI_ERROR_BASE     500             /* ERR_DI_* enum starts here */
@@ -189,6 +206,22 @@ typedef unsigned short (__far PASCAL *FN_SUREGSETVALUEEX)(HKEYSX hkey,
         unsigned char __far *pData, unsigned long cbData);
 typedef unsigned short (__far PASCAL *FN_SUREGCLOSEKEY)(HKEYSX hkey);
 
+/* Registry READ family + the class-key opener: the 98 DDK's inc16
+ * SETUPX.H declares SURegOpenKey/SURegEnumKey/SURegQueryValueEx beside
+ * the SURegSet* pair, with the same measured conventions (PASCAL, far
+ * strings, 32-bit slots, 16-bit AX return). Used by the remove path
+ * only; the install path never calls them. */
+typedef unsigned short (__far PASCAL *FN_SUREGOPENKEY)(HKEYSX hkey,
+        char __far *szSubKey, HKEYSX __far *lphkResult);
+typedef unsigned short (__far PASCAL *FN_SUREGENUMKEY)(HKEYSX hkey,
+        unsigned long dwIdx, char __far *szBuf, unsigned long cbBuf);
+typedef unsigned short (__far PASCAL *FN_SUREGQUERYVALUEEX)(HKEYSX hkey,
+        char __far *szValueName, unsigned long __far *lpwReserved,
+        unsigned long __far *lpdwType, unsigned char __far *lpbData,
+        unsigned long __far *ldwBufSize);
+typedef RETERR (__far PASCAL *FN_DIOPENCLASSREGKEY)(HKEYSX __far *lphk,
+        char __far *szClassName);
+
 /* The INF's CompatibleIDs value -- the device id cmdInstall registers.
  * TS98_9X.inf and this helper ship together; keep them in sync. */
 #define TS98_DEVICE_ID "tsvirtualadadapter"
@@ -279,6 +312,10 @@ static FN_CTLSETLDDPATH         pCtlSetLddPath;
 static FN_CTLGETLDDPATH         pCtlGetLddPath;
 static FN_SUREGSETVALUEEX        pSURegSetValueEx;
 static FN_SUREGCLOSEKEY          pSURegCloseKey;
+static FN_SUREGOPENKEY           pSURegOpenKey;
+static FN_SUREGENUMKEY           pSURegEnumKey;
+static FN_SUREGQUERYVALUEEX      pSURegQueryValueEx;
+static FN_DIOPENCLASSREGKEY      pDiOpenClassRegKey;
 
 /* Shared format strings: per-site concatenated literals once filled
  * DGROUP past its 64K limit (wlink E3173, measured on the probe). */
@@ -314,6 +351,19 @@ static int resolveAll(void)
     RESOLVE_ONE(pCtlGetLddPath,         FN_CTLGETLDDPATH,       "CtlGetLddPath");
     RESOLVE_ONE(pSURegSetValueEx,       FN_SUREGSETVALUEEX,     "SURegSetValueEx");
     RESOLVE_ONE(pSURegCloseKey,         FN_SUREGCLOSEKEY,       "SURegCloseKey");
+    /* The remove family: absence disables removal but must not fail an
+     * install run, so a NULL here is logged, not fatal. */
+    pSURegOpenKey = (FN_SUREGOPENKEY)
+            GetProcAddress(hSetupx, "SURegOpenKey");
+    pSURegEnumKey = (FN_SUREGENUMKEY)
+            GetProcAddress(hSetupx, "SURegEnumKey");
+    pSURegQueryValueEx = (FN_SUREGQUERYVALUEEX)
+            GetProcAddress(hSetupx, "SURegQueryValueEx");
+    pDiOpenClassRegKey = (FN_DIOPENCLASSREGKEY)
+            GetProcAddress(hSetupx, "DiOpenClassRegKey");
+    if (pSURegOpenKey == NULL || pSURegEnumKey == NULL
+            || pSURegQueryValueEx == NULL || pDiOpenClassRegKey == NULL)
+        logline("resolve: remove-family incomplete (install unaffected)");
     return ok;
 }
 
@@ -378,6 +428,80 @@ static int countNetDevs(void)
         n++;
     pDiDestroyDeviceInfoList(lp);
     return n;
+}
+
+/* Same count for any class -- NetTrans carries the engine's protocol-
+ * binding instances ("TCP/IP -> ts98 ..."), made at boot. The remove log
+ * compares counts before and after DIF_REMOVE to record whether the
+ * engine unbinds them or leaves TCP/IP slots consumed. */
+static int countClassDevs(char *szClassName)
+{
+    DEVICE_INFO __far *lp = NULL;
+    DEVICE_INFO __far *cur;
+    char __far sz[32];
+    int n = 0;
+
+    fstrcpyFar(sz, szClassName);
+    if (pDiGetClassDevs(&lp, sz, 0, 0) != RET_OK)
+        return -1;
+    for (cur = lp; cur != NULL; cur = cur->lpNextDi)
+        n++;
+    pDiDestroyDeviceInfoList(lp);
+    return n;
+}
+
+/* Remove-mode buffers: near and static -- far locals would come off the
+ * 1k heap, and DGROUP is tight (the probe overflowed it once, E3173). */
+static char g_szVName[80];
+static char g_szDesc[LINE_LEN_ + 8];
+static char g_szSub[48];
+
+/* The persistent instance key name (e.g. "0003") under the Net class key
+ * whose DriverDesc is ours; 1 = found (name in outName), 0 = none,
+ * -1 = the lookup could not run. Walk pattern: the probe's dump command,
+ * measured working on ts98-dev 2026-12-23 -- DiOpenClassRegKey opens the
+ * class root (raw HKLM GUID paths return rc=1011 on this DLL), then
+ * SURegEnumKey/SURegOpenKey/SURegQueryValueEx read each instance's
+ * DriverDesc. */
+static int findClassInstance(char *outName, int max)
+{
+    HKEYSX hClass = 0, hDev = 0;
+    char __far szNet[8];
+    unsigned long cb;
+    unsigned long i;
+    int k;
+
+    if (pDiOpenClassRegKey == NULL || pSURegOpenKey == NULL
+            || pSURegEnumKey == NULL || pSURegQueryValueEx == NULL)
+        return -1;
+    fstrcpyFar(szNet, "Net");
+    if (pDiOpenClassRegKey(&hClass, szNet) != RET_OK || hClass == 0)
+        return -1;
+    for (i = 0; i < 64; i++) {
+        g_szSub[0] = '\0';
+        if (pSURegEnumKey(hClass, i, g_szSub, (unsigned long)sizeof(g_szSub))
+                != 0)
+            break;
+        hDev = 0;
+        if (pSURegOpenKey(hClass, g_szSub, &hDev) != 0 || hDev == 0)
+            continue;
+        fstrcpyFar(g_szVName, "DriverDesc");
+        cb = (unsigned long)sizeof(g_szDesc);
+        g_szDesc[0] = '\0';
+        if (pSURegQueryValueEx(hDev, g_szVName, NULL, NULL,
+                g_szDesc, &cb) == 0
+                && descicmp(g_szDesc, TS98_DEVICE_DESC) == 0) {
+            (void)pSURegCloseKey(hDev);
+            (void)pSURegCloseKey(hClass);
+            for (k = 0; g_szSub[k] != '\0' && k < max - 1; k++)
+                outName[k] = g_szSub[k];
+            outName[k] = '\0';
+            return 1;
+        }
+        (void)pSURegCloseKey(hDev);
+    }
+    (void)pSURegCloseKey(hClass);
+    return 0;
 }
 
 /* ---- version gate ------------------------------------------------------
@@ -706,6 +830,96 @@ static int cmdInstall(char __far *szInf, char *szSrc)
     return 1;
 }
 
+/* ---- the removal ----------------------------------------------------------
+ * Mirrors the install: same DEVICE_INFO construction and quiet flag with
+ * the removal function code instead of DIF_INSTALLDEVICE. The adapter is
+ * looked up by its class-key DriverDesc and the instance key it names is
+ * what lpdi points at.
+ *
+ * "Everything the install created", in order:
+ *   1. the adapter instance (class key + its Enum node): the engine
+ *      removes it under DIF_REMOVE; verified by re-enumeration, never by
+ *      the return code
+ *   2. C:\WINDOWS\SYSTEM\TS98MIN.SYS (the INF's CopyFiles target):
+ *      unlinked here; the NSIS uninstaller also tries, belt and braces
+ *   3. the version-gate stamp: unlinked here, so a later install is not
+ *      gated by a stamp for an adapter that no longer exists
+ *   4. NetTrans instances (the engine's "TCP/IP -> ts98" bindings, made
+ *      at boot): counted before and after so the log records whether
+ *      DIF_REMOVE unbinds them or leaves TCP/IP slots consumed
+ * Left in place: the DiInstallClass INF registration in the engine's own
+ * database -- no documented 16-bit counterpart export is known, and the
+ * next install overwrites it. */
+static int cmdRemove(void)
+{
+    DEVICE_INFO __far *lpdi = NULL;
+    char instName[48];
+    int before, after, ntBefore, ntAfter, found;
+    RETERR r;
+
+    before = countNetDevs();
+    ntBefore = countClassDevs("NetTrans");
+    logline("remove: net instances before=%d nettrans before=%d",
+            before, ntBefore);
+
+    found = findClassInstance(instName, (int)sizeof(instName));
+    logline("remove: class instance [%s] (found=%d)", instName, found);
+    if (found == 0) {
+        /* Already absent is the desired end state, not an error. */
+        logline("remove: no ts98 instance -- nothing to remove");
+        return 1;
+    }
+    if (found < 0) {
+        logline("remove: instance lookup unavailable");
+        return 0;
+    }
+
+    r = pDiCreateDeviceInfo(&lpdi, NULL, 0, 0,
+            NULL, (char __far *)"Net", 0);
+    logline("remove: DiCreateDeviceInfo(Net) -> %lu", (unsigned long)r);
+    if (r != RET_OK || lpdi == NULL)
+        return 0;
+    if ((unsigned)lpdi->cbSize != sizeof(DEVICE_INFO)) {
+        logline("remove: ABORT - DEVICE_INFO size mismatch "
+                "(dll %u vs helper %u)",
+                (unsigned)lpdi->cbSize, (unsigned)sizeof(DEVICE_INFO));
+        return 0;
+    }
+    {
+        char sub[280];
+
+        lpdi->hRegKey = HKLMSX;
+        sprintf(sub, "System\\CurrentControlSet\\Services\\Class\\Net\\%s",
+                instName);
+        fstrcpyFar(lpdi->szRegSubkey, sub);
+    }
+    lpdi->Flags |= DI_QUIETINSTALL;
+    r = pDiCallClassInstaller(DIF_REMOVE, lpdi);
+    logline("remove: DiCallClassInstaller(DIF_REMOVE, [%s], flags %08lX) "
+            "-> %lu", instName, (unsigned long)lpdi->Flags, (unsigned long)r);
+    pDiDestroyDeviceInfoList(lpdi);
+
+    /* The verdict: re-enumerate. */
+    found = findClassInstance(instName, (int)sizeof(instName));
+    logline("remove: instance still listed after call=%d", found);
+    after = countNetDevs();
+    ntAfter = countClassDevs("NetTrans");
+    logline("remove: net instances after=%d nettrans after=%d",
+            after, ntAfter);
+
+    /* Files, not registry -- ours to unlink. */
+    if (unlink("C:\\WINDOWS\\SYSTEM\\TS98MIN.SYS") == 0)
+        logline("remove: deleted C:\\WINDOWS\\SYSTEM\\TS98MIN.SYS");
+    else
+        logline("remove: TS98MIN.SYS delete FAILED -- in use?");
+    if (unlink(g_stampPath) == 0)
+        logline("remove: deleted stamp %s", g_stampPath);
+    else
+        logline("remove: stamp %s not deleted (may not exist)", g_stampPath);
+
+    return found == 0;
+}
+
 /* ---- command-line tokenizing ----------------------------------------------
  * Environment variables do NOT reach a 16-bit NE app launched from a
  * console (measured 2026-12-23); configuration travels on the command
@@ -773,6 +987,7 @@ int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
     char *inf, *src;
     int n, result;
     int srcDerived = 0;
+    int removeMode;
 
     /* command line first: the log path depends on the INF location */
 
@@ -785,45 +1000,61 @@ int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
 
     p = szLine;
     inf = nextTok(p, szInf, (int)sizeof(szInf));
-    if (inf != NULL) p = inf;
-    src = nextTok(p, szSrc, (int)sizeof(szSrc));
     if (inf == NULL) {
-        logline("usage: TS98DRV <inf-path> [srcdir]");
+        logline("usage: TS98DRV <inf-path> [srcdir] | remove");
         return 1;
     }
-    if (src == NULL) {
-        deriveSrcDir(szInf, szSrc, (int)sizeof(szSrc));
-        src = szSrc;
-        srcDerived = 1;
+    p = inf;
+    /* "remove" replaces the INF token: one argument is the contract, and
+     * removal needs no INF -- the instance key names everything. */
+    removeMode = (descicmp(szInf, "remove") == 0);
+    if (!removeMode) {
+        src = nextTok(p, szSrc, (int)sizeof(szSrc));
+        if (src == NULL) {
+            deriveSrcDir(szInf, szSrc, (int)sizeof(szSrc));
+            src = szSrc;
+            srcDerived = 1;
+        }
     }
 
-    /* Log goes beside the INF: the installer stages the INF (and the
-     * .sys) under a spaceless folder precisely so the 16-bit file API
-     * can reach them, and NSIS relocates the log to the install dir
-     * after the run. A separatorless INF keeps the C:\ defaults. */
     {
         char dir[260];
-        fstrcpyNear(dir, szInf);
-        deriveSrcDir(dir, dir, (int)sizeof(dir));
-        if (dir[0] != '\0') {
-            if (dir[fstrlen_(dir) - 1] == '\\')
-                sprintf(g_logPath, "%sTS98DRV.LOG", dir);
-            else
-                sprintf(g_logPath, "%s\\TS98DRV.LOG", dir);
-        }
+        char win[64];
+
+        if (GetWindowsDirectory(win, (int)sizeof(win) - 1) == 0
+                || win[0] == '\0')
+            sprintf(win, "C:\\WINDOWS");
         /* Stamp: a spaceless system path. The install dir may contain
          * spaces (its default does), which the 16-bit open() refuses;
          * C:\WINDOWS also survives a change of install dir, so the
          * version gate keeps working across reinstalls elsewhere. */
-        {
-            char win[64];
-            if (GetWindowsDirectory(win, (int)sizeof(win) - 1) == 0
-                    || win[0] == '\0')
-                sprintf(win, "C:\\WINDOWS");
+        if (win[fstrlen_(win) - 1] == '\\')
+            sprintf(g_stampPath, "%sTS98DRV.VER", win);
+        else
+            sprintf(g_stampPath, "%s\\TS98DRV.VER", win);
+
+        if (removeMode) {
+            /* No INF to sit beside: the log goes in the Windows dir
+             * (spaceless, 16-bit-open()-reachable); NSIS relocates it
+             * after the run, same as the install path. */
             if (win[fstrlen_(win) - 1] == '\\')
-                sprintf(g_stampPath, "%sTS98DRV.VER", win);
+                sprintf(g_logPath, "%sTS98DRV.LOG", win);
             else
-                sprintf(g_stampPath, "%s\\TS98DRV.VER", win);
+                sprintf(g_logPath, "%s\\TS98DRV.LOG", win);
+        } else {
+            /* Log goes beside the INF: the installer stages the INF (and
+             * the .sys) under a spaceless folder precisely so the 16-bit
+             * file API can reach them, and NSIS relocates the log to the
+             * install dir after the run. A separatorless INF keeps the
+             * C:\ defaults. */
+            fstrcpyNear(dir, szInf);
+            deriveSrcDir(dir, dir, (int)sizeof(dir));
+            if (dir[0] != '\0') {
+                if (dir[fstrlen_(dir) - 1] == '\\')
+                    sprintf(g_logPath, "%sTS98DRV.LOG", dir);
+                else
+                    sprintf(g_logPath, "%s\\TS98DRV.LOG", dir);
+            }
         }
         /* truncate the log each run (open succeeds only once the folder
          * exists; logline falls back to C:\ otherwise) */
@@ -846,8 +1077,12 @@ int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
     }
     logline("resolve: all exports present");
 
-    fstrcpyFar(g_szInf, szInf);
-    result = cmdInstall(g_szInf, src);
+    if (removeMode) {
+        result = cmdRemove();
+    } else {
+        fstrcpyFar(g_szInf, szInf);
+        result = cmdInstall(g_szInf, src);
+    }
 
     /* cmdInstall: 1 = the sequence completed, 0 = a stage failed hard.
      * The process exit code is the inverse (0 = completed, per the

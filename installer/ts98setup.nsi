@@ -296,6 +296,28 @@ uninstall_del_start:
     ; handles to actually release before the deletes run.
     Sleep 500
 
+    ; Driver removal mirrors the install: the 16-bit helper's remove mode
+    ; runs the engine's DIF_REMOVE on the adapter instance, verifies by
+    ; re-enumeration, and unlinks the deployed .sys and the version stamp
+    ; (its log records the NetTrans binding counts before/after). The
+    ; result is logged, never fatal: an adapter the engine refuses to
+    ; remove stays removable from Device Manager, and blocking the whole
+    ; uninstall would strand the rest.
+    ExecWait '"$INSTDIR\TS98DRV.EXE" remove' $DrvResult
+    ClearErrors
+    FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
+    IfErrors drvun_log_skip
+    FileSeek $2 0 END
+    FileWrite $2 "driver remove: exit=$DrvResult$\r$\n"
+    FileClose $2
+  drvun_log_skip:
+    ; Beside TS98SETUP.LOG, not under $INSTDIR: the sweep below deletes
+    ; the install dir wholesale, and this log is the remove-mode record.
+    CopyFiles /SILENT "$WINDIR\TS98DRV.LOG" "$WINDIR\TS98DRVUN.LOG"
+    Delete "$WINDIR\TS98DRV.LOG"
+    Delete "$WINDIR\TS98DRV.VER"
+    Delete "$WINDIR\SYSTEM\TS98MIN.SYS"
+
     Delete "$DESKTOP\TS98.lnk"
     Delete "$SMPROGRAMS\TS98\TS98.lnk"
     RMDir "$SMPROGRAMS\TS98"
