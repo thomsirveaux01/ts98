@@ -49,6 +49,7 @@ Var DeskChk
 Var StartChk
 Var DrvResult
 Var AppRunning
+Var QuitResult
 
 Page directory
 Page custom OptionsPageCreate OptionsPageLeave
@@ -216,13 +217,34 @@ dosetupreboot:
 FunctionEnd
 
 Section "Uninstall"
-    ; Same running-copy gate as install: with TS98 alive the shortcuts
-    ; delete first and every EXE delete then fails silently on the open
-    ; handle, leaving the app behind (measured on ts98-dev 2026-12-23).
-    ; OK re-checks and continues; Cancel aborts.
+    ; Running-copy gate: with TS98 alive the shortcuts delete first and
+    ; every EXE delete then fails silently on the open handle, leaving
+    ; the app behind (measured on ts98-dev 2026-12-23; remnants left
+    ; behind for the human to find 2026-12-26). The uninstaller now
+    ; QUITS the app itself first (TS98QUIT.EXE: graceful /shutdown for
+    ; the daemon so its child-reap runs, TerminateProcess for the tray,
+    ; then a wait for the handles to release); the manual prompt is the
+    ; fallback when the helper cannot clear it. OK re-checks and
+    ; continues; Cancel aborts.
 uninstall_gate_top:
     Call un.CheckAppRunning
-    ; Targets per the install-gate note: running takes the prompt.
+    StrCmp $AppRunning "1" uninstall_quit_try uninstall_gate_done
+uninstall_quit_try:
+    SetOutPath "$WINDIR"
+    /* relative to this script; the documented build command cd's into
+     * the script dir, and makensis resolves File sources the same way
+     * it resolves the SRCDIR default -- measured 2026-12-26. */
+    File "/oname=TS98QUIT.EXE" "ts98quit.exe"
+    ExecWait '"$WINDIR\TS98QUIT.EXE"' $QuitResult
+    ClearErrors
+    FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
+    IfErrors uq_log
+    FileSeek $2 0 END
+    FileWrite $2 "quit helper: exit=$QuitResult$\r$\n"
+    FileClose $2
+  uq_log:
+    Delete "$WINDIR\TS98QUIT.EXE"
+    Call un.CheckAppRunning
     StrCmp $AppRunning "1" uninstall_gate_prompt uninstall_gate_done
 uninstall_gate_prompt:
     ; NSIS 2 MessageBox label-jump form (see the install gate note).
@@ -249,6 +271,7 @@ uninstall_gate_done:
     Delete "$INSTDIR\Logs\*.*"
     RMDir "$INSTDIR\Logs"
     Delete "$WINDIR\TS98SETUP.LOG"
+    Delete "$WINDIR\TS98QUIT.EXE"
     Delete "$WINDIR\TS98DRV.VER"
     RMDir /r "$WINDIR\TS98STG"
     ; Pre-fix layout leftovers at the C:\ root.
