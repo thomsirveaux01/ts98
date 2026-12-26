@@ -193,6 +193,10 @@ typedef unsigned short (__far PASCAL *FN_SUREGCLOSEKEY)(HKEYSX hkey);
  * TS98_9X.inf and this helper ship together; keep them in sync. */
 #define TS98_DEVICE_ID "tsvirtualadadapter"
 
+/* The INF's %Ts98.DeviceDesc% -- what a live instance's DEVICE_INFO
+ * description reads as. Keep in sync with TS98_9X.inf. */
+#define TS98_DEVICE_DESC "ts98 Virtual Network Adapter"
+
 /* ---- small helpers (small model; owned strings live in DGROUP) --------- */
 
 static unsigned fstrlen_(char *s)
@@ -313,6 +317,50 @@ static int resolveAll(void)
     return ok;
 }
 
+/* Case-insensitive compare for the instance-description match. */
+static int descicmp(char *a, char *b)
+{
+    unsigned char ca, cb;
+
+    for (;;) {
+        ca = (unsigned char)*a;
+        cb = (unsigned char)*b;
+        if (ca >= 'a' && ca <= 'z') ca -= 32;
+        if (cb >= 'a' && cb <= 'z') cb -= 32;
+        if (ca != cb || ca == '\0')
+            return (int)ca - (int)cb;
+        a++;
+        b++;
+    }
+}
+
+/* Is OUR adapter present right now? DiGetClassDevs lists every NetClass
+ * instance; match the description against the INF's device description.
+ * The stamp and the deployed .sys cannot answer this: both outlive a
+ * Device Manager removal (see the version-gate note). -1 = the list
+ * could not be read. */
+static int adapterInstalled(void)
+{
+    DEVICE_INFO __far *lp = NULL;
+    DEVICE_INFO __far *cur;
+    char __far szNet[8];
+    char desc[LINE_LEN_];
+    int found = 0;
+
+    fstrcpyFar(szNet, "Net");
+    if (pDiGetClassDevs(&lp, szNet, 0, 0) != RET_OK)
+        return -1;
+    for (cur = lp; cur != NULL; cur = cur->lpNextDi) {
+        fstrcpyNear(desc, cur->szDescription);
+        if (descicmp(desc, TS98_DEVICE_DESC) == 0) {
+            found = 1;
+            break;
+        }
+    }
+    pDiDestroyDeviceInfoList(lp);
+    return found;
+}
+
 /* Count the installed NetClass instances -- the probe's ground truth for
  * "did the instance materialize?", since DiCallClassInstaller's return
  * code is not the outcome (414 on every completed run). */
@@ -336,14 +384,17 @@ static int countNetDevs(void)
  * Every DiCallClassInstaller run of this flow ADDS an adapter instance
  * (measured on ts98-dev 2026-12-23: 5 -> 7 -> 8 across repeated runs,
  * ending in "your computer only allows 6 instances of TCP/IP"). The gate
- * keeps repeat installs from stacking instances:
+ * keeps repeat installs from stacking instances -- but ONLY when our
+ * adapter is actually installed: a Device Manager removal leaves the
+ * stamp and the deployed .sys behind, and a stamp-only gate then skips
+ * an install the system still needs (measured ts98-dev 2026-12-26: the
+ * human uninstalled the adapter and setup skipped the install entirely).
+ * With a live instance:
  *   stamp >= INF DriverVer          -> skip (same or newer installed)
  *   deployed .sys identical to the staged one -> stamp, skip
  *   otherwise                       -> install; stamp on success
  * The stamp (C:\WINDOWS\TS98DRV.VER, set in WinMain) is written only
- * after a completed install; machines predating the stamp fall through
- * to the byte compare, which is
- * exact for the identical-build case. Version source of truth: the INF's
+ * after a completed install. Version source of truth: the INF's
  * DriverVer line ("DriverVer = MM/DD/YYYY, X.Y.Z.W"). */
 
 static char g_infBuf[2048];      /* the INF is ~2.5 KB; DriverVer is at top */
@@ -510,12 +561,18 @@ static int cmdInstall(char __far *szInf, char *szSrc)
     before = countNetDevs();
     logline("install: net instances before=%d", before);
 
-    /* Version gate first: a same-version repeat must not add an instance. */
+    /* Version gate first: a same-version repeat must not add an
+     * instance -- but only with a live adapter instance (see the gate
+     * note: removal leaves stamp and .sys behind). */
     {
         char stamp[32];
         char stagedSys[280];
+        int inst = adapterInstalled();
 
-        if (readInfVer(szInfN)) {
+        logline("gate: adapter installed=%d", inst);
+        if (inst != 1) {
+            logline("gate: no live adapter instance -- installing");
+        } else if (readInfVer(szInfN)) {
             logline("version: inf DriverVer = %s", szInfVer);
             if (readStamp(stamp, (int)sizeof stamp)
                     && verCmp(stamp, szInfVer) >= 0) {

@@ -11,8 +11,9 @@
  *     required for the app to function, so there is no checkbox (human
  *     2026-12-23)
  *   - Desktop and Start-menu shortcuts -- checked by default
- *   - offers to restart at the end (SHExitWindowsEx, measured exported by
- *     the guest's SHELL32.DLL 2026-12-23; 2 = reboot)
+ *   - offers to restart at the end (user32 ExitWindowsEx EWX_REBOOT --
+ *     the period-documented 9x restart, KB Q168796; SHExitWindowsEx
+ *     only logged the guest out, human-measured 2026-12-26)
  *
  * Upgrade-in-place: the installer refuses to run over a live installation
  * -- TS98WIN.EXE holds its own file and the copy fails on the sharing
@@ -205,7 +206,13 @@ Function .onInstSuccess
         /SD IDYES IDYES dosetupreboot
     Return
 dosetupreboot:
-    System::Call 'shell32::SHExitWindowsEx(i 2)'
+    /* ExitWindowsEx, not SHExitWindowsEx: the shell wrapper logged the
+     * guest out instead of restarting it (human-measured 2026-12-26).
+     * KB Q168796: ExitWindowsEx(EWX_REBOOT) is the documented 9x
+     * restart and needs no privileges there; the guest's USER32.DLL
+     * exports it (measured via pefile 2026-12-26). dwReason is 0 on
+     * 9x. No EWX_FORCE: unsaved-work prompts should still work. */
+    System::Call 'user32::ExitWindowsEx(i 2, i 0)'
 FunctionEnd
 
 Section "Uninstall"
