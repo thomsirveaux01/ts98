@@ -100,18 +100,21 @@ Section "TS98"
     ; Refuse to install over a running copy (see header note).
 install_gate_top:
     Call CheckAppRunning
-    ; StrCmp a b jump_equal jump_notequal (Docs flowcontrol): equal --
-    ; i.e. the app IS running -- passes; otherwise prompt. An earlier
-    ; build had these targets swapped, prompting precisely when nothing
-    ; was running.
-    StrCmp $AppRunning "1" install_gate_done install_gate_prompt
+    ; StrCmp a b jump_equal jump_notequal (Docs flowcontrol). A running
+    ; app MUST take the prompt; two earlier builds had this backwards
+    ; and prompted precisely when nothing was running (the reported
+    ; false positive, measured on ts98-dev 2026-12-26).
+    StrCmp $AppRunning "1" install_gate_prompt install_gate_done
 install_gate_prompt:
     ; NSIS 2's MessageBox does NOT set $0 -- it jumps to the label named
     ; after the button id (Docs flowcontrol: "[return_check jumpto]").
     ; Reading $0 here compared a stale value and looped forever.
     MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "TS98 is still running.$\r$\n$\r$\n$\r$\nExit TS98 (tray icon, then Exit) and click OK to continue, or Cancel to abort the install.$\r$\n$\r$\nIf no TS98 tray icon is visible, a TS98 process may still be running in the background -- restart the computer and run this installer again." /SD IDCANCEL IDOK install_gate_top IDCANCEL install_gate_abort
 install_gate_abort:
-    Abort
+    ; Quit, not Abort: Abort lands on the final page, which NSIS 2
+    ; titles "Completed" even for an aborted section -- it read as a
+    ; successful install (observed 2026-12-26).
+    Quit
 install_gate_done:
     ; The app's Exit asks the daemon to stop; give it a moment to release
     ; TS98.EXE before the copy reaches it.
@@ -201,13 +204,13 @@ Section "Uninstall"
     ; OK re-checks and continues; Cancel aborts.
 uninstall_gate_top:
     Call un.CheckAppRunning
-    ; Targets per the install-gate note (equal = running = pass).
-    StrCmp $AppRunning "1" uninstall_gate_done uninstall_gate_prompt
+    ; Targets per the install-gate note: running takes the prompt.
+    StrCmp $AppRunning "1" uninstall_gate_prompt uninstall_gate_done
 uninstall_gate_prompt:
     ; NSIS 2 MessageBox label-jump form (see the install gate note).
     MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "TS98 is still running.$\r$\n$\r$\n$\r$\nExit TS98 (tray icon, then Exit) and click OK to continue, or Cancel to abort the uninstall.$\r$\n$\r$\nIf no TS98 tray icon is visible, a TS98 process may still be running in the background -- restart the computer and run the uninstaller again." /SD IDCANCEL IDOK uninstall_gate_top IDCANCEL uninstall_gate_abort
 uninstall_gate_abort:
-    Abort
+    Quit ; see the install-gate note on Abort's "Completed" page
 uninstall_gate_done:
     Sleep 2500
 

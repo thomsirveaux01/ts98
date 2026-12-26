@@ -12,9 +12,19 @@
  * stripped (StrCpy var str "" offset = the tail from offset on) before
  * a case-insensitive lstrcmpiA against the two names.
  *
- * A start line is written before any check logic (with the same
- * %TEMP% fallback), so every run leaves a trace even if it dies
- * mid-check.
+ * A start line is written before any check logic, so every run leaves
+ * a trace even if it dies mid-check.
+ *
+ * Breadcrumb writes use the documented FileOpen failure idiom
+ * (ClearErrors + IfErrors -- measured: a failed open leaves the handle
+ * variable EMPTY, not 0, so a handle comparison cannot tell success
+ * from failure) and FileSeek 0 END before writing, because NSIS mode
+ * "a" positions the pointer at the BEGINNING (docs + measured on
+ * ts98-dev 2026-12-26: a mode-a write overwrote the log's head -- the
+ * source of the old "nning=1" fragment). A %TEMP% fallback and a
+ * StrCmp-on-handle success check were tried and removed: $TEMP does
+ * not resolve in this installer's context, and the handle check
+ * misfired on the success path (measured round 3).
  *
  * Every System::Call return is sentinel-guarded: each destination
  * register is set to -7 first, and only a written return of exactly the
@@ -32,15 +42,13 @@
 Function ${CHKFN}
     StrCpy $AppRunning "0"
     /* start breadcrumb, before anything can fail */
-    StrCpy $8 "$WINDIR\TS98SETUP.LOG"
-    FileOpen $2 $8 a
-    StrCmp $2 0 0 +2
-    StrCpy $8 "$TEMP\TS98SETUP.LOG"
-    FileOpen $2 $8 a
-    ${If} $2 <> 0
-        FileWrite $2 "proc check v4: start$\r$\n"
-        FileClose $2
-    ${EndIf}
+    ClearErrors
+    FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
+    IfErrors start_skip
+    FileSeek $2 0 END
+    FileWrite $2 "proc check v5: start$\r$\n"
+    FileClose $2
+  start_skip:
     System::Call '*(&l4,i,i,i,i,i,i,i,i,&t260)p.r2'
     StrCpy $3 "-7"
     System::Call 'kernel32::CreateToolhelp32Snapshot(i 2, i 0)i.r3'
@@ -81,21 +89,15 @@ Function ${CHKFN}
     procchk_done:
     System::Call 'kernel32::CloseHandle(i r3)'
     System::Free $2
-    /* Result breadcrumb: the v4 marker says which build ran; the
+    /* Result breadcrumb: the v5 marker says which build ran; the
      * matched name settles true-positive vs false-positive without
-     * another probe. Fallback to %TEMP% if the primary log cannot be
-     * opened -- a run once reached the prompt without any line landing
-     * in the primary log, cause unresolved. */
-    StrCpy $8 "$WINDIR\TS98SETUP.LOG"
-    FileOpen $2 $8 a
-    StrCmp $2 0 0 +2
-    StrCpy $8 "$TEMP\TS98SETUP.LOG"
-    FileOpen $2 $8 a
-    ${If} $2 <> 0
-        FileWrite $2 "proc check v4: running=$AppRunning$\r$\n"
-        StrCmp $AppRunning "1" 0 bread_done
-        FileWrite $2 "  matched=[$9]$\r$\n"
-      bread_done:
-        FileClose $2
-    ${EndIf}
+     * another probe. */
+    ClearErrors
+    FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
+    IfErrors result_skip
+    FileSeek $2 0 END
+    FileWrite $2 "proc check v5: running=$AppRunning$\r$\n"
+    StrCmp $AppRunning "1" 0 result_skip
+    FileWrite $2 "  matched=[$9]$\r$\n"
+  result_skip:
 FunctionEnd
