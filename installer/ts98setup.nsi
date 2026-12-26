@@ -221,19 +221,15 @@ sect_reboot:
 SectionEnd
 
 Section "Uninstall"
-    ; Running-copy gate: with TS98 alive the shortcuts delete first and
-    ; every EXE delete then fails silently on the open handle, leaving
-    ; the app behind (measured on ts98-dev 2026-12-23; remnants left
-    ; behind for the human to find 2026-12-26). The uninstaller now
-    ; QUITS the app itself first (TS98QUIT.EXE: graceful /shutdown for
-    ; the daemon so its child-reap runs, TerminateProcess for the tray,
-    ; then a wait for the handles to release); the manual prompt is the
-    ; fallback when the helper cannot clear it. OK re-checks and
-    ; continues; Cancel aborts.
-uninstall_gate_top:
-    Call un.CheckAppRunning
-    StrCmp $AppRunning "1" uninstall_quit_try uninstall_gate_done
-uninstall_quit_try:
+    ; Helper-first: the uninstaller ALWAYS runs TS98QUIT.EXE before any
+    ; delete -- graceful /shutdown for the daemon (its child-reap runs),
+    ; TerminateProcess for the tray, then a bounded wait for the handles
+    ; to release. The NSIS process walk is NOT the gate: across ten runs
+    ; on ts98-dev 2026-12-26 it reported running=0 while TS98WIN.EXE
+    ; survived every delete, and the run that got through left the
+    ; registration gone with files behind -- a stranded uninstall with
+    ; no way to retry. The helper does the detection in C with the
+    ; pattern t98kill proved on this guest; its exit code is the verdict.
     SetOutPath "$WINDIR"
     /* relative to this script; the documented build command cd's into
      * the script dir, and makensis resolves File sources the same way
@@ -248,15 +244,33 @@ uninstall_quit_try:
     FileClose $2
   uq_log:
     Delete "$WINDIR\TS98QUIT.EXE"
-    Call un.CheckAppRunning
-    StrCmp $AppRunning "1" uninstall_gate_prompt uninstall_gate_done
-uninstall_gate_prompt:
+    StrCmp $QuitResult "0" uninstall_del_start uninstall_prompt
+uninstall_prompt:
     ; NSIS 2 MessageBox label-jump form (see the install gate note).
-    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "TS98 is still running.$\r$\n$\r$\n$\r$\nExit TS98 (tray icon, then Exit) and click OK to continue, or Cancel to abort the uninstall.$\r$\n$\r$\nIf no TS98 tray icon is visible, a TS98 process may still be running in the background -- restart the computer and run the uninstaller again." /SD IDCANCEL IDOK uninstall_gate_top IDCANCEL uninstall_gate_abort
-uninstall_gate_abort:
-    Quit ; see the install-gate note on Abort's "Completed" page
-uninstall_gate_done:
-    Sleep 2500
+    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "The TS98 quit helper could not stop the running TS98 (exit $QuitResult).$\r$\n$\r$\nClick OK to try again, or Cancel to abort the uninstall without removing anything." /SD IDCANCEL IDOK uninstall_retry IDCANCEL uninstall_abort
+uninstall_abort:
+    ; Quit, not Abort: Abort lands on the final page, which NSIS 2
+    ; titles "Completed" even for an aborted section. Touches nothing:
+    ; files and registration stay, so the uninstall can be retried.
+    Quit
+uninstall_retry:
+    ; Re-stage the helper: the path above already deleted it.
+    SetOutPath "$WINDIR"
+    File "/oname=TS98QUIT.EXE" "ts98quit.exe"
+    ExecWait '"$WINDIR\TS98QUIT.EXE"' $QuitResult
+    ClearErrors
+    FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
+    IfErrors uq_log2
+    FileSeek $2 0 END
+    FileWrite $2 "quit helper retry: exit=$QuitResult$\r$\n"
+    FileClose $2
+  uq_log2:
+    Delete "$WINDIR\TS98QUIT.EXE"
+    StrCmp $QuitResult "0" uninstall_del_start uninstall_abort
+uninstall_del_start:
+    ; The helper's wait is bounded; give the shell a moment for file
+    ; handles to actually release before the deletes run.
+    Sleep 500
 
     Delete "$DESKTOP\TS98.lnk"
     Delete "$SMPROGRAMS\TS98\TS98.lnk"
@@ -271,11 +285,6 @@ uninstall_gate_done:
     Delete "$INSTDIR\TS98DRV.VER"
     Delete "$INSTDIR\DRIVER\TS98_9X.inf"
     Delete "$INSTDIR\DRIVER\TS98MIN.SYS"
-    RMDir "$INSTDIR\DRIVER"
-    Delete "$INSTDIR\Logs\*.*"
-    RMDir "$INSTDIR\Logs"
-    Delete "$WINDIR\TS98SETUP.LOG"
-    Delete "$WINDIR\TS98QUIT.EXE"
     Delete "$WINDIR\TS98DRV.VER"
     RMDir /r "$WINDIR\TS98STG"
     ; Pre-fix layout leftovers at the C:\ root.
@@ -289,6 +298,17 @@ uninstall_gate_done:
      * (seen on ts98-dev 2026-12-26). This also removes the node state;
      * a reinstall then re-authenticates. */
     RMDir /r "$INSTDIR"
+    /* Keep the Add/Remove Programs entry unless the sweep fully
+     * succeeded: if files are still locked the entry lets the user
+     * retry, instead of the stranded state seen on ts98-dev 2026-12-26
+     * (registration gone, uninstaller gone, files behind). TS98SETUP.LOG
+     * is deliberately NOT deleted -- it must survive the run for
+     * debugging. */
+    IfFileExists "$INSTDIR" 0 uninstall_reg_clean
+    MessageBox MB_OK "Some TS98 files could not be removed -- they are still in use.$\r$\nThe TS98 uninstall entry has been kept so this can be retried."
+    Goto uninstall_end
+uninstall_reg_clean:
     DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\TS98"
+uninstall_end:
     DeleteRegValue HKLM "Software\TS98" "InstallDir"
 SectionEnd
