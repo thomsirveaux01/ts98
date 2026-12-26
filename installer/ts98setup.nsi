@@ -278,7 +278,13 @@ uninstall_gate_done:
     Delete "C:\TS98DRV.LOG"
     Delete "C:\TS98DRV.VER"
     Delete "$INSTDIR\Uninstall TS98.exe"
-    RMDir "$INSTDIR"
+    /* Recursive sweep, not a plain RMDir: any file the named deletes
+     * above miss -- TS98FIX.LOG, the daemon/account state dirs
+     * (TS98DSTATE, TS98ACCT), stale-layout folders -- makes a plain
+     * RMDir fail and leaves the whole folder behind as a remnant
+     * (seen on ts98-dev 2026-12-26). This also removes the node state;
+     * a reinstall then re-authenticates. */
+    RMDir /r "$INSTDIR"
     DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\TS98"
     DeleteRegValue HKLM "Software\TS98" "InstallDir"
 SectionEnd
