@@ -197,16 +197,19 @@ install_gate_done:
     ${If} $StartChk == "1"
         CreateShortCut "$SMPROGRAMS\TS98\TS98.lnk" "$INSTDIR\TS98WIN.EXE"
     ${EndIf}
-SectionEnd
 
-/* End of install: offer the restart. A fresh adapter needs one; an
- * update-in-place usually does too (the miniport is loaded at boot). */
-Function .onInstSuccess
+    /* The restart offer lives here, at the end of the install itself.
+     * .onInstSuccess is the wrong hook for it: on NSIS 2.51 it only
+     * runs once the final page's Close button is hit (measured on
+     * ts98-dev 2026-12-26, seen twice by the human -- the offer did
+     * not appear at the end of the install). A fresh adapter needs a
+     * restart; an update-in-place usually does too (the miniport is
+     * loaded at boot). */
     MessageBox MB_YESNO|MB_ICONQUESTION \
         "TS98 is installed.$\r$\n$\r$\nRestart now to finish activating the virtual network adapter?" \
-        /SD IDYES IDYES dosetupreboot
-    Return
-dosetupreboot:
+        /SD IDYES IDYES sect_reboot
+    Goto sect_done
+sect_reboot:
     /* ExitWindowsEx, not SHExitWindowsEx: the shell wrapper logged the
      * guest out instead of restarting it (human-measured 2026-12-26).
      * KB Q168796: ExitWindowsEx(EWX_REBOOT) is the documented 9x
@@ -214,7 +217,8 @@ dosetupreboot:
      * exports it (measured via pefile 2026-12-26). dwReason is 0 on
      * 9x. No EWX_FORCE: unsaved-work prompts should still work. */
     System::Call 'user32::ExitWindowsEx(i 2, i 0)'
-FunctionEnd
+  sect_done:
+SectionEnd
 
 Section "Uninstall"
     ; Running-copy gate: with TS98 alive the shortcuts delete first and
