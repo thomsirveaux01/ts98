@@ -1,3 +1,5 @@
 .gateout/
 *.res.o
 TS98WIN.EXE
+installer/setup.exe
+installer/ts98t.exe
