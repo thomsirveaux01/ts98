@@ -384,6 +384,12 @@ static int readInfVer(char *path)
         if (c == NULL)
             return 0;
         c++;
+        /* the INF writes "12/23/2026, 1.0.0.1" -- a space follows the
+         * comma; without skipping it the digit loop ends at i=0 and the
+         * stamp gate silently disables itself (measured ts98-dev
+         * 2026-12-26: "DriverVer not parseable" on the shipping INF). */
+        while (*c == ' ')
+            c++;
         i = 0;
         while (*c >= '0' && *c <= '9' || *c == '.' || *c == '-')
             if (i < (int)sizeof(szInfVer) - 1)
@@ -786,6 +792,12 @@ int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
     fstrcpyFar(g_szInf, szInf);
     result = cmdInstall(g_szInf, src);
 
-    logline("ts98drv end, result=%d", result);
-    return result;
+    /* cmdInstall: 1 = the sequence completed, 0 = a stage failed hard.
+     * The process exit code is the inverse (0 = completed, per the
+     * header contract the installer checks). The first guest run of the
+     * staging flow measured the inversion: a completed install exited
+     * 1 and setup.exe reported "The adapter install returned 1" for
+     * it (seen on ts98-dev 2026-12-26). */
+    logline("ts98drv end, completed=%d", result);
+    return result ? 0 : 1;
 }
