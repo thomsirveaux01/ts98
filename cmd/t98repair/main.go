@@ -20,10 +20,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
-	"net/http"
+	"io"
+	"net"
 	"os"
 	"strings"
 	"syscall"
@@ -58,19 +60,31 @@ func finish(r *rep, code int) {
 	os.Exit(code)
 }
 
-// getStatus fetches /status; ok=false means the daemon is not answering.
+// getStatus fetches /status over a raw loopback socket; ok=false means the
+// daemon is not answering. A hand-rolled HTTP/1.0 GET instead of net/http:
+// the http stack (tls, mime, gzip) is most of this EXE's size, and one fixed
+// GET to 127.0.0.1 does not need it. The server closes after the response.
 func getStatus() (st *apiStatus, ok bool) {
-	c := &http.Client{Timeout: 5 * time.Second}
-	resp, err := c.Get(apiBase + "/status")
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:41112", 5*time.Second)
 	if err != nil {
 		return nil, false
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := fmt.Fprint(conn, "GET /status HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n"); err != nil {
+		return nil, false
+	}
+	raw, err := io.ReadAll(conn)
+	if err != nil {
+		return nil, false
+	}
+	headerEnd := bytes.Index(raw, []byte("\r\n\r\n"))
+	if headerEnd < 0 || !bytes.HasPrefix(raw, []byte("HTTP/1.")) ||
+		!bytes.Contains(raw[:headerEnd], []byte(" 200 ")) {
 		return nil, false
 	}
 	st = &apiStatus{}
-	if json.NewDecoder(resp.Body).Decode(st) != nil {
+	if json.Unmarshal(raw[headerEnd+4:], st) != nil {
 		return nil, false
 	}
 	return st, true
