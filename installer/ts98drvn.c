@@ -444,7 +444,7 @@ static int split_cmdline(CHAR *line, CHAR **argv, int max)
 int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
 {
     CHAR cmdLine[MAX_PATH];
-    CHAR *argv[3];
+    CHAR *argv[4];
     int argc;
 
     (void)h; (void)p; (void)cmd; (void)show;
@@ -468,13 +468,19 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
         lstrcpyn(cmdLine, raw, sizeof(cmdLine));
     }
 
-    argc = split_cmdline(cmdLine, argv, 3);
+    argc = split_cmdline(cmdLine, argv, 4);
+    /* GetCommandLineA's tail INCLUDES the program name, so argv[0] is
+     * the exe path and the mode is argv[1]. The first dispatch compared
+     * argv[0] against "install" and could never match: every run fell
+     * through to usage and returned 1 (measured on win2k-ts98
+     * 2026-12-27 -- the log's argc=3 mode=<exe path> line is the
+     * installer's "adapter install returned 1"). */
     logline("ts98drvn: argc=%d mode=%s", argc,
-        argc >= 1 ? argv[0] : "(none)");
+        argc >= 2 ? argv[1] : "(none)");
 
-    if (argc == 2 && _stricmp(argv[0], "install") == 0)
-        return do_install(argv[1]);
-    if (argc == 1 && _stricmp(argv[0], "remove") == 0)
+    if (argc == 3 && _stricmp(argv[1], "install") == 0)
+        return do_install(argv[2]);
+    if (argc == 2 && _stricmp(argv[1], "remove") == 0)
         return do_remove();
 
     logline("usage: TS98DRVN.EXE install <inf> | remove");
