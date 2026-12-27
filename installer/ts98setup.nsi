@@ -204,6 +204,16 @@ install_gate_done:
         "DisplayName" "TS98 (remove only)"
     WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\TS98" \
         "UninstallString" '"$INSTDIR\Uninstall TS98.exe"'
+    /* win2k's ARPP does NOT fall back to the uninstaller exe's icon
+     * (UninstallIcon above verified embedded byte-exact on the guest,
+     * 2026-12-27, and the entry still wore the generic one). The value
+     * it does honor is DisplayIcon -- the same mechanism TightVNC's
+     * Inno-built entry uses on this very machine. Format per Raymond
+     * Chen 2005 (the ARPP author's own account): filename, optionally
+     * ",index"; no quotes needed. Point at the app EXE, not the
+     * uninstaller. */
+    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\TS98" \
+        "DisplayIcon" "$INSTDIR\TS98WIN.EXE,0"
 
     DetailPrint "Installing the TS98 virtual network adapter..."
     ; OS branch: the NT-family registry key exists on 2K/XP and is absent
