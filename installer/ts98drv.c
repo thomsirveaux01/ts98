@@ -110,6 +110,29 @@ typedef unsigned long   HKEYSX;           /* setupx registry handle        */
  * the verdict (414 on every completed install) -- remove judges by
  * re-enumeration. */
 #define DIF_REMOVE        0x00000005
+
+/* DIF_REMOVE's class install parameters. The 98 DDK's own IPNEW sample
+ * (src\net\ipnew\IPNDI.CPP, RemoveDevice) passes them; WITHOUT the
+ * struct the Net class installer accepts DIF_REMOVE (RET_OK) and
+ * removes NOTHING -- measured on ts98-dev 2026-12-26: class key 0004,
+ * Enum\Root\Net\0003 and the Device Manager entry all intact after a
+ * "successful" remove. Layout and flags transcribed from the DDK's
+ * SETUPX.H (inc\win98\inc16): UINT cbSize; DWORD dwFlags;
+ * DWORD dwConfigID. DI_REMOVEDEVICE_GLOBAL = 0x1 (the sample's flag).
+ * 16-bit UINT is 2 bytes, so sizeof here may be 10 where a 32-bit
+ * build says 12; if NetDI disagrees the call answers
+ * ERR_DI_BAD_REMOVEDEVICE_PARAMS and the log shows it -- measure
+ * before guessing. The pointer must be FAR: the class installer is
+ * another module. The struct is declared __far, so &g_removeParams is
+ * a proper selector:offset pair -- the same cross-module rule as every
+ * far function pointer in this file. */
+typedef struct _REMOVEDEVICE_PARAMS {
+    unsigned short  cbSize;
+    unsigned long   dwFlags;
+    unsigned long   dwConfigID;
+} REMOVEDEVICE_PARAMS;
+
+#define DI_REMOVEDEVICE_GLOBAL 0x00000001
 #define DI_ENUMSINGLEINF  0x00010000
 #define DI_QUIETINSTALL   0x00800000
 #define DI_ERROR_BASE     500             /* ERR_DI_* enum starts here */
@@ -854,7 +877,7 @@ static int cmdRemove(void)
 {
     DEVICE_INFO __far *lpdi = NULL;
     char instName[48];
-    int before, after, ntBefore, ntAfter, found;
+    int before, after, ntBefore, ntAfter, found, present;
     RETERR r;
 
     before = countNetDevs();
@@ -862,15 +885,23 @@ static int cmdRemove(void)
     logline("remove: net instances before=%d nettrans before=%d",
             before, ntBefore);
 
-    found = findClassInstance(instName, (int)sizeof(instName));
-    logline("remove: class instance [%s] (found=%d)", instName, found);
-    if (found == 0) {
+    /* Existence is the engine's enumeration, never the DriverDesc walk:
+     * phase 0 measured the walk reporting "gone" while the instance
+     * lived (g98#134). The walk below only supplies the instance NAME
+     * that DIF_REMOVE needs as its target. */
+    present = adapterInstalled();
+    logline("remove: adapterInstalled before=%d", present);
+    if (present == 0) {
         /* Already absent is the desired end state, not an error. */
         logline("remove: no ts98 instance -- nothing to remove");
         return 1;
     }
-    if (found < 0) {
-        logline("remove: instance lookup unavailable");
+    found = findClassInstance(instName, (int)sizeof(instName));
+    logline("remove: class instance [%s] (found=%d)", instName, found);
+    if (found <= 0) {
+        /* Enumerated but unnameable: cannot target the removal. */
+        logline("remove: instance lookup unavailable (enumerated=%d)",
+                present);
         return 0;
     }
 
@@ -894,14 +925,36 @@ static int cmdRemove(void)
         fstrcpyFar(lpdi->szRegSubkey, sub);
     }
     lpdi->Flags |= DI_QUIETINSTALL;
+    /* The params struct is what makes NetDI actually remove (see the
+     * type's header note). Static and __far: &g_removeParams is then a
+     * selector:offset pair the class installer can dereference. */
+    {
+        static REMOVEDEVICE_PARAMS __far g_removeParams;
+
+        g_removeParams.cbSize = sizeof(REMOVEDEVICE_PARAMS);
+        g_removeParams.dwFlags = DI_REMOVEDEVICE_GLOBAL;
+        g_removeParams.dwConfigID = 0;
+        lpdi->lpClassInstallParams = (long)&g_removeParams;
+        logline("remove: params cbSize=%u dwFlags=%08lX far=%08lX",
+                (unsigned)g_removeParams.cbSize,
+                (unsigned long)g_removeParams.dwFlags,
+                (unsigned long)lpdi->lpClassInstallParams);
+    }
     r = pDiCallClassInstaller(DIF_REMOVE, lpdi);
     logline("remove: DiCallClassInstaller(DIF_REMOVE, [%s], flags %08lX) "
             "-> %lu", instName, (unsigned long)lpdi->Flags, (unsigned long)r);
     pDiDestroyDeviceInfoList(lpdi);
 
-    /* The verdict: re-enumerate. */
-    found = findClassInstance(instName, (int)sizeof(instName));
-    logline("remove: instance still listed after call=%d", found);
+    /* The verdict: the engine's OWN enumeration (adapterInstalled --
+     * DiGetClassDevs + description match, the version gate's mechanism),
+     * NOT the DriverDesc registry walk. g98#134 phase 0, measured on
+     * ts98-dev 2026-12-26: after the (params-less) remove the walk
+     * reported the instance gone while DiGetClassDevs -- and Device
+     * Manager -- still listed it; the false verdict shipped a "clean"
+     * uninstall with the driver stranded. 1 = still present (failure),
+     * 0 = gone (success), -1 = list unreadable (failure). */
+    found = adapterInstalled();
+    logline("remove: adapterInstalled after call=%d", found);
     after = countNetDevs();
     ntAfter = countClassDevs("NetTrans");
     logline("remove: net instances after=%d nettrans after=%d",
@@ -917,7 +970,7 @@ static int cmdRemove(void)
     else
         logline("remove: stamp %s not deleted (may not exist)", g_stampPath);
 
-    return found == 0;
+    return found == 0;   /* cmdRemove: 1 = completed; WinMain inverts */
 }
 
 /* ---- command-line tokenizing ----------------------------------------------

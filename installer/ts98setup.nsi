@@ -15,12 +15,16 @@
  *     presence of HKLM\...\Windows NT\CurrentVersion.
  *   - Desktop and Start-menu shortcuts -- checked by default
  *   - offers to restart at the end. The call itself runs in
- *     TS98QUIT.EXE reboot mode, launched as the installer exits:
- *     NSIS's own window denies WM_QUERYENDSESSION, so an in-process
- *     ExitWindowsEx is silently cancelled by the installer itself
- *     (measured on ts98-dev 2026-12-26; NSIS dev, forums 2005-07).
- *     ExitWindowsEx(EWX_REBOOT) is the period-documented 9x restart,
- *     KB Q168796
+ *     TS98QUIT.EXE reboot mode: the installer hands the helper its
+ *     OWN process id and exits immediately; the helper waits on that
+ *     process handle, then calls ExitWindowsEx(EWX_REBOOT) (KB
+ *     Q168796). It cannot be in-process: NSIS's own window denies
+ *     WM_QUERYENDSESSION, so an in-process call is silently cancelled
+ *     by the installer itself (measured on ts98-dev 2026-12-26; NSIS
+ *     dev, forums 2005-07). g98#134 phase 1: the offer must not wait
+ *     for installer exit -- the old shape fired only from
+ *     .onInstSuccess, so pressing Yes left the Completed page sitting
+ *     there forever (human 2026-12-26)
  *
  * Upgrade-in-place: the installer refuses to run over a live installation
  * -- TS98WIN.EXE holds its own file and the copy fails on the sharing
@@ -57,7 +61,6 @@ Var StartChk
 Var DrvResult
 Var AppRunning
 Var QuitResult
-Var RebootRequested
 Var IsNT
 
 Page directory
@@ -258,34 +261,24 @@ install_gate_done:
         /SD IDYES IDYES sect_reboot
     Goto sect_done
 sect_reboot:
-    /* The call happens in .onInstSuccess, from the helper -- see the
-     * note there for why not in-process. */
-    StrCpy $RebootRequested "1"
+    /* Stage the helper, hand it our pid, and LEAVE: it waits on our
+     * process handle and then reboots (see the header). ExitProcess --
+     * not Quit -- so the process is provably gone the moment the
+     * helper's wait returns. */
+    SetOutPath "$WINDIR"
+    File "/oname=TS98QUIT.EXE" "ts98quit.exe"
+    System::Call 'kernel32::GetCurrentProcessId() i.R0'
+    ClearErrors
+    FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
+    IfErrors rb_log_skip
+    FileSeek $2 0 END
+    FileWrite $2 "reboot: helper staged pid=$R0, installer exiting$\r$\n"
+    FileClose $2
+  rb_log_skip:
+    Exec '"$WINDIR\TS98QUIT.EXE" reboot $R0'
+    System::Call 'kernel32::ExitProcess(i 0)'
   sect_done:
 SectionEnd
-
-/* The reboot runs from TS98QUIT.EXE, after this installer has exited:
- * NSIS's own window returns FALSE to WM_QUERYENDSESSION (NSIS dev,
- * nsis-dev forums 2005-07-08), so ExitWindowsEx called in-process is
- * denied by the installer and nothing happens -- measured on ts98-dev
- * 2026-12-26. .onInstSuccess is the hook that runs as the installer
- * closes after a successful install (measured 2026-12-26); the helper
- * sleeps 3 s before calling, so the denying window is already gone.
- * The helper logs the ExitWindowsEx result to TS98SETUP.LOG. */
-Function .onInstSuccess
-    ${If} $RebootRequested == "1"
-        SetOutPath "$WINDIR"
-        File "/oname=TS98QUIT.EXE" "ts98quit.exe"
-        ClearErrors
-        FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
-        IfErrors rb_log_skip
-        FileSeek $2 0 END
-        FileWrite $2 "reboot: helper staged, launching$\r$\n"
-        FileClose $2
-      rb_log_skip:
-        Exec '"$WINDIR\TS98QUIT.EXE" reboot'
-    ${EndIf}
-FunctionEnd
 
 Section "Uninstall"
     ; Helper-first: the uninstaller ALWAYS runs TS98QUIT.EXE before any
@@ -415,4 +408,30 @@ uninstall_reg_clean:
     DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\TS98"
 uninstall_end:
     DeleteRegValue HKLM "Software\TS98" "InstallDir"
+    ; The removal the uninstall just performed is only HALF done until
+    ; the reboot: the driver image stays loaded until then (g98#134
+    ; phase 2: the human wants the uninstaller to insist on the
+    ; restart). Offer it, default Yes, through the same helper-and-pid
+    ; mechanism as the install side. $DrvResult 0 = the driver remove
+    ; step completed (removed or already absent); anything else already
+    ; logged its own story above.
+    StrCmp $DrvResult "0" 0 uninstall_done
+    MessageBox MB_YESNO|MB_ICONQUESTION \
+        "TS98 is uninstalled.$\r$\n$\r$\nRestart now to finish removing the virtual network adapter?" \
+        /SD IDYES IDYES uninstall_reboot
+    Goto uninstall_done
+  uninstall_reboot:
+    SetOutPath "$WINDIR"
+    File "/oname=TS98QUIT.EXE" "ts98quit.exe"
+    System::Call 'kernel32::GetCurrentProcessId() i.R0'
+    ClearErrors
+    FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
+    IfErrors urb_log_skip
+    FileSeek $2 0 END
+    FileWrite $2 "reboot: uninstall helper staged pid=$R0, uninstaller exiting$\r$\n"
+    FileClose $2
+  urb_log_skip:
+    Exec '"$WINDIR\TS98QUIT.EXE" reboot $R0'
+    System::Call 'kernel32::ExitProcess(i 0)'
+  uninstall_done:
 SectionEnd

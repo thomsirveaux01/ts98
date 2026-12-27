@@ -21,14 +21,19 @@
  * survived, and the installer falls back to its manual "exit TS98"
  * prompt.
  *
- * Second mode, `reboot` (g98#134 follow-up): the installer cannot
- * call ExitWindowsEx itself -- NSIS's own window returns FALSE to
- * WM_QUERYENDSESSION (NSIS maintainer, nsis-dev forums 2005-07-08),
+ * Second mode, `reboot [pid]` (g98#134 follow-up): the installer
+ * cannot call ExitWindowsEx itself -- NSIS's own window returns FALSE
+ * to WM_QUERYENDSESSION (NSIS maintainer, nsis-dev forums 2005-07-08),
  * so an in-process call is denied by the installer and nothing
  * happens (measured on ts98-dev 2026-12-26). The installer instead
- * launches `TS98QUIT.EXE reboot` as it exits; this mode never creates
- * a window (nothing to deny the broadcast), waits for the installer
- * process to be gone, then calls ExitWindowsEx(EWX_REBOOT, 0) -- KB
+ * launches `TS98QUIT.EXE reboot <its own pid>` at the moment the
+ * restart is requested, then exits immediately; this mode never
+ * creates a window (nothing to deny the broadcast), waits on the
+ * installer's process handle (g98#134 phase 1: the old fixed 3 s
+ * sleep only worked if the installer happened to exit that fast --
+ * with the offer at the end of the install section the window sat
+ * on the Completed page for as long as the user liked, and the
+ * reboot never fired), then calls ExitWindowsEx(EWX_REBOOT, 0) -- KB
  * Q168796: no privileges needed on 9x; on NT the SE_SHUTDOWN_NAME
  * privilege is enabled first, the KB's documented pattern. The result
  * and GetLastError go to C:\WINDOWS\TS98SETUP.LOG as a breadcrumb.
@@ -42,6 +47,7 @@
 #include <windows.h>
 #include <tlhelp32.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define DAEMON_PORT 41112   /* the tray API; rules.md loopback table */
@@ -150,17 +156,39 @@ static void log_line(const char *fmt, long a, long b)
     fclose(f);
 }
 
-/* `reboot` mode: see the header. Returns 0 when ExitWindowsEx was
- * accepted (the machine is going down), 1 when it was denied. */
-static int do_reboot(void)
+/* `reboot [pid]` mode: see the header. Returns 0 when ExitWindowsEx
+ * was accepted (the machine is going down), 1 when it was denied. */
+static int do_reboot(int argc, char **argv)
 {
     OSVERSIONINFOA oi;
     BOOL ok;
     DWORD err;
 
     /* Outlive the installer: its window is the thing that denies the
-     * shutdown, and it is exiting the moment it launched us. */
-    Sleep(3000);
+     * shutdown. Wait on its process handle -- the installer exits the
+     * moment it launched us, but the wait is the contract, not the
+     * clock. No pid (or an unopenable one = already gone): proceed at
+     * once. */
+    if (argc >= 3) {
+        DWORD pid = (DWORD)atoi(argv[2]);
+
+        if (pid != 0) {
+            HANDLE hProc = OpenProcess(SYNCHRONIZE, FALSE, pid);
+
+            if (hProc != NULL) {
+                log_line("reboot helper: waiting for installer pid=%lu\r\n",
+                    (long)pid, 0);
+                WaitForSingleObject(hProc, INFINITE);
+                CloseHandle(hProc);
+            } else {
+                log_line("reboot helper: pid=%lu unopenable (err=%lu), "
+                    "proceeding\r\n", (long)pid,
+                    (long)GetLastError());
+            }
+        }
+    } else {
+        Sleep(3000);   /* legacy no-pid shape: keep the old grace */
+    }
 
     oi.dwOSVersionInfoSize = sizeof(oi);
     if (GetVersionExA(&oi) && oi.dwPlatformId == VER_PLATFORM_WIN32_NT) {
@@ -205,7 +233,7 @@ int main(int argc, char **argv)
     int i;
 
     if (argc > 1 && _stricmp(argv[1], "reboot") == 0)
-        return do_reboot();
+        return do_reboot(argc, argv);
 
     WSAStartup(MAKEWORD(2, 2), &wsa);
     post_shutdown();                 /* daemon: coordinated exit */
