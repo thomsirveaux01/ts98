@@ -55,6 +55,12 @@
 Name "TS98"
 OutFile "setup.exe"
 Icon "${ICONFILE}"
+/* Icon sets ONLY the installer's icon; Add/Remove Programs shows the
+ * UNINSTALLER exe's icon (NSIS docs: Icon / UninstallIcon are separate
+ * commands -- UninstallIcon exists in this 2.51, verified by compile).
+ * Without it the ARPP entry wore the generic one (win2k-ts98,
+ * 2026-12-27). */
+UninstallIcon "${ICONFILE}"
 InstallDir "$PROGRAMFILES\TS98"
 InstallDirRegKey HKLM "Software\TS98" "InstallDir"
 ; 98 SE is the floor (the miniport needs NDIS 5.0 wrapper exports FE lacks)
