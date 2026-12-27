@@ -170,7 +170,8 @@ static int adapter_present(void)
 /* ---- driver-signing policy guard (see header) ---- */
 
 static int  g_policySaved;      /* 1 = a previous value was read */
-static BYTE g_policyByte;
+static BYTE g_policyByte;       /* what we write for the install's duration */
+static BYTE g_policyOld;        /* the value policy_restore must put back */
 
 static void policy_save(void)
 {
@@ -184,6 +185,12 @@ static void policy_save(void)
                 &g_policyByte, &len) == ERROR_SUCCESS &&
                 type == REG_BINARY && len == 1) {
             g_policySaved = 1;
+            /* Copy BEFORE zeroing: the first build restored g_policyByte
+             * itself, which policy_save had just set to 0 -- measured on
+             * win2k-ts98 2026-12-27 ("previous=1 ... restored=0"): the
+             * guard silently turned the system-wide signing warning off
+             * for good. */
+            g_policyOld = g_policyByte;
             logline("policy: previous=%lu", (unsigned long)g_policyByte);
         }
         g_policyByte = 0;
@@ -201,9 +208,9 @@ static void policy_restore(void)
     if (RegOpenKeyEx(HKEY_LOCAL_MACHINE,
             "SOFTWARE\\Microsoft\\Driver Signing", 0,
             KEY_WRITE, &k) == ERROR_SUCCESS) {
-        RegSetValueEx(k, "Policy", 0, REG_BINARY, &g_policyByte, 1);
+        RegSetValueEx(k, "Policy", 0, REG_BINARY, &g_policyOld, 1);
         RegCloseKey(k);
-        logline("policy: restored=%lu", (unsigned long)g_policyByte);
+        logline("policy: restored=%lu", (unsigned long)g_policyOld);
     }
 }
 
