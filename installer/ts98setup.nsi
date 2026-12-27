@@ -6,10 +6,13 @@
  *
  * What it does (human requirements, 2026-12-23):
  *   - copies the app to C:\Program Files\TS98 (user-changeable)
- *   - installs or updates the virtual network adapter driver by running
- *     TS98DRV.EXE (the 16-bit SETUPX helper) -- always; the adapter is
- *     required for the app to function, so there is no checkbox (human
- *     2026-12-23)
+ *   - installs or updates the virtual network adapter driver -- always;
+ *     the adapter is required for the app to function, so there is no
+ *     checkbox (human 2026-12-23). The helper is per-OS: 9x runs
+ *     TS98DRV.EXE (16-bit SETUPX); NT-family (2K/XP) runs TS98DRVN.EXE
+ *     (32-bit SetupAPI, KB Q304294 flow) -- SETUPX.DLL does not exist on
+ *     NT, so the 16-bit helper cannot run there. The OS branch is the
+ *     presence of HKLM\...\Windows NT\CurrentVersion.
  *   - Desktop and Start-menu shortcuts -- checked by default
  *   - offers to restart at the end. The call itself runs in
  *     TS98QUIT.EXE reboot mode, launched as the installer exits:
@@ -55,6 +58,7 @@ Var DrvResult
 Var AppRunning
 Var QuitResult
 Var RebootRequested
+Var IsNT
 
 Page directory
 Page custom OptionsPageCreate OptionsPageLeave
@@ -133,12 +137,23 @@ install_gate_done:
     File "${SRCDIR}\TS98CLI.EXE"
     File "${SRCDIR}\TS98FIX.EXE"
     File "${SRCDIR}\TS98DRV.EXE"
+    /* NT helper ships beside the 9x one; the OS branch below picks.
+     * Built from installer/ts98drvn.c (script-dir relative, like the
+     * quit helper). */
+    File "/oname=TS98DRVN.EXE" "TS98DRVN.EXE"
     File "${SRCDIR}\LICENSE.TXT"
     File "${SRCDIR}\3RDPARTY.TXT"
 
+    ; The media's platform-split driver layout, mirrored: the 9x pair at
+    ; the root, the NT pair under Win2K\ (the Have Disk fallback stays
+    ; correct on both OSes; each INF models only its own adapter).
     SetOutPath "$INSTDIR\DRIVER"
     File "${SRCDIR}\DRIVER\TS98_9X.inf"
     File "${SRCDIR}\DRIVER\TS98MIN.SYS"
+    CreateDirectory "$INSTDIR\DRIVER\Win2K"
+    SetOutPath "$INSTDIR\DRIVER\Win2K"
+    File "${SRCDIR}\DRIVER\Win2K\TS98_NT.inf"
+    File "${SRCDIR}\DRIVER\Win2K\TS98MIN.SYS"
 
     CreateDirectory "$INSTDIR\Logs"
     CreateDirectory "$SMPROGRAMS\TS98"
@@ -151,6 +166,9 @@ install_gate_done:
         "UninstallString" '"$INSTDIR\Uninstall TS98.exe"'
 
     DetailPrint "Installing the TS98 virtual network adapter..."
+    ; OS branch: the NT-family registry key exists on 2K/XP and is absent
+    ; on 9x -- the classic discriminator (no plugin needed on NSIS 2).
+    ReadRegStr $IsNT HKLM "Software\Microsoft\Windows NT\CurrentVersion" "CurrentVersion"
     /* The helper is 16-bit and the 98 copy engine behind it only opens
      * spaceless paths (measured ts98-dev 2026-12-26: the labeled-disk
      * prompt showed 'Copy files from: C:\Program Files\TS98\DRIVER' and
@@ -168,6 +186,30 @@ install_gate_done:
     RMDir /r "$WINDIR\TS98STG"
     CreateDirectory "$WINDIR\TS98STG"
     SetOutPath "$WINDIR\TS98STG"
+    StrCmp $IsNT "" drv_stage_9x
+    /* --- NT (2K/XP): TS98DRVN.EXE, the 32-bit SetupAPI helper. The 16-bit
+     * TS98DRV.EXE cannot run here: SETUPX.DLL does not exist on NT. The
+     * helper stages the INF itself (SetupCopyOEMInf) and installs the
+     * root devnode + driver (KB Q304294 flow); staging the pair under the
+     * spaceless path keeps its log and any copy quiet. */
+    File "${SRCDIR}\DRIVER\Win2K\TS98_NT.inf"
+    File "${SRCDIR}\DRIVER\Win2K\TS98MIN.SYS"
+    ClearErrors
+    FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
+    IfErrors drvlog_skip_nt
+    FileSeek $2 0 END
+    FileWrite $2 "drv stage (NT): $WINDIR\TS98STG$\r$\n"
+    FileClose $2
+  drvlog_skip_nt:
+    ExecWait '"$INSTDIR\TS98DRVN.EXE" install "$WINDIR\TS98STG\TS98_NT.inf"' $DrvResult
+    /* The helper logs to C:\WINDOWS\TS98DRVN.LOG; relocate for the user. */
+    IfFileExists "$WINDIR\TS98DRVN.LOG" 0 drv_staged_nt
+    CopyFiles /SILENT "$WINDIR\TS98DRVN.LOG" "$INSTDIR\Logs\TS98DRVN.LOG"
+    Delete "$WINDIR\TS98DRVN.LOG"
+  drv_staged_nt:
+    RMDir /r "$WINDIR\TS98STG"
+    Goto drv_result
+  drv_stage_9x:
     File "${SRCDIR}\DRIVER\TS98_9X.inf"
     File "${SRCDIR}\DRIVER\TS98MIN.SYS"
     ClearErrors
@@ -191,9 +233,10 @@ install_gate_done:
     CopyFiles /SILENT "$WINDIR\TS98STG\TS98DRV.LOG" "$INSTDIR\Logs\TS98DRV.LOG"
   drvlog_move_done:
     RMDir /r "$WINDIR\TS98STG"
+  drv_result:
     ${If} $DrvResult != 0
         MessageBox MB_ICONEXCLAMATION \
-            "The adapter install returned $DrvResult.$\r$\nSee $INSTDIR\Logs\TS98DRV.LOG for the stage log."
+            "The adapter install returned $DrvResult.$\r$\nSee the TS98DRV log in $INSTDIR\Logs."
     ${EndIf}
 
     ${If} $DeskChk == "1"
@@ -260,6 +303,8 @@ Section "Uninstall"
      * it resolves the SRCDIR default -- measured 2026-12-26. */
     File "/oname=TS98QUIT.EXE" "ts98quit.exe"
     ExecWait '"$WINDIR\TS98QUIT.EXE"' $QuitResult
+    /* Same OS discriminator as the install side. */
+    ReadRegStr $IsNT HKLM "Software\Microsoft\Windows NT\CurrentVersion" "CurrentVersion"
     ClearErrors
     FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
     IfErrors uq_log
@@ -303,7 +348,15 @@ uninstall_del_start:
     ; result is logged, never fatal: an adapter the engine refuses to
     ; remove stays removable from Device Manager, and blocking the whole
     ; uninstall would strand the rest.
+    StrCmp $IsNT "" un_drv_9x
+    ; NT: the 32-bit helper DIF_REMOVEs the root devnode through the
+    ; same SetupAPI engine it installed with, verifies by re-enumeration,
+    ; and unlinks system32\drivers\ts98min.sys.
+    ExecWait '"$INSTDIR\TS98DRVN.EXE" remove' $DrvResult
+    Goto un_drv_done
+  un_drv_9x:
     ExecWait '"$INSTDIR\TS98DRV.EXE" remove' $DrvResult
+  un_drv_done:
     ClearErrors
     FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
     IfErrors drvun_log_skip
@@ -326,11 +379,16 @@ uninstall_del_start:
     Delete "$INSTDIR\TS98CLI.EXE"
     Delete "$INSTDIR\TS98FIX.EXE"
     Delete "$INSTDIR\TS98DRV.EXE"
+    Delete "$INSTDIR\TS98DRVN.EXE"
     Delete "$INSTDIR\LICENSE.TXT"
     Delete "$INSTDIR\3RDPARTY.TXT"
     Delete "$INSTDIR\TS98DRV.VER"
     Delete "$INSTDIR\DRIVER\TS98_9X.inf"
     Delete "$INSTDIR\DRIVER\TS98MIN.SYS"
+    Delete "$INSTDIR\DRIVER\Win2K\TS98_NT.inf"
+    Delete "$INSTDIR\DRIVER\Win2K\TS98MIN.SYS"
+    RMDir "$INSTDIR\DRIVER\Win2K"
+    RMDir "$INSTDIR\DRIVER"
     Delete "$WINDIR\TS98DRV.VER"
     RMDir /r "$WINDIR\TS98STG"
     ; Pre-fix layout leftovers at the C:\ root.
