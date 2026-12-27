@@ -6,7 +6,7 @@
 // netconf_nt.go -- the NT (2000+) branch of Find/Apply, dispatched at run
 // time by IsNT() from one T98REPAIR build; the 9x path stays byte-identical.
 //
-// NT layout (measured win2k-ts98 2026-12-22): the adapter's class key is
+// NT layout (measured the Win2K guest 2026-12-22): the adapter's class key is
 // Control\Class\{4D36E972-E325-11CE-BFC1-00002BE10318}\NNNN, and its
 // "NetCfgInstanceId" joins to TCP/IP in one hop; the per-interface config
 // lives under Services\Tcpip\Parameters\Interfaces\{GUID} with "IPAddress"

@@ -23,7 +23,7 @@
  * 0x3 included INSTALLFLAG_NONINTERACTIVE, whose Win2K presence is not
  * documented; FORCE alone is what the period sample uses.
  *
- * The signature prompt: SetupCopyOEMInf measured on win2k-ts98
+ * The signature prompt: SetupCopyOEMInf measured on the Win2K guest
  * 2026-12-23 blocks on the interactive "Digital Signature Not Found"
  * dialog for an unsigned .sys even for a non-interactive caller. W2K has
  * no kernel signature ENFORCEMENT (measured: the unsigned .sys installed
@@ -47,7 +47,7 @@
  * nonzero = failure (2 = newdev/UpdateDriver, 3 = verification failed).
  * Log: <WindowsDirectory>\TS98DRVN.LOG, truncated each run; NSIS
  * relocates it. The directory is resolved at runtime, NOT hardcoded to
- * C:\WINDOWS: win2k-ts98 was installed to C:\WINNT with no C:\WINDOWS
+ * C:\WINDOWS: the Win2K guest was installed to C:\WINNT with no C:\WINDOWS
  * at all (measured 2026-12-27: the C: root lists WINNT, no WINDOWS),
  * and the hardcoded path made every logline's fopen fail silently --
  * a failed install left no trace and the 2026-12-27 "returned 1" run
@@ -187,7 +187,7 @@ static void policy_save(void)
             g_policySaved = 1;
             /* Copy BEFORE zeroing: the first build restored g_policyByte
              * itself, which policy_save had just set to 0 -- measured on
-             * win2k-ts98 2026-12-27 ("previous=1 ... restored=0"): the
+             * the Win2K guest 2026-12-27 ("previous=1 ... restored=0"): the
              * guard silently turned the system-wide signing warning off
              * for good. */
             g_policyOld = g_policyByte;
@@ -240,7 +240,7 @@ static int do_install(const char *infPath)
 
     /* Stage the INF (and its .sys) into the INF store. Under the policy
      * guard so the unsigned .sys does not raise the interactive prompt
-     * (measured on win2k-ts98 2026-12-23). */
+     * (measured on the Win2K guest 2026-12-23). */
     policy_save();
     /* The 8-arg form of this toolchain's header (SourceMediaLocation,
      * MediaType, CopyStyle, DestName, DestSize, RequiredSize, DestComp):
@@ -479,7 +479,7 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
     /* GetCommandLineA's tail INCLUDES the program name, so argv[0] is
      * the exe path and the mode is argv[1]. The first dispatch compared
      * argv[0] against "install" and could never match: every run fell
-     * through to usage and returned 1 (measured on win2k-ts98
+     * through to usage and returned 1 (measured on the Win2K guest
      * 2026-12-27 -- the log's argc=3 mode=<exe path> line is the
      * installer's "adapter install returned 1"). */
     logline("ts98drvn: argc=%d mode=%s", argc,

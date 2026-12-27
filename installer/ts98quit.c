@@ -25,7 +25,7 @@
  * cannot call ExitWindowsEx itself -- NSIS's own window returns FALSE
  * to WM_QUERYENDSESSION (NSIS maintainer, nsis-dev forums 2005-07-08),
  * so an in-process call is denied by the installer and nothing
- * happens (measured on ts98-dev 2026-12-26). The installer instead
+ * happens (measured on the Win98 guest 2026-12-26). The installer instead
  * launches `TS98QUIT.EXE reboot <its own pid>` at the moment the
  * restart is requested, then exits immediately; this mode never
  * creates a window (nothing to deny the broadcast), waits on the
@@ -257,7 +257,7 @@ int main(int argc, char **argv)
 
     /* v6 breadcrumb: the walk's first verdict. The exit code alone
      * could not distinguish "nothing was running" from "the walk
-     * missed a live process" (ts98-dev 2026-12-26). */
+     * missed a live process" (the Win98 guest 2026-12-26). */
     log_line("quit helper: start count=%ld\r\n", (long)ts98_count(), 0);
 
     /* Grace for the daemon's child-reap and exit (its handler gives a

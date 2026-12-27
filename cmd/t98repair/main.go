@@ -185,7 +185,7 @@ func main() {
 	if curIP == nodeIP && curMask == adapterMask {
 		// The registry is a CLAIM; the IP stack is the FACT (netconf's own rule).
 		// A value written without a reboot since sits in the registry while the
-		// live stack keeps dropping frames — seen live on ts98-se-2, 2026-12-14:
+		// live stack keeps dropping frames — seen live on another Win98 node, 2026-12-14:
 		// "already holds, NO reboot needed" while pings were 100% loss. So the
 		// no-op verdict requires OnStack, not just a matching registry.
 		r.f("adapter %s registry holds %s/%s", t.KeyPath, curIP, curMask)

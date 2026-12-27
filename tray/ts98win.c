@@ -3,7 +3,7 @@
  * socket (GET /status; POST /down, /up, /shutdown). The Shell 4.x tray
  * contract this file is built to (88-byte struct, tray-mouse message quirks,
  * popup-menu steps, BMP-entry ICOs) is recorded in the win9x-win32-apps
- * skill §9 with its ts98-dev measurements. */
+ * skill §9 with its the Win98 guest measurements. */
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>   /* BEFORE windows.h, or winsock.h wins and the
                          * stdcall decorations fail to link */
@@ -88,7 +88,7 @@
 #define API_PORT      41112
 /* The REAL LocalAPI (the /localapi/v0/... routes, incl. taildrop file-put)
  * lives on safesocket's 9x loopback-fallback port, not on the tray API's
- * 41112 -- measured on ts98-dev 2026-12-22: file-put on 41112 gets a bare
+ * 41112 -- measured on the Win98 guest 2026-12-22: file-put on 41112 gets a bare
  * mux 404 and closes without reading the body, which surfaced as the worker's
  * body send() failing; on 41200 the route answers normally. */
 #define LOCALAPI_PORT 41200
@@ -107,7 +107,7 @@
 /* blog: breadcrumb to INSTALL_DIR\Logs\TS98WIN.LOG (open-write-close,
  * 9x-safe; dir created in WinMain, g98#99). g98#117 cap: 4 MB then
  * truncate-in-place + marker on the next line -- rename rotation is a #120
- * stub on 9x, and an uncapped log measured 9.4 MB on win2k-ts98.
+ * stub on 9x, and an uncapped log measured 9.4 MB on the Win2K guest.
  * Single writer (GUI thread), no lock. */
 #define BLOG_MAX (4096 * 1024)
 static void blog(const char *fmt, ...)
@@ -268,7 +268,7 @@ static int poll_status(void)
     }
     /* accumulate: the headers and the JSON body can arrive in separate
      * TCP segments — a single recv once saw headers only and missed the
-     * body (measured on ts98-dev, node up, tray stuck at state=0) */
+     * body (measured on the Win98 guest, node up, tray stuck at state=0) */
     total = sock_read(s, buf, (int)sizeof(buf), 2000, &timedout);
     closesocket(s);
     if (total <= 0) return 0;
@@ -282,7 +282,7 @@ static int poll_status(void)
             int l = e ? (int)(e - v) : 0;
             if (l > (int)sizeof(g_backend) - 1) l = (int)sizeof(g_backend) - 1;
             /* g98#124: log every CHANGE of the verdict the wizard gate reads
-             * -- win2k-ts98 2026-12-22: wizard never shown, and with the
+             * -- the Win2K guest 2026-12-22: wizard never shown, and with the
              * value unlogged there was no way to tell NeedsLogin from
              * Stopped from anything else in the log. */
             if (l != (int)strlen(g_backend) || memcmp(g_backend, v, l) != 0) {
@@ -469,7 +469,7 @@ static void run_ts98_set(void)
 {
     HKEY h;
     DWORD disp;
-    /* 8.3 SHORT path, unquoted — measured on ts98-dev 2026-12-16: 98's
+    /* 8.3 SHORT path, unquoted — measured on the Win98 guest 2026-12-16: 98's
      * Run-key handler does NOT take a quoted value (logon launch failed with
      * "Error Starting Program ... appears to be corrupt"), and an unquoted
      * spaced path splits at the space. PROGRA~1 = C:\Program Files. */
@@ -788,7 +788,7 @@ static void maybe_reicon(HWND hwnd)
     g_iconCode = code;
     fill_nid(hwnd, &nid);
     /* Wholesale re-register, NOT NIM_MODIFY: NIM_MODIFY+NIF_TIP succeeds and
-     * swaps the icon but kills the tooltip association (measured ts98-dev
+     * swaps the icon but kills the tooltip association (measured the Win98 guest
      * 2026-12-16, g98#94; Q149276/Q162613 present the wrong path). DELETE+ADD
      * is the only route that keeps the tooltip alive on 98. */
     Shell_NotifyIconA(2 /* NIM_DELETE */, &nid);
@@ -851,7 +851,7 @@ static HWND     g_hDetail = NULL;
  *
  * The indent is EM_SETRECTNP -- processed ONLY by MULTILINE edits (Platform
  * SDK), so the field carries ES_MULTILINE with Enter swallowed in the
- * subclass. Dead ends measured on ts98-dev: a single-line edit silently
+ * subclass. Dead ends measured on the Win98 guest: a single-line edit silently
  * ignores the format-rect messages, and an SS_ICON overlay sibling gets
  * painted over by the edit's character blit on the first keystroke. */
 #define SEARCH_ICON_W 18   /* left strip the magnifier owns */
@@ -980,7 +980,7 @@ static void down_view_sync(void)
     }
     /* g98#127: unauthed machines get "Sign in" -- the click opens the wizard.
      * !g_daemon counts too: a dead daemon leaves g_backend empty and a leftover
-     * state file makes setup_needed() lie (measured win2k-ts98 2026-12-22). */
+     * state file makes setup_needed() lie (measured the Win2K guest 2026-12-22). */
     {
         int unauth = setup_needed() || !strcmp(g_backend, "NeedsLogin") || !g_daemon;
         if (g_hConnBtn)
@@ -1221,7 +1221,7 @@ static void exit_want_check(const node_ent *nodes, int n)
             (nodes[i].exit_sel != 0) == (g_exitWantSel != 0)) {
             /* TWO consecutive agreeing polls: the daemon's exitSel column
              * was MEASURED flapping true/false every few seconds on
-             * ts98-dev 2026-12-18 (exitb click logs), and a single match
+             * the Win98 guest 2026-12-18 (exitb click logs), and a single match
              * hands the display back mid-flap. */
             if (++g_exitWantHits < 2) return;
             blog("exitb want cleared: converged (wantSel=%d)", g_exitWantSel);
@@ -1516,7 +1516,7 @@ static void start_ping(void)
     {
         /* 9x rule (g98#118 follow-up): 98's CreateThread fails with
          * ERROR_INVALID_PARAMETER (87) on a NULL lpThreadId -- MSDN (Win95/98):
-         * "This parameter may not be NULL"; probe-measured on ts98-dev
+         * "This parameter may not be NULL"; probe-measured on the Win98 guest
          * 2026-12-22. And the result must be checked: when this call failed
          * the button stayed disabled on "pinging..." forever. */
         DWORD tid;
@@ -1729,7 +1729,7 @@ static void start_send(void)
     if (mydocs_path(mydocs, (int)sizeof(mydocs)))
         ofn.lpstrInitialDir = mydocs;
     /* g98#118 follow-up: 98's comdlg32 REJECTS the full 88-byte struct size
-     * with CDERR_STRUCTSIZE (1) and no dialog -- measured on ts98-dev
+     * with CDERR_STRUCTSIZE (1) and no dialog -- measured on the Win98 guest
      * 2026-12-22 with a probe EXE: size=88 -> instant fail, size=76 -> the
      * dialog opens. The documented compatibility mechanism for this is the
      * 4.00-era struct size; the dialog then simply does not touch the
@@ -1765,7 +1765,7 @@ static void start_send(void)
         /* 9x rule (g98#118 follow-up): a NULL lpThreadId makes 98's
          * CreateThread fail with ERROR_INVALID_PARAMETER (87) -- MSDN
          * (Win95/98): "This parameter may not be NULL"; probe-measured on
-         * ts98-dev 2026-12-22 (NULL 4/4 fail, real DWORD 4/4 ok, same
+         * the Win98 guest 2026-12-22 (NULL 4/4 fail, real DWORD 4/4 ok, same
          * function and stack). Passing NULL is why the worker never ran;
          * ignoring the result is why it looked like a hang. */
         DWORD tid;
@@ -2317,7 +2317,7 @@ static void search_deco(HWND hwnd)
 static LRESULT CALLBACK search_subproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     LRESULT rr;
-    /* Escape clears. Measured on ts98-dev: with the field single-line the
+    /* Escape clears. Measured on the Win98 guest: with the field single-line the
      * clear arrived as WM_CHAR VK_ESCAPE, but once the field went multiline
      * the Esc keystroke did NOT surface as WM_CHAR there (the clear silently
      * never fired), so KEYDOWN/SYSCHAR are covered too. */
@@ -2542,7 +2542,7 @@ static HWND g_hStApply = NULL;
 
 /* Tab strip (g98#84): plain SysTabControl32 -- the native control IS the
  * System-Properties look. WM_SETFONT with the GUI font is explicit: the
- * unset default renders labels bold and oversized (measured ts98-dev
+ * unset default renders labels bold and oversized (measured the Win98 guest
  * 2026-12-17). */
 static HWND g_hAbTab = NULL;
 
@@ -3089,7 +3089,7 @@ static int su_adapter_installed(void)
         return 0;
     }
     /* g98#127: the service key SURVIVES device uninstall (measured
-     * win2k-ts98 2026-12-22: Services\Ts98Miniport stayed with state=
+     * the Win2K guest 2026-12-22: Services\Ts98Miniport stayed with state=
      * Running while the device and adapter were gone), so the class
      * instance key -- which uninstall DOES remove -- is the install signal
      * (negative case measured; positive case inference until next reinstall). */
@@ -3166,7 +3166,7 @@ static int su_adapter_running_impl(void)
     /* The output handle MUST be created inheritable (bInheritHandle):
      * on NT, CreateProcess with bInheritHandles=TRUE only passes on
      * handles marked inheritable, and a non-inheritable stdout leaves the
-     * child writing to its console buffer - measured on win2k-ts98
+     * child writing to its console buffer - measured on the Win2K guest
      * 2026-12-21, T98ADPCHK.OUT stayed 0 bytes twice (with and without
      * CREATE_NEW_CONSOLE) while the same code fills the file on 9x. */
     sa.nLength = sizeof(sa);
@@ -3277,7 +3277,7 @@ static void su_size(HWND hwnd, int wh)
 }
 
 /* g98#121: a CreateWindow height is WINDOW height -- the caption and frame
- * eat ~25-30px of it (measured on win2k-ts98 2026-12-22: a button placed at
+ * eat ~25-30px of it (measured on the Win2K guest 2026-12-22: a button placed at
  * a fixed client offset hung over the bottom border). Grow or shrink the
  * window so the CLIENT area is exactly needH tall, keeping it centered. */
 static void su_fit_client(HWND hwnd, int needH)
@@ -3412,7 +3412,7 @@ static void su_show_page3(HWND hwnd)
     KillTimer(hwnd, 1);
     /* ALL nine page-2 controls hide: the loop used to stop at 7 and the
      * node-name label + field (g98#115, slots 7-8) stayed visible on top of
-     * the options page - the garbled page measured on ts98-dev 2026-12-22. */
+     * the options page - the garbled page measured on the Win98 guest 2026-12-22. */
     for (i = 0; i < 9; i++) ShowWindow(g_hSuP2[i], SW_HIDE);
     SendMessageA(g_hSuP3[1], BM_SETCHECK,
                  run_ts98_exists() ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -3550,7 +3550,7 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == 1) {
             /* 8192, not 1024: an AUTHORIZED node's /status (self block +
              * peers) runs past a kilobyte and truncated at 1023 bytes in
-             * testing (g98#102, measured on ts98-dev) */
+             * testing (g98#102, measured on the Win98 guest) */
             CHAR resp[8192], url[480], *p;
             /* g98#127: push a node-name change while the page is open --
              * change-based inside, so this is a no-op unless the field
@@ -3769,7 +3769,7 @@ static void show_setup(void)
     /* g98#121: the rows stack on MEASURED text heights, so SU_GAP is the
      * visible padding between rendered ink -- image -> header -> subtitle ->
      * button -> window bottom all use the same 16px. Fixed box guesses left
-     * the one-line subtitle floating and clipped the button (win2k-ts98,
+     * the one-line subtitle floating and clipped the button (the Win2K guest,
      * measured 2026-12-22). */
     {
         RECT r;
@@ -3826,7 +3826,7 @@ static void show_setup(void)
     /* g98#127: no hand-placed line breaks -- paragraphs wrap at the full
      * text width, rows chain off MEASURED text heights, and su_show_page2
      * fits the client area to g_suP2ClientH so Close cannot hang off the
-     * bottom (measured win2k-ts98 2026-12-22: W2K's frame eats more client
+     * bottom (measured the Win2K guest 2026-12-22: W2K's frame eats more client
      * than 98's and Close was cut off at SU_H=296). */
     const CHAR *suTopTxt =
         "To add this system to your tailnet, you'll need to authenticate. "
@@ -3896,7 +3896,7 @@ static void show_setup(void)
     suY += 26 + 8;
     /* the status box is three lines tall (g98#127): the dead-daemon message
      * runs to three wrapped lines at this width, and a clipped status is how
-     * the last one read on win2k-ts98 */
+     * the last one read on the Win2K guest */
     g_hSuP2[5] = g_hSuStat = CreateWindowExA(0, "STATIC", "Starting the node...",
                         WS_CHILD, 16, suY, 468, 44, g_hSetup, NULL,
                         GetModuleHandleA(NULL), NULL);
@@ -3957,7 +3957,7 @@ static void show_setup(void)
 
     /* Page 1a adapter check (g98#114): created hidden; the status line is
      * g_hSuNote. SS_BITMAP is what makes a static PAINT an STM_SETIMAGE
-     * image -- SS_REALSIZEIMAGE alone only sizes it (measured win2k-ts98
+     * image -- SS_REALSIZEIMAGE alone only sizes it (measured the Win2K guest
      * 2026-12-22: control showed bare button-face grey while the log claimed
      * the image loaded). */
     g_hSuAd[1] = CreateWindowExA(0, "STATIC", "",
@@ -4925,7 +4925,7 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         /* g98#87 fix: the notification code lives in HIWORD, not LOWORD —
          * LOWORD is the control ID (the listbox has none), so this branch
          * NEVER fired and the pane only followed clicks via the 5 s poller
-         * (measured 2026-12-15: agrippa's pane appeared up to 5 s late). */
+         * (measured 2026-12-15: a peer's pane appeared up to 5 s late). */
         if (HIWORD(wp) == LBN_SELCHANGE) {
             /* header rows (g_rowEnt < 0) don't change the detail pane */
             int row = (int)SendMessageA(g_hList, LB_GETCURSEL, 0, 0);
@@ -4994,7 +4994,7 @@ static void open_main_window(void)
         HMENU help = CreatePopupMenu();
         HFONT f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
         /* Row metrics BEFORE the listbox exists: a LBS_OWNERDRAWFIXED list
-         * asks WM_MEASUREITEM exactly once, and on ts98-dev (build 05)
+         * asks WM_MEASUREITEM exactly once, and on the Win98 guest (build 05)
          * that question arrived during its own CreateWindowExA -- with
          * g_lineH still 0 the row height froze at the control default and
          * the second line was clipped away forever. */
@@ -5095,7 +5095,7 @@ static void open_main_window(void)
         if (g_hPinBtn) {
             /* v4.70 tooltip contract: WS_POPUP + TTS_ALWAYSTIP + EXPLICITLY
              * topmost (without the SetWindowPos the tip painted invisibly
-             * under the pane on ts98-dev); TTF_IDISHWND with the window
+             * under the pane on the Win98 guest); TTF_IDISHWND with the window
              * handle, TTF_SUBCLASS relays the mouse messages. */
             g_hPinTT = CreateWindowExA(0, TOOLTIPS_CLASSA, NULL,
                                        WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
@@ -5237,7 +5237,7 @@ static void menu_draw(LPDRAWITEMSTRUCT di)
 /* g98#120: stale adapter IP -- detect, repair, ask to reboot.
  * A re-auth gives the node a NEW tailnet IP but the virtual adapter binds
  * its IP from the registry only at boot, so it keeps the OLD one: "connected"
- * while every packet sources an address no peer answers (measured ts98-dev
+ * while every packet sources an address no peer answers (measured the Win98 guest
  * 2026-12-22: adapter .79, node .102, ping 100% loss). This poller supplies
  * the WHEN; TS98FIX (g98#123) supplies the HOW.
  *
@@ -5607,7 +5607,7 @@ static void ipfix_finish(HWND hwnd)
             /* NT (2K/XP): ExitWindowsEx is DENIED without SE_SHUTDOWN_NAME
              * enabled first (KB Q168796; the same pattern TS98QUIT's reboot
              * mode uses). The bare call here failed the button on
-             * win2k-ts98 2026-12-27. 9x keeps the unadorned call: no
+             * the Win2K guest 2026-12-27. 9x keeps the unadorned call: no
              * security model to act on, and the KB's no-privilege path is
              * measured working there -- the guard keeps 9x byte-identical. */
             {
@@ -5759,7 +5759,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             /* Starting / NoState / unparsed: undetermined, re-check next tick */
         }
         /* g98#127: a daemon that never answers cannot report NeedsLogin, so
-         * the gate above stays shut (measured win2k-ts98 2026-12-22: daemon
+         * the gate above stays shut (measured the Win2K guest 2026-12-22: daemon
          * died at ts98tun.Open every spawn, app sat silent). 12 silent ticks
          * (60 s) classify as "no daemon" and open the setup flow, whose
          * adapter check lands on the right page. */
@@ -5993,7 +5993,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CLOSE:
         /* Ignore close requests: Alt+F4 with this hidden popup in the
          * foreground (e.g. right after a tray menu closes) must not exit
-         * the app. Measured on win2k-ts98 2026-12-21: menu open + Alt+F4
+         * the app. Measured on the Win2K guest 2026-12-21: menu open + Alt+F4
          * destroyed this window -> WM_DESTROY -> PostQuitMessage -> silent
          * app exit, no log, daemon left running. Only Exit can end the app. */
         return 0;
@@ -6022,7 +6022,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 /* g98#102: sweep ghost tray icons left by processes that died without
- * removing theirs (measured win2k-ts98: two grey ghosts after WMI kills).
+ * removing theirs (measured the Win2K guest: two grey ghosts after WMI kills).
  * Method: move a virtual mouse across every button -- the shell
  * re-validates each icon under the cursor and deletes dead owners
  * (WM_MOUSEMOVE -> TB_HITTEST -> TB_DELETEBUTTON), so no cross-process
@@ -6083,7 +6083,7 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
 
     /* g98#102: W2K foreground lock -- SetForegroundWindow before
      * TrackPopupMenu fails without foreground ownership and the menu closes
-     * instantly (measured win2k-ts98 2026-12-19); zeroing the lock timeout
+     * instantly (measured the Win2K guest 2026-12-19); zeroing the lock timeout
      * makes it always succeed. SPI 0x2001 is NT-only: on Win9x the call
      * returns FALSE and nothing changes. */
     {

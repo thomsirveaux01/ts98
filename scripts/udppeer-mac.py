@@ -29,7 +29,7 @@ WHEN TO SEND
     so a guest that failed to start produces "0 received" rather than a hang.
 
 Usage (peer = the guest's tailnet IP):
-    python3 udppeer-mac.py --peer 100.97.57.59:45454 --listen 45455 \
+    python3 udppeer-mac.py --peer 100.x.y.z:45454 --listen 45455 \
         --sizes 64,1200,1350,1400 --count 3 --secs 150
 """
 import argparse

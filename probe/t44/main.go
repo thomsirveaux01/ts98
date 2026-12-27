@@ -139,7 +139,7 @@ func main() {
 	//
 	// THE WRONG VERSION: "9x decides whether to close the MS-DOS window by the
 	// exit code, so a non-zero code is what left the box open". Measured on
-	// ts98-dev 2026-12-11, that is false in both halves:
+	// the Win98 guest 2026-12-11, that is false in both halves:
 	//
 	//   - a batch ending with `exit`, launched from Run, still left its window
 	//     sitting there at a prompt titled "Finished - kill"; and

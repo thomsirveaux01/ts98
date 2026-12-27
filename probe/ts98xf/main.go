@@ -338,7 +338,7 @@ func serve(o *opts, r *rep) int {
 		return 1
 	}
 	// Every interface, deliberately. The guest has the SLiRP NIC at 10.0.2.15 and
-	// our tailnet adapter at 100.97.57.59, and a listener on 0.0.0.0 answers on
+	// our tailnet adapter at 100.x.y.z, and a listener on 0.0.0.0 answers on
 	// both. The LOCAL address on each accepted socket then says which one the
 	// peer reached, which is the adapter attribution `ipconfig` cannot give us on
 	// this box (rules.md).

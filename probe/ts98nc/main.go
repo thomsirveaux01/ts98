@@ -41,7 +41,7 @@
 // hand to be Class\Net\0005 (DeviceVxDs=TS98MIN.SYS, MAC 02-54-39-38-00-01) and
 // its TCP/IP address was written by hand into Class\NetTrans\0005, and ipconfig
 // reported that address on that MAC. So a correct resolution reports
-// NetTransInst=0005 AND Read() returning 100.97.57.59. If it resolves to any
+// NetTransInst=0005 AND Read() returning 100.x.y.z. If it resolves to any
 // other instance, or resolves to 0005 but reads a different address, the chain
 // is wrong and Apply must not ship.
 package main
@@ -100,7 +100,7 @@ func main() {
 
 	// The control. Both halves must hold or the mapping is not proven.
 	const wantInst = "0005"
-	const wantIP = "100.97.57.59"
+	const wantIP = "100.x.y.z"
 	const wantMAC = "02-54-39-38-00-01"
 	okInst := t.NetTransInst == wantInst
 	okIP := ip == wantIP

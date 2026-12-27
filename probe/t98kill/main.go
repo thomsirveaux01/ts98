@@ -4,7 +4,7 @@
 // neither Alt+F4 nor the Ctrl+Alt+Del "Close Program" dialog can end one, and a
 // running console window blocks a clean shutdown ("You must quit this program
 // before you quit Windows"). The only way out that is not a hard power-off is to
-// call TerminateProcess from a second process. Measured on ts98-dev 2026-12-11:
+// call TerminateProcess from a second process. Measured on the Win98 guest 2026-12-11:
 // End Task on an unresponsive probe left the task listed and the dialog open.
 //
 // WHY THE RAW SYSSCALLS. Go's syscall.Process32First/Next bind the W variants
@@ -114,7 +114,7 @@ func main() {
 			fmt.Fprintf(&b, "first entry: pid=%d name=%q\n", me.ProcessID, full)
 		}
 		// MATCH THE FILE NAME, NEVER THE WHOLE STRING. On 9x szExeFile holds a
-		// FULL PATH (measured on ts98-dev 2026-12-11: the first entry is
+		// FULL PATH (measured on the Win98 guest 2026-12-11: the first entry is
 		// "C:\WINDOWS\SYSTEM\KERNEL32.DLL"), so a substring match against it
 		// kills anything that merely lives in a matching folder -- `t98kill t44`
 		// terminated C:\T44\QQUIT2.EXE, a process nobody had asked to kill,

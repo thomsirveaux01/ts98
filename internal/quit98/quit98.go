@@ -174,7 +174,7 @@ func (a *Agent) reaper() {
 func (a *Agent) watchdog(d time.Duration) {
 	time.Sleep(d)
 	// Exit code 0. NOT because a non-zero code would keep the window open -- it
-	// would not: measured on ts98-dev 2026-12-11, a 9x DOS box closes according
+	// would not: measured on the Win98 guest 2026-12-11, a 9x DOS box closes according
 	// to the PIF "Close on exit" flag, not the exit code, and even a clean
 	// `command.com /c` run left "This MS-DOS program has terminated. Click the
 	// Close button..." behind. 0 is the honest code for "I stopped on purpose";

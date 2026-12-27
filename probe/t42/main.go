@@ -1,7 +1,7 @@
 // probe/t42 — can this guest reach the internet AT ALL?
 //
 // Why this exists: `ts98 up` sits forever at `client.Login(8)` with no error,
-// and TS98-1 shows offline on the tailnet while the node key is still valid.
+// and the node shows offline on the tailnet while the node key is still valid.
 // Login not failing fast means the request goes out and nothing comes back,
 // which is a reachability symptom, not a credentials symptom.
 //
