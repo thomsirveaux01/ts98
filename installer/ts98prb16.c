@@ -3,7 +3,7 @@
  *
  * Why 16-bit: the only 9x component that installs a NetClass NDIS adapter
  * from an INF is SETUPX.DLL, and the guest's copy is a 16-bit NE binary
- * (measured via vhdread + pefile, 2026-12-23: "Invalid NT Headers, probably
+ * (measured via vhdread + pefile: "Invalid NT Headers, probably
  * NE"). A 32-bit process cannot LoadLibrary it, so the install call must
  * come from 16-bit code. This is the shape of the Win98 DDK's IPNEW sample
  * (C:\98DDK\src\net\ipnew, IPNDI.CPP); declarations below are taken from
@@ -14,12 +14,12 @@
  * NE apps have no console subsystem, so every result goes to a log file:
  * C:\TS98P16.LOG (truncated each run). The name stays within FAT 8.3: the
  * 16-bit INT-21h file API cannot express a longer base name and the FAT
- * driver silently truncates it (measured the Win98 guest 2026-12-23: opening
+ * driver silently truncates it (measured on the Win98 guest: opening
  * "TS98PRB16.LOG" from a Watcom NE app produced "TS98PRB1.LOG").
  *
  * Arguments come on the command line (WinMain's lpszCmdLine; console
  * environment variables do not reach a 16-bit NE app launched from it,
- * measured the Win98 guest 2026-12-23):
+ * measured on the Win98 guest):
  *   TS98PRB16 check
  *   TS98PRB16 stage "C:\path\TS98_9X.inf"
  *   TS98PRB16 install "C:\path\TS98_9X.inf" tsvirtualadadapter [srcdir]
@@ -48,7 +48,7 @@
 
 typedef unsigned short  RETERR;           /* 16-bit int; OK == 0          */
 /* setupx handles are 32-bit VALUES even in 16-bit code: measured off
- * SETUPX.DLL 2026-12-23 -- SURegCloseKey is `retf 4` and forwards [bp+6]
+ * SETUPX.DLL -- SURegCloseKey is `retf 4` and forwards [bp+6]
  * as a dword; DiCreateDevRegKey stores its result through *lphk with
  * `mov dword ptr es:[bx]`. Wine's spec marks both SU* stubs, so its 'word'
  * widths there are guesses; the DLL is the authority. */
@@ -132,7 +132,7 @@ typedef struct _DEVICE_INFO {
  * are (__far PASCAL *FN_...) with char __far * strings.
  *
  * The fault history behind those typedefs is NOT a calling-convention bug.
- * Measured the Win98 guest 2026-12-23 (probe T15, OMF disassembly via wdis): every
+ * Measured on the Win98 guest (probe T15, OMF disassembly via wdis): every
  * assignment here used to read (FN_X)(void *)GetProcAddress(...). Routing a
  * 32-bit FARPROC through the small model's 16-bit near void * makes Watcom
  * rebuild the pointer as DS:AX -- "mov word ptr -2[bp],ds" -- so every call
@@ -147,7 +147,7 @@ typedef RETERR (__far PASCAL *FN_DIINSTALLCLASS)(char __far *szInf, long dwFlags
  * DiCreateDeviceInfo (ptr str long long str str word), DiCreateDevRegKey
  * (ptr ptr word str word) -- long/ptr slots are 32-bit, and the far-string
  * behavior of DiInstallClass confirms it). Measured the hard way on the Win98 guest
- * 2026-12-23: hkey typed as a 16-bit HKEY16 shifted every later argument by
+ *: hkey typed as a 16-bit HKEY16 shifted every later argument by
  * two bytes and DiCreateDeviceInfo faulted before returning -- the install
  * log's last line was the DiInstallClass one. hkey is 32-bit here; lphk is
  * a 32-bit far pointer. (SURegSetValueEx keeps a 16-bit hkey: its spec slot
@@ -155,7 +155,7 @@ typedef RETERR (__far PASCAL *FN_DIINSTALLCLASS)(char __far *szInf, long dwFlags
  *
  * lplpdi is a FAR pointer to the output slot: SETUPX.DLL's real
  * DiCreateDeviceInfo ends in `retf 26` (measured off the export table
- * 2026-12-23 -- 26 bytes, matching Wine's 26-byte signature) and consumes
+ * -- 26 bytes, matching Wine's 26-byte signature) and consumes
  * arg 1 as a segment:offset pair it stores the result through. Watcom's
  * `DEVICE_INFO __far **` is a NEAR pointer to a far pointer -- 2 bytes --
  * so es:si pointed past everything the caller pushed and the first result
@@ -203,18 +203,18 @@ typedef unsigned short (__far PASCAL *FN_CTLGETLDDPATH)(unsigned short ldid,
 typedef unsigned short (__far PASCAL *FN_CTLADDDLD)(
         void __far *pldd);   /* LOGDISKDESC layout; only used if set-path fails */
 /* Registry value writes go through setupx's OWN SU* family, not advapi:
- * measured on the Win98 guest 2026-12-23, the 98 SE guest has no 16-bit advapi.dll
+ * measured on the Win98 guest, the 98 SE guest has no 16-bit advapi.dll
  * at all (only ADVAPI32.DLL, which a 16-bit LoadLibrary cannot serve), and
  * the 98 DDK's inc16 headers document the SU* family as the 16-bit registry
  * interface -- the install writes CompatibleIDs with SURegSetValueEx and
  * closes the key with SURegCloseKey. Widths measured
- * off the real exports 2026-12-23, NOT Wine's spec (both are unimplemented
+ * off the real exports, NOT Wine's spec (both are unimplemented
  * stubs there, so its widths are guesses): SURegSetValueEx ends in
  * `retf 0x18` (24 bytes) and reads hkey/dwReserved/dwType/cbData as dwords;
  * SURegCloseKey is `retf 4`. PASCAL like the Di* family. Return is
  * ERROR_SUCCESS semantics (0 = ok), not RETERR.
  *
- * Return is 16-BIT (AX only), measured on the Win98 guest 2026-12-23: a `long`
+ * Return is 16-BIT (AX only), measured on the Win98 guest: a `long`
  * typedef read 977469440 (0x3A430000) from SURegSetValueEx while AX was 0 --
  * 0x3A430000 is in no error table (Win32 codes are < 16 bits, ERR_DI starts
  * at 500), and the sibling SURegCloseKey on the same path returned a clean
@@ -274,7 +274,7 @@ static void fstrcpyNear(char *dst, char __far *src)
 
 /* ---- logging ------------------------------------------------------------ */
 
-/* Measured on the Win98 guest 2026-12-23:
+/* Measured on the Win98 guest:
  * - Watcom's _lopen returns -1 inside the Win98 VM while open()/fopen() on
  *   the same path succeed -> the log uses plain open/_write/close.
  * - wvsprintf (the Win16 user.exe export) renders %s of a NEAR pointer as an
@@ -497,7 +497,7 @@ static int logClassDevs(const char *tag, char __far *szClass)
  * *lpcbData bytes through these, so each must be >= the g_cbData cap at
  * every call site. Shrinking g_pbData to 48 while dumpValues allowed 127
  * overflowed into the adjacent g_dwType/g_cbData globals and the readback
- * printed data bytes as type/len (measured the Win98 guest 2026-12-23). The far
+ * printed data bytes as type/len (measured on the Win98 guest). The far
  * statics live outside DGROUP -- shrinking them never fixed E3173. */
 static char __far g_szPath[192];         /* key path / DriverDesc buffer */
 static char __far g_szSub[40];           /* subkey/instance name in flight */
@@ -513,7 +513,7 @@ static const char g_rgHex[] = "0123456789ABCDEF";
 
 /* Log every value under h under a path tag. SURegEnumValue supplies NAMES
  * only: its type/size out-params read back garbage on this DLL (measured
- * the Win98 guest 2026-12-23 -- names decode perfectly, type/len come back as
+ * the Win98 guest -- names decode perfectly, type/len come back as
  * pointer-shaped junk), while SURegQueryValueEx is measured correct (it
  * read DriverDesc cleanly in the same run). So: EnumValue per index for the
  * name, then QueryValueEx for type+data. 259 = no more items. */
@@ -550,7 +550,7 @@ static void dumpValues(HKEYSX h, char *tag)
             continue;
         }
         /* The export thunk writes a 16-BIT type into the slot (measured
-         * 2026-12-23: the high word is whatever the neighboring global
+         *: the high word is whatever the neighboring global
          * held), so compare the low word only. */
         if ((g_dwType & 0xFFFF) == 1) {     /* REG_SZ */
             unsigned int k;
@@ -633,7 +633,7 @@ static int cmdDump(void)
     HKEYSX hClass = 0, hDev = 0;
     /* Separate declarators: Watcom binds __far to the FIRST declarator
      * only, so "DEVICE_INFO __far *lp, *lpMine" makes lpMine NEAR and the
-     * assignment truncates the far pointer (W112, measured 2026-12-23 --
+     * assignment truncates the far pointer (W112, measured --
      * it read the subkey as an empty string through the truncated
      * pointer). */
     DEVICE_INFO __far *lp = NULL;
@@ -667,7 +667,7 @@ static int cmdDump(void)
         return 0;
     }
     /* class name is a FAR string; NULL class returns an empty list
-     * (measured 2026-12-23: rc=0 with no entries, while "Net" enumerates) */
+     * (measured: rc=0 with no entries, while "Net" enumerates) */
     fstrcpyFar(g_szVName, "Net");
     r = pDiGetClassDevs(&lp, g_szVName, 0, 0);
     logline("dump: DiGetClassDevs(Net) -> %u", (unsigned)r);
@@ -695,12 +695,12 @@ static int cmdDump(void)
 
     /* --- 2. The enumeration printed the ts98 instance's Enum subkey; open
      * THAT key with SURegOpenKey (measured working: SURegOpenKey(HKLM,
-     * "Enum") -> 0 on the Win98 guest 2026-12-23) and dump its values. The far
+     * "Enum") -> 0 on the Win98 guest) and dump its values. The far
      * subkey from the struct copies into the far buffer byte by byte. */
     if (lpMine != NULL && pSURegOpenKey != NULL && pSURegEnumValue != NULL) {
         /* Direct field reads -- the same pattern section 1 prints with.
          * (A `char __far *` hop off the struct member read as an empty
-         * string here: measured 2026-12-23, the open "succeeded" because
+         * string here: measured, the open "succeeded" because
          * the path buffer was empty and SURegOpenKey(HKLM, "") opens the
          * HKLM root -- which then honestly reports no values.) */
         char szTag[MAX_DEVNODE_ID_ + 8];
@@ -731,7 +731,7 @@ static int cmdDump(void)
      * DLL, logged in the v1/v2 runs). Enumerate NNNN children, read each
      * DriverDesc, dump the ts98 one plus its subkeys. Subkey names are
      * concatenated from short literals: the fully spelled list put DGROUP
-     * 19 bytes over (E3173, measured 2026-12-23 -- stack=60k in
+     * 19 bytes over (E3173, measured -- stack=60k in
      * wlink16.lnk leaves little data room and the far buffers live
      * outside DGROUP, so shrinking them changed nothing). */
     if (pDiOpenClassRegKey != NULL && pSURegOpenKey != NULL &&
@@ -951,7 +951,7 @@ static int cmdInstall(char __far *szInf, char __far *szDeviceId,
     r = pDiCallClassInstaller(DIF_INSTALLDEVICE, lpdi);
     logline("install: DiCallClassInstaller(DIF_INSTALLDEVICE, "
             "flags %08lX) -> %lu", lpdi->Flags, (unsigned long)r);
-    /* Measured the Win98 guest 2026-12-23: the return code is NOT the outcome --
+    /* Measured on the Win98 guest: the return code is NOT the outcome --
      * DiCallClassInstaller returned 414 on every completed run while
      * DiGetClassDevs showed the instance appearing (count 7 -> 8, a new
      * "ts98 Virtual Network Adapter" in the list). 414 is unidentified but
@@ -963,7 +963,7 @@ static int cmdInstall(char __far *szInf, char __far *szDeviceId,
 }
 
 /* ---- command-line tokenizing ----------------------------------------------
- * Measured on the Win98 guest 2026-12-23: environment variables set in the console
+ * Measured on the Win98 guest: environment variables set in the console
  * do NOT reach a 16-bit NE app launched from it (getenv saw the TS98P_*
  * names as empty even after "set" + direct invoke). The command line handed
  * to WinMain in lpszCmdLine does arrive, so configuration travels there:
@@ -993,7 +993,7 @@ static char *nextTok(char *p, char *dst, int max)
  * Own WinMain: with only main() defined, the CRT links its defwin wrapper
  * (bld/clib/defwin/c/wmain.c -> DefaultWinMain) which opens the visible
  * "Open Watcom Windows Application" default window instead of just running
- * main (observed on the Win98 guest 2026-12-23). A real 16-bit app supplies
+ * main (observed on the Win98 guest). A real 16-bit app supplies
  * WinMain, and then the defwin wrapper is never pulled in.
  * Watcom's 16-bit parser is strict C89: every declaration must precede the
  * first statement of the block. */

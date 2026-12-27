@@ -139,7 +139,7 @@ func main() {
 	//
 	// THE WRONG VERSION: "9x decides whether to close the MS-DOS window by the
 	// exit code, so a non-zero code is what left the box open". Measured on
-	// the Win98 guest 2026-12-11, that is false in both halves:
+	// the Win98 guest, that is false in both halves:
 	//
 	//   - a batch ending with `exit`, launched from Run, still left its window
 	//     sitting there at a prompt titled "Finished - kill"; and
@@ -724,7 +724,7 @@ func bounded(name string, d time.Duration, fn func()) (hung bool) {
 	case <-time.After(d):
 		// Do NOT count the run here: every caller turns a hang into a check(...,
 		// false, ...), which counts it once. Counting it in both places is how the
-		// 2026-12-11 run reported "45 checks, 6 failed" for 42 checks and 3 real
+		// run reported "45 checks, 6 failed" for 42 checks and 3 real
 		// failures.
 		execHung = true
 		say("HANG  %-34s no result after %v", name, d)
@@ -816,7 +816,7 @@ func execPath() {
 	//
 	// 6a..6d use THIS binary as the child. command.com is a bad instrument for
 	// the questions in this group: it re-parses the command line with its own
-	// rules, it can print an error and still exit 0, and on 2026-12-11 it is what
+	// rules, it can print an error and still exit 0, and on it is what
 	// sat behind a CombinedOutput that never returned. A child we wrote gives a
 	// controlled exit code, controlled stdout, no quoting, and no third-party
 	// interpreter holding a pipe handle. Child mode is handled as the FIRST
@@ -906,7 +906,7 @@ func execPath() {
 
 	// 6f. THE HANG, with the child asked to describe its own handles first.
 	//
-	// The 2026-12-11 run stopped here and the log stopped with it, because this
+	// The run stopped here and the log stopped with it, because this
 	// was the one exec check NOT wrapped in bounded(): no HANG line, no stacks,
 	// no verdict. That was an instrument defect and v4 fixes it. It also adds the
 	// two bounds that name the failing half, which is the whole point:
@@ -1084,7 +1084,7 @@ func execPath() {
 	// INFO, not a check: what 9x command.com does with an argument that contains a
 	// space. Go quotes such an argument, so the child sees
 	//     C:\WINDOWS\COMMAND.COM /c "echo T44MARKER"
-	// and the 2026-12-11 run recorded `Bad command or file name` from that shape.
+	// and the run recorded `Bad command or file name` from that shape.
 	// Whether the quotes are the cause is what this line measures -- it is recorded
 	// rather than asserted, because a permanently-failing check would hide real
 	// regressions in the verdict. The caller-side rule either way: on 9x, put the
@@ -1190,7 +1190,7 @@ func execPath() {
 // (Cmd.WaitDelay) starts when the child has exited and the pipes are still open:
 // if it fires, the child is gone and the pipe is the thing that never finished.
 // Without both, a stuck CombinedOutput is just silence -- which is what happened
-// on 2026-12-11, where the probe sat in one call and the log had nothing to say.
+// on, where the probe sat in one call and the log had nothing to say.
 const (
 	execTimeout = 60 * time.Second
 	execWait    = 15 * time.Second

@@ -9,7 +9,7 @@
 //
 // The address lives in Class\NetTrans\<NNNN> as IPAddress/IPMask REG_SZ, and
 // the instance number is not guessable -- four TCP/IP instances on the build
-// guest look identical inside. The identifying chain (measured 2026-12-10;
+// guest look identical inside. The identifying chain (measured;
 // full walks and exports in docs/20 §10.26-§10.29):
 //
 //	Class\Net\<n> "DeviceVxDs"="TS98MIN.SYS"       <- names OUR driver
@@ -549,7 +549,7 @@ func (t *Target) Read() (ip, mask string, err error) {
 
 // Set writes the static address AND turns DHCP off -- while EnableDHCP=1 the
 // stack ignores IPAddress/IPMask entirely and self-assigns APIPA (measured
-// 2026-12-11: correct write, verified read-back, still 169.254/16 after
+//: correct write, verified read-back, still 169.254/16 after
 // reboot). Clearing the flag on the WRONG key also does nothing and reads
 // back fine, so a clean setup log does NOT prove the adapter holds the
 // address; ipconfig on the adapter's MAC does. Dhcp* values are left alone.

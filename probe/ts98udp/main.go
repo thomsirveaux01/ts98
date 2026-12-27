@@ -8,7 +8,7 @@
 //
 // # WHY THIS EXISTS
 //
-// Ping closed the tailnet path on 2026-12-10: 5/5 from the Mac to the guest,
+// Ping closed the tailnet path: 5/5 from the Mac to the guest,
 // and the driver's rx/tx counters moved with it. Ping is not the transport any
 // game uses. ICMP is what the stack answers as a courtesy; a game sends UDP,
 // usually one datagram per frame, often 200-1200 bytes, and it never retries.

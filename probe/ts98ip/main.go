@@ -20,7 +20,7 @@
 // and matched NetTrans instances by DriverDesc. That could not work: every
 // NetTrans instance in the MSTCP family reads DriverDesc "TCP/IP" on this
 // guest, so -match found either zero keys or four and picked one (measured
-// 2026-12-14, TS98IP report). Matching by the adapter's own identity is what
+//, TS98IP report). Matching by the adapter's own identity is what
 // netconf does; this file adds only argument parsing and report-file plumbing.
 //
 // # WHY THE ADDRESS IS NEEDED AT ALL

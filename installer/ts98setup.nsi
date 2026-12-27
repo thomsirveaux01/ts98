@@ -1,14 +1,14 @@
 /* ts98setup.nsi -- the win9x installer (setup.exe), built with makensis
  * 2.51 (ANSI stub) in the cross container. NSIS 3's stubs carry Unicode-era
- * W-API internals that fault at startup on 9x (measured 2026-12-23: GPF in
+ * W-API internals that fault at startup on 9x (measured: GPF in
  * the /NCRC parser on the Win98 guest); NSIS 2 is the ANSI line the NSIS project
  * itself names for 9x installers. It also runs on 2K/XP.
  *
- * What it does (human requirements, 2026-12-23):
+ * What it does (human requirements):
  *   - copies the app to C:\Program Files\TS98 (user-changeable)
  *   - installs or updates the virtual network adapter driver -- always;
  *     the adapter is required for the app to function, so there is no
- *     checkbox (human 2026-12-23). The helper is per-OS: 9x runs
+ *     checkbox. The helper is per-OS: 9x runs
  *     TS98DRV.EXE (16-bit SETUPX); NT-family (2K/XP) runs TS98DRVN.EXE
  *     (32-bit SetupAPI, KB Q304294 flow) -- SETUPX.DLL does not exist on
  *     NT, so the 16-bit helper cannot run there. The OS branch is the
@@ -16,7 +16,7 @@
  *   - Desktop and Start-menu shortcuts -- checked by default
  *   - uninstall removes the app files and registration; on NT it also
  *     removes the adapter automatically (TS98DRVN remove), on 9x it
- *     does NOT touch the driver (human decision 2026-12-27: DIF_REMOVE
+ *     does NOT touch the driver (human decision: DIF_REMOVE
  *     proved a no-op across three builds; the closing message tells the
  *     user to remove the adapter from Device Manager)
  *   - offers to restart at the end. The call itself runs in
@@ -25,11 +25,11 @@
  *     process handle, then calls ExitWindowsEx(EWX_REBOOT) (KB
  *     Q168796). It cannot be in-process: NSIS's own window denies
  *     WM_QUERYENDSESSION, so an in-process call is silently cancelled
- *     by the installer itself (measured on the Win98 guest 2026-12-26; NSIS
+ *     by the installer itself (measured on the Win98 guest; NSIS
  *     dev, forums 2005-07). g98#134 phase 1: the offer must not wait
  *     for installer exit -- the old shape fired only from
  *     .onInstSuccess, so pressing Yes left the Completed page sitting
- *     there forever (human 2026-12-26)
+ *     there forever
  *
  * Upgrade-in-place: the installer refuses to run over a live installation
  * -- TS98WIN.EXE holds its own file and the copy fails on the sharing
@@ -59,7 +59,7 @@ Icon "${ICONFILE}"
  * UNINSTALLER exe's icon (NSIS docs: Icon / UninstallIcon are separate
  * commands -- UninstallIcon exists in this 2.51, verified by compile).
  * Without it the ARPP entry wore the generic one (the Win2K guest,
- * 2026-12-27). */
+ *). */
 UninstallIcon "${ICONFILE}"
 InstallDir "$PROGRAMFILES\TS98"
 InstallDirRegKey HKLM "Software\TS98" "InstallDir"
@@ -113,12 +113,12 @@ FunctionEnd
 
 /* There is no NSIS-side running-app check any more: the quit helper's
  * exit code is the verdict on both paths (see the install gate). The
- * old process walk (checkapprunning.nsh, deleted 2026-12-27) misfired
+ * old process walk (checkapprunning.nsh, deleted) misfired
  * on every platform it ran on: false positive with nothing running
- * (the Win98 guest 2026-12-23), false negative against a LIVE daemon+GUI
- * (the Win98 guest 2026-12-26 -- the copy engine then died on the running
+ * (the Win98 guest), false negative against a LIVE daemon+GUI
+ * (the Win98 guest -- the copy engine then died on the running
  * image's file lock), and an NT false positive on the Win2K guest
- * 2026-12-27 (its breadcrumb named lsass.exe as the match while the
+ * (its breadcrumb named lsass.exe as the match while the
  * helper's C walk, run seconds earlier on the same guest, correctly
  * found no TS98 process; exit 0). The helper does the detection in C
  * with the pattern t98kill proved on the Win98 guest; its exit code is what
@@ -150,7 +150,7 @@ install_gate_prompt:
 install_gate_abort:
     ; Quit, not Abort: Abort lands on the final page, which NSIS 2
     ; titles "Completed" even for an aborted section -- it read as a
-    ; successful install (observed 2026-12-26).
+    ; successful install (observed).
     Quit
 install_gate_retry:
     ; Re-run the helper: the path above already deleted it.
@@ -206,7 +206,7 @@ install_gate_done:
         "UninstallString" '"$INSTDIR\Uninstall TS98.exe"'
     /* win2k's ARPP does NOT fall back to the uninstaller exe's icon
      * (UninstallIcon above verified embedded byte-exact on the guest,
-     * 2026-12-27, and the entry still wore the generic one). The value
+     *, and the entry still wore the generic one). The value
      * it does honor is DisplayIcon -- the same mechanism TightVNC's
      * Inno-built entry uses on this very machine. Format per Raymond
      * Chen 2005 (the ARPP author's own account): filename, optionally
@@ -220,12 +220,12 @@ install_gate_done:
     ; on 9x -- the classic discriminator (no plugin needed on NSIS 2).
     ReadRegStr $IsNT HKLM "Software\Microsoft\Windows NT\CurrentVersion" "CurrentVersion"
     /* The helper is 16-bit and the 98 copy engine behind it only opens
-     * spaceless paths (measured the Win98 guest 2026-12-26: the labeled-disk
+     * spaceless paths (measured on the Win98 guest: the labeled-disk
      * prompt showed 'Copy files from: C:\Program Files\TS98\DRIVER' and
      * the copy completed the moment the field was retyped to the 8.3
      * form). Converting the path at runtime is not a way out: on the
      * guest GetShortPathNameA returns 0 with error 80 even for
-     * already-spaceless paths (measured the Win98 guest 2026-12-26), and short
+     * already-spaceless paths (measured on the Win98 guest), and short
      * names are not guaranteed to exist at all (MS: Naming Files, Paths,
      * and Namespaces; Old New Thing 2018-10-04 recommends staging under
      * a spaceless path instead). So remove the need: stage the INF and
@@ -299,7 +299,7 @@ install_gate_done:
     /* The restart offer lives here, at the end of the install itself.
      * .onInstSuccess is the wrong hook for it: on NSIS 2.51 it only
      * runs once the final page's Close button is hit (measured on
-     * the Win98 guest 2026-12-26, seen twice by the human -- the offer did
+     * the Win98 guest, seen twice by the human -- the offer did
      * not appear at the end of the install). A fresh adapter needs a
      * restart; an update-in-place usually does too (the miniport is
      * loaded at boot). */
@@ -332,7 +332,7 @@ Section "Uninstall"
     ; delete -- graceful /shutdown for the daemon (its child-reap runs),
     ; TerminateProcess for the tray, then a bounded wait for the handles
     ; to release. The NSIS process walk is NOT the gate: across ten runs
-    ; on the Win98 guest 2026-12-26 it reported running=0 while TS98WIN.EXE
+    ; on the Win98 guest it reported running=0 while TS98WIN.EXE
     ; survived every delete, and the run that got through left the
     ; registration gone with files behind -- a stranded uninstall with
     ; no way to retry. The helper does the detection in C with the
@@ -340,7 +340,7 @@ Section "Uninstall"
     SetOutPath "$WINDIR"
     /* relative to this script; the documented build command cd's into
      * the script dir, and makensis resolves File sources the same way
-     * it resolves the SRCDIR default -- measured 2026-12-26. */
+     * it resolves the SRCDIR default -- measured. */
     File "/oname=TS98QUIT.EXE" "ts98quit.exe"
     ExecWait '"$WINDIR\TS98QUIT.EXE"' $QuitResult
     /* Same OS discriminator as the install side. */
@@ -382,7 +382,7 @@ uninstall_del_start:
     Sleep 500
 
     ; Driver removal, NT only. 9x does NOT remove the adapter in 1.0
-    ; (human decision 2026-12-27, g98#134): three builds of DIF_REMOVE
+    ; (human decision, g98#134): three builds of DIF_REMOVE
     ; -- without params, with params, and sample-shaped -- each returned
     ; success and removed nothing on the Win98 guest, and the .sys deletion that
     ; followed a failed remove stranded a registered adapter with no
@@ -407,7 +407,7 @@ uninstall_del_start:
     Delete "$WINDIR\TS98DRV.LOG"
     /* The NT helper logs under its own name; without this line its
      * remove-mode record survived every uninstall (measured on
-     * the Win2K guest 2026-12-27). No-op on 9x, where the file never
+     * the Win2K guest). No-op on 9x, where the file never
      * exists. */
     CopyFiles /SILENT "$WINDIR\TS98DRVN.LOG" "$WINDIR\TS98DRVUN.LOG"
     Delete "$WINDIR\TS98DRVN.LOG"
@@ -446,12 +446,12 @@ uninstall_del_start:
      * above miss -- TS98FIX.LOG, the daemon/account state dirs
      * (TS98DSTATE, TS98ACCT), stale-layout folders -- makes a plain
      * RMDir fail and leaves the whole folder behind as a remnant
-     * (seen on the Win98 guest 2026-12-26). This also removes the node state;
+     * (seen on the Win98 guest). This also removes the node state;
      * a reinstall then re-authenticates. */
     RMDir /r "$INSTDIR"
     /* Keep the Add/Remove Programs entry unless the sweep fully
      * succeeded: if files are still locked the entry lets the user
-     * retry, instead of the stranded state seen on the Win98 guest 2026-12-26
+     * retry, instead of the stranded state seen on the Win98 guest
      * (registration gone, uninstaller gone, files behind). TS98SETUP.LOG
      * is deliberately NOT deleted -- it must survive the run for
      * debugging. */

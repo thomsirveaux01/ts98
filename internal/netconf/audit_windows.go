@@ -12,7 +12,7 @@
 // ScanEnumTree walks HKLM\Enum by name, so PCI adapters are covered --
 // probing fixed names could only see root-enumerated devices, a limitation
 // inherited from a wrong measurement (enum_windows.go, docs/20 §10.28).
-// Proven read-only on the guest 2026-12-10 (NC2.TXT/NC4.TXT, docs/20
+// Proven read-only on the guest (NC2.TXT/NC4.TXT, docs/20
 // §10.29): 5 adapters, 3 resolved, 0 collisions, ours -> NetTrans\0005.
 // resolve the fourth adapter itself; NC4.TXT is the check.
 package netconf

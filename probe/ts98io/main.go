@@ -67,7 +67,7 @@ const (
 
 	// goAppendMask is the EXACT access mask Go's syscall.Open builds for
 	// O_CREATE|O_WRONLY|O_APPEND. Read off go-fork/src/syscall/
-	// syscall_windows.go:380-393 on 2026-12-10:
+	// syscall_windows.go:380-393:
 	//
 	//	access = GENERIC_WRITE            (O_WRONLY)
 	//	access |= GENERIC_WRITE           (O_CREAT — no change)

@@ -185,7 +185,7 @@ func cstring(b []byte) string {
 
 // ---- the RegEnumKeyA variant matrix ----------------------------------------
 //
-// MEASURED 2026-12-10 (NC2.TXT, guest): RegQueryInfoKeyA and RegEnumValueA
+// MEASURED (NC2.TXT, guest): RegQueryInfoKeyA and RegEnumValueA
 // WORK (correct counts, 259 on genuinely empty keys); RegEnumKeyA FAILS with
 // #87 on every key, including ones RegQueryInfoKeyA says have children. It
 // is a rejecting stub, not an empty enumerator, and kernel32 does not export

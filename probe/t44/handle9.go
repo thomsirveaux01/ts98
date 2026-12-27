@@ -2,7 +2,7 @@ package main
 
 // GROUP 9 -- why group 6's three pipe-backed exec checks hang.
 //
-// THE OBSERVATION TO EXPLAIN (T44 v6, the Win98 guest, 2026-12-11): data crosses a 9x
+// THE OBSERVATION TO EXPLAIN (T44 v6, the Win98 guest): data crosses a 9x
 // pipe fine (`pipe write+read n=7` PASS), a same-process writer closed
 // explicitly DOES deliver EOF (`pipe EOF with no child n=6` PASS), and a FILE
 // instead of a pipe works end to end (`exec child output to file` PASS). What

@@ -1,7 +1,7 @@
 #!/bin/bash
 # make-media98.sh -- assemble the canonical ts98 install media.
 #
-# Rewritten 2026-12-22 (g98#128) to match the flow the deploys actually
+# Rewritten (g98#128) to match the flow the deploys actually
 # use since build 16: app first, driver second, auth in the app's wizard.
 # The previous version still required T98SETUP.EXE, which no longer exists.
 #
@@ -20,7 +20,7 @@
 #                        CANNOT build it, so it requires DRIVER_SYS=
 #   DRIVER\Win2K\         the NT pair (TS98_NT.inf + the .sys), so a
 #                        Win2K Have Disk never sees the 9x INF and vice
-#                        versa (human 2026-12-23)
+#                        versa
 #   LICENSE.TXT / 3RDPARTY.TXT
 #
 # The EXEs are NOT built here -- they are produced by the container
@@ -60,9 +60,7 @@ done
 #   makensis -DSRCDIR=$MEDIA ts98/installer/ts98setup.nsi
 # (makensis writes OutFile next to the .nsi; move it into $MEDIA).
 [ -f "$MEDIA/setup.exe" ] && say "note  setup.exe present in media (built separately)"
-# Platform-separated driver layout (human 2026-12-23: Have Disk on Win2K
-# offered the 9x adapter with both INFs side by side -- it scans the whole
-# folder). 9x points Have Disk at DRIVER\ and sees only TS98_9X.inf; NT
+# Platform-separated driver layout. 9x points Have Disk at DRIVER\ and sees only TS98_9X.inf; NT
 # points at DRIVER\Win2K and sees only TS98_NT.inf. Each folder carries
 # the .sys its INF copies.
 [ -f "$DRIVER/TS98_9X.inf" ] || die "missing $DRIVER/TS98_9X.inf"
@@ -74,7 +72,7 @@ mkdir -p "$MEDIA/DRIVER/Win2K"
   cp "$DRIVER/TS98_NT.inf" "$MEDIA/DRIVER/Win2K/TS98_NT.inf"
   cp "$DRIVER_SYS" "$MEDIA/DRIVER/Win2K/TS98MIN.SYS"
 }
-# No TightVNC on the media (human 2026-12-23): it was our test-harness
+# No TightVNC on the media: it was our test-harness
 # tool, not part of the product.
 
 # ---- notices -----------------------------------------------------------------
@@ -87,7 +85,7 @@ mkdir -p "$MEDIA/DRIVER/Win2K"
 # INSTALL.BAT is the media installer, renamed for the media.
 sed 's/\r$//' "$REPO/scripts/guest/INSTALLD.BAT" | sed 's/$/\r/' > "$MEDIA/INSTALL.BAT"
 
-# No README on the media (human 2026-12-23): the install steps live in
+# No README on the media: the install steps live in
 # INSTALL.BAT's own output; the old file had grown into a build-history
 # archive that belonged nowhere.
 

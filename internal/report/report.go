@@ -1,7 +1,7 @@
 // Package report: how our Win98 tools write results -- console AND file,
 // with every failure announced. A tool whose job is to report on an
 // unattended machine is not allowed to fail quietly about its own output
-// (before 2026-12-10 ts98ip/ts98udp returned silently when the report file
+// (before ts98ip/ts98udp returned silently when the report file
 // would not open, and docs/20 §10.22 had to be read off a screenshot).
 // Summary() says how many lines reached disk.
 // the next one cannot reintroduce the bug.
@@ -33,7 +33,7 @@ type Log struct {
 func New(path string) *Log { return &Log{Path: path} }
 
 // appendLine appends one line WITHOUT O_APPEND, and that is the point: 98's
-// CreateFileA rejects FILE_APPEND_DATA with #87 (measured 2026-12-10;
+// CreateFileA rejects FILE_APPEND_DATA with #87 (measured;
 // go-fork #28), and Go's syscall.Open append path removes GENERIC_WRITE and
 // never seeks. The replacement is open/read-write, seek to end, write, close
 // -- exact append semantics only because each line reopens (single writer; a

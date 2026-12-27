@@ -165,7 +165,7 @@ const (
 
 	// System colour indices for SysColorBrush. Using these rather than
 	// hard-coded RGB is what makes the window follow the system theme.
-	// VERIFIED 2026-12-07 against winuser.h and MS Learn, NOT from memory.
+	// VERIFIED against winuser.h and MS Learn, NOT from memory.
 	// The first version of this block was wrong in six of eight places and
 	// painted the sidebar header black. Do not re-derive these by hand.
 	COLOR_ACTIVECAPTION = 2
@@ -185,7 +185,7 @@ const (
 	DT_ENDELLIPS  = 0x00008000
 	// DT_CALCRECT is NOT a drawing flag. MS Learn, DrawText: "DrawText returns
 	// the height of the formatted text but does not draw the text." Passing it
-	// made the whole window render with no text at all (measured 2026-12-07).
+	// made the whole window render with no text at all (measured).
 	// Named so nobody re-adds it by accident.
 	DT_CALCRECT_MEASURE_ONLY = 0x00000400
 
@@ -286,7 +286,7 @@ var (
 	pSetTextColor     = proc(gdi32, "SetTextColor")
 	pGetTextMetricsA  = proc(gdi32, "GetTextMetricsA")
 	// kernel32, NOT user32. GetModuleHandleA is absent from Win98's user32
-	// (measured #127, 2026-12-07). Binding it to the wrong DLL is silent:
+	// (measured #127). Binding it to the wrong DLL is silent:
 	// hInstance comes back 0 and the window still gets created.
 	pGetModuleHandleA = proc(kernel32, "GetModuleHandleA")
 )

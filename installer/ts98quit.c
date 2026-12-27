@@ -1,7 +1,7 @@
 /* ts98quit -- installer helper: quit the running TS98 app + daemon so
  * the uninstaller's file deletes are not blocked by open handles
  * (a delete over a live process fails silently and leaves remnants --
- * human-reported 2026-12-26). setup.exe stages it to
+ * human-reported). setup.exe stages it to
  * C:\WINDOWS\TS98QUIT.EXE, runs it, deletes it; it is NOT part of the
  * installed app.
  *
@@ -25,7 +25,7 @@
  * cannot call ExitWindowsEx itself -- NSIS's own window returns FALSE
  * to WM_QUERYENDSESSION (NSIS maintainer, nsis-dev forums 2005-07-08),
  * so an in-process call is denied by the installer and nothing
- * happens (measured on the Win98 guest 2026-12-26). The installer instead
+ * happens (measured on the Win98 guest). The installer instead
  * launches `TS98QUIT.EXE reboot <its own pid>` at the moment the
  * restart is requested, then exits immediately; this mode never
  * creates a window (nothing to deny the broadcast), waits on the
@@ -150,7 +150,7 @@ static void terminate_name(const char *name)
  * follows the real Windows directory (GetWindowsDirectoryA, the same
  * value NSIS reports as $WINDIR), NOT a hardcoded C:\WINDOWS: this
  * guest's WINDIR is C:\WINNT with no C:\WINDOWS at all (measured
- * 2026-12-27), so the hardcoded path made every line -- including the
+ *), so the hardcoded path made every line -- including the
  * reboot verdict -- vanish, and the uninstall's failed reboot left no
  * trace. Same fix as TS98DRVN's log path, same day, same guest. */
 static void log_line(const char *fmt, long a, long b)
@@ -208,7 +208,7 @@ static int do_reboot(int argc, char **argv)
     if (GetVersionExA(&oi) && oi.dwPlatformId == VER_PLATFORM_WIN32_NT) {
         /* NT/2K/XP: ExitWindowsEx needs SE_SHUTDOWN_NAME enabled
          * (KB Q168796). The guest's ADVAPI32.DLL exports all three
-         * token functions (measured 2026-12-26, host-side VHD export
+         * token functions (measured, host-side VHD export
          * table read), so the static imports resolve on 9x; the calls
          * stay inside the NT branch because 9x has no security model
          * for them to act on. */
@@ -257,7 +257,7 @@ int main(int argc, char **argv)
 
     /* v6 breadcrumb: the walk's first verdict. The exit code alone
      * could not distinguish "nothing was running" from "the walk
-     * missed a live process" (the Win98 guest 2026-12-26). */
+     * missed a live process" (the Win98 guest). */
     log_line("quit helper: start count=%ld\r\n", (long)ts98_count(), 0);
 
     /* Grace for the daemon's child-reap and exit (its handler gives a

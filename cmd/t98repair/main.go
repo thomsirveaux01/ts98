@@ -134,8 +134,7 @@ func main() {
 	fs.Parse(os.Args[1:])
 	r := &rep{l: report.New(*out)}
 
-	// POLICY (human 2026-12-14, after a Windows ME reboot hung on this very
-	// window): every EXE we ship that can be alive with a console must answer
+	// POLICY: every EXE we ship that can be alive with a console must answer
 	// the session-end query, or it blocks the reboot with the "not responding"
 	// chain. quit98 is that answer: hidden window, TRUE to the query, exit
 	// within the grace period.
@@ -185,7 +184,7 @@ func main() {
 	if curIP == nodeIP && curMask == adapterMask {
 		// The registry is a CLAIM; the IP stack is the FACT (netconf's own rule).
 		// A value written without a reboot since sits in the registry while the
-		// live stack keeps dropping frames — seen live on another Win98 node, 2026-12-14:
+		// live stack keeps dropping frames — seen live on another Win98 node:
 		// "already holds, NO reboot needed" while pings were 100% loss. So the
 		// no-op verdict requires OnStack, not just a matching registry.
 		r.f("adapter %s registry holds %s/%s", t.KeyPath, curIP, curMask)

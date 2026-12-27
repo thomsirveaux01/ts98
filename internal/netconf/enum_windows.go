@@ -1,7 +1,7 @@
 // enum_windows.go -- real subkey enumeration (RegEnumKeyExA via advapi32).
 //
 // The package's probing style came from a wrong measurement: re-measured on
-// the guest 2026-12-10 (docs/20 §10.28, NC3.TXT), RegEnumKeyA returns #87
+// the guest (docs/20 §10.28, NC3.TXT), RegEnumKeyA returns #87
 // for EVERY key at every buffer size and access mask, while RegEnumKeyExA
 // enumerates correctly (RegQueryInfoKeyA/RegEnumValueA also work; kernel32
 // exports none of them). Enumeration is what lets the collision audit see
@@ -64,7 +64,7 @@ func EnumKeys(path string) (names []string, want uint32, err error) {
 		// RegEnumKeyExA(hKey, iSubKey, lpName, lpcchName, lpReserved, lpClass,
 		// lpcchClass, lpftLastWriteTime) -- EIGHT parameters; lpReserved is real
 		// and MUST be NULL (winreg.h confirms; a 7-argument call measured on
-		// the Win2K guest 2026-12-22 corrupts the stack and dies with 0xC0000005).
+		// the Win2K guest corrupts the stack and dies with 0xC0000005).
 		// lpClass/lpcchClass/time are optional and passed NULL.
 		r, _, _ := syscall.SyscallN(procEnumKeyEx.Addr(), h, uintptr(i),
 			uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&n)),
@@ -95,7 +95,7 @@ func subKeyCount(h uintptr) uint32 {
 	// RegQueryInfoKeyA takes TWELVE parameters (hKey, lpClass, lpcbClass,
 	// lpReserved, lpcSubKeys, lpcbMaxSubKeyLen, lpcbMaxClassLen, lpcValues,
 	// lpcbMaxValueNameLen, lpcbMaxValueLen, lpcbSecurityDescriptor,
-	// lpftLastWriteTime). This call passed eleven until 2026-12-22: 9x tolerated
+	// lpftLastWriteTime). This call passed eleven until: 9x tolerated
 	// the missing stdcall word, Windows 2000 corrupted the stack on return
 	// (0xC0000005, measured on the Win2K guest; g98#127).
 	var cSub uint32

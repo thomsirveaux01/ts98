@@ -5,7 +5,7 @@
 // WHY THIS EXISTS. On Windows 95/98/Me an MS-DOS window stays open when the
 // program in it finishes -- KB Q145701 states it as the default and offers no
 // other lever than launching through COMMAND.COM /C. Measured on the Win98 guest
-// 2026-12-11, neither of the two things we tried first works:
+//, neither of the two things we tried first works:
 //
 //	a batch ending with `exit`	-> window still there, sitting at a prompt
 //					   titled "Finished - kill" (the shell 9x

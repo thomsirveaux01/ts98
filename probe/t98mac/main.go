@@ -19,7 +19,7 @@
 //     NetTrans\* subkey is enumerated and dumped — name, type, data — so a
 //     tailnet-range gateway can be seen in the registry it came from, next
 //     to the physical adapter's own values, instead of inferred from
-//     ipconfig. No code in any repo writes a gateway (grep, 2026-12-16), so
+//     ipconfig. No code in any repo writes a gateway (grep), so
 //     whatever is there was written by 98 itself or by hand.
 //
 // READ-ONLY: one query ioctl, registry opens with KEY_READ. Nothing is

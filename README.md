@@ -7,7 +7,7 @@ the tunnel, a one-command setup tool, and a system-tray agent.
 Target machine: a period-accurate Win98 SE VM on a **pre-SSE** CPU — a PII
 Klamath. That constraint shapes everything below and is permanent.
 
-Proven 2026-12-14: two Win98SE machines 150 miles apart became tailnet nodes
+Proven: two Win98SE machines 150 miles apart became tailnet nodes
 and ran **Age of Empires II LAN mode** between them, over the tailnet.
 
 ## What the pieces are
@@ -81,9 +81,9 @@ subsystem version 4.00, import audit), `sse_scan.py` against the recorded
 baseline, `impdump.py`. A red binary does not ship.
 
 `scripts/make-media98.sh` assembles the install media (4 EXEs + driver INF/SYS
-+ notices + md5 manifest). `scripts/tailnet-check.sh` exists because the gates
-say nothing about whether the node actually joins and *stays* on the tailnet —
-on 2026-12-08 the node had been offline for four hours and nothing noticed.
++ notices + md5 manifest). The gates say nothing about whether the node
+actually joins and *stays* on the tailnet — one node was once offline for
+four hours and nothing noticed.
 
 ## Licensing
 

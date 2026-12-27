@@ -116,7 +116,7 @@ func main() {
 	)
 
 	// ANSI, not UTF-16: CreateProcessW turns out to be a Win98 W-STUB -- it
-	// resolves but returns #120 ERROR_CALL_NOT_IMPLEMENTED (measured 2026-12-07).
+	// resolves but returns #120 ERROR_CALL_NOT_IMPLEMENTED (measured).
 	// CreateProcessA is the A-suffixed export, which on this guest is where the
 	// working version lives, exactly as with RegOpenKeyExA/W.
 	cstr := func(s string) []byte {
@@ -127,7 +127,7 @@ func main() {
 	// C:\WINDOWS\COMMAND.COM, NOT C:\WINDOWS\SYSTEM\COMMAND.COM -- "SYSTEM"
 	// is an NT-ism and does not exist on 98. Using it produced
 	// ERROR_FILE_NOT_FOUND (#2), which looked like an API failure but was just
-	// a wrong path (measured 2026-12-07).
+	// a wrong path (measured).
 	appName := cstr(`C:\WINDOWS\COMMAND.COM`)
 	cmdLine := cstr(`C:\WINDOWS\COMMAND.COM /c echo T41 > C:\T41CMDLINE.TXT`)
 
@@ -140,7 +140,7 @@ func main() {
 	say("calling CreateProcessA directly (no attribute list, plain STARTUPINFO)...")
 	// SyscallN, NOT Syscall9: CreateProcess takes ten arguments and Syscall9
 	// only carries nine -- passing ten panics with "syscall: n > len(args)".
-	// That bug cost a VM cycle on 2026-12-07.
+	// That bug cost a VM cycle on.
 	r, _, e := syscall.SyscallN(k32.NewProc("CreateProcessA").Addr(),
 		uintptr(unsafe.Pointer(&appName[0])),
 		uintptr(unsafe.Pointer(&cmdLine[0])),

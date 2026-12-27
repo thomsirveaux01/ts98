@@ -31,7 +31,7 @@
 #define IDT_STATUS    2
 #define IDT_DISCONN   3
 #define IDT_IP        4
-#define IDT_STATE     6   /* tray-menu "(connected)" line (human 2026-12-23) */
+#define IDT_STATE     6   /* tray-menu "(connected)" line */
 #define IDT_EXIT      1
 #define IDT_OPEN      5
 #define IDT_SETTINGS  7   /* tray menu "Settings" (g98#85) */
@@ -40,7 +40,7 @@
 #define IDA_LOGFOLDER 320   /* log window's "Open Log Folder" button */
 #define IDM_OPT_SETTINGS  203  /* main-window Options menu -> Settings tab */
 #define IDM_OPT_ACCOUNTS  204  /* main-window Options menu -> Accounts tab */
-#define IDM_LSEXITUSE  205   /* sidebar right-click: Use exit node (2026-12-18) */
+#define IDM_LSEXITUSE  205   /* sidebar right-click: Use exit node */
 #define IDM_LSEXITDISC 206   /* sidebar right-click: Disconnect exit node */
 #define IDM_OPT_TOGGLE 207   /* Options menu top item: Connect/Disconnect toggle */
 /* About/Settings window child IDs (g98#84; Apply g98#85) */
@@ -55,13 +55,13 @@
 #define IDA_AUTH_CLOSE  314 /* auth-wait dialog (g98#91b) */
 #define IDA_SU_KEY      315 /* first-run setup: Authenticate button (g98#102) */
 #define IDA_SU_CLOSE    316 /* first-run setup: Close button (g98#102) */
-#define IDA_SEARCH      317 /* main-window sidebar search box (2026-12-18) */
-#define IDA_CONNECT     318 /* disconnected view's Connect button (2026-12-21) */
+#define IDA_SEARCH      317 /* main-window sidebar search box */
+#define IDA_CONNECT     318 /* disconnected view's Connect button */
 #define IDA_IPFIXLOG    330 /* repair-failed modal: View Log (g98#122) */
 #define IDA_IPFIXRELAUNCH 331 /* repair-failed modal: Relaunch TS98 (g98#122) */
 #define IDA_SU_CONT     321 /* first-run setup: page-1 Continue button (g98#111) */
 #define IDA_SEND      323   /* detail-pane Send File button (g98#118) */
-#define IDA_ALLOW     324   /* Settings: Allow incoming connections (2026-12-23) */
+#define IDA_ALLOW     324   /* Settings: Allow incoming connections */
 #define IDA_SU_FINISH   322 /* first-run setup: page-3 Finish button (g98#113) */
 #define IDA_AUTO      302
 #define IDA_RECV      303
@@ -78,8 +78,8 @@
 #define IDI_DOT_OFF   105   /* 8x8 connection-status dot, offline (g98#103) */
 #define IDI_PIN       106   /* 16x16 thumbtack, the pin button (g98#104) */
 #define IDI_EXITB     107   /* 16x16 blue arrow, the exit-node toggle (g98#106) */
-#define IDI_SEARCHI   108   /* 8x8 magnifier, the search box's left edge (2026-12-18) */
-#define IDI_SELF      109   /* 8x8 desktop monitor, the self node in the sidebar (2026-12-18) */
+#define IDI_SEARCHI   108   /* 8x8 magnifier, the search box's left edge */
+#define IDI_SELF      109   /* 8x8 desktop monitor, the self node in the sidebar */
 #define IDB_WELCOME   210   /* the first-run wizard's welcome art (g98#121) */
 #define IDB_ADAPTER   211   /* the adapter-page Device Manager screenshot (g98#121) */
 #define WM_TRAYCB     (WM_APP + 1)
@@ -88,7 +88,7 @@
 #define API_PORT      41112
 /* The REAL LocalAPI (the /localapi/v0/... routes, incl. taildrop file-put)
  * lives on safesocket's 9x loopback-fallback port, not on the tray API's
- * 41112 -- measured on the Win98 guest 2026-12-22: file-put on 41112 gets a bare
+ * 41112 -- measured on the Win98 guest: file-put on 41112 gets a bare
  * mux 404 and closes without reading the body, which surfaced as the worker's
  * body send() failing; on 41200 the route answers normally. */
 #define LOCALAPI_PORT 41200
@@ -170,12 +170,12 @@ static CHAR  g_menuStatus[128] = ""; /* WM_MEASUREITEM has no menu handle; the s
 
 /* owner-drawn status lines must sit in the same text gutter the system uses
  * for normal menu items, or they hang off the menu's left edge (human
- * 2026-12-23): the gutter is the check-mark bitmap column plus a small pad */
+ *): the gutter is the check-mark bitmap column plus a small pad */
 #define MENU_TEXT_INDENT() (GetSystemMetrics(SM_CXMENUCHECK) + 6)
 static HICON g_hIconApp = NULL;   /* 32x32: About page only; the Explorer file
                                      icon comes from the rc's group-ID-1 icon */
 static HICON g_hIconSm  = NULL;   /* every window icon: title bar, taskbar,
-                                     Alt+Tab (16x16, human 2026-12-23) */
+                                     Alt+Tab (16x16) */
 static int   g_state = -1;   /* -1 unknown, 0 offline, 1 live */
 static CHAR  g_backend[24] = ""; /* the daemon's backendState, from the last /status */
 /* g98#102 first-run classification state: the daemon creates tailscaled.state
@@ -206,7 +206,7 @@ static int   g_daemon = 0;    /* the status endpoint answered recently: the
 static UINT  g_msgTaskbar = 0; /* RegisterWindowMessageA("TaskbarCreated") */
 
 /* Drain a connected socket into buf (caller must have buf[0]=0) under a real
- * deadline. Win98 sockets do NOT enforce SO_RCVTIMEO (measured 2026-12-15),
+ * deadline. Win98 sockets do NOT enforce SO_RCVTIMEO (measured),
  * so every reader enforces its budget here with select(). Returns bytes read;
  * *timedout is set when the deadline expired before the socket went quiet —
  * callers decide whether partial data is usable. HTTP/1.0 servers close after
@@ -282,7 +282,7 @@ static int poll_status(void)
             int l = e ? (int)(e - v) : 0;
             if (l > (int)sizeof(g_backend) - 1) l = (int)sizeof(g_backend) - 1;
             /* g98#124: log every CHANGE of the verdict the wizard gate reads
-             * -- the Win2K guest 2026-12-22: wizard never shown, and with the
+             * -- the Win2K guest: wizard never shown, and with the
              * value unlogged there was no way to tell NeedsLogin from
              * Stopped from anything else in the log. */
             if (l != (int)strlen(g_backend) || memcmp(g_backend, v, l) != 0) {
@@ -419,7 +419,7 @@ static int api_http_t(const char *method_path, const char *body, char *out, int 
     else
         rlen = snprintf(req, sizeof(req), "%s HTTP/1.0\r\n\r\n", method_path);
     if (send(s, req, rlen, 0) <= 0) { closesocket(s); blog("api %s: send failed err=%lu", method_path, (unsigned long)WSAGetLastError()); return 0; }
-    /* Win98 does NOT enforce SO_RCVTIMEO (measured 2026-12-15: a daemon that
+    /* Win98 does NOT enforce SO_RCVTIMEO (measured: a daemon that
      * never answered left recv blocked for minutes), so the to_ms budget is
      * enforced in sock_read via select(). */
     {
@@ -469,7 +469,7 @@ static void run_ts98_set(void)
 {
     HKEY h;
     DWORD disp;
-    /* 8.3 SHORT path, unquoted — measured on the Win98 guest 2026-12-16: 98's
+    /* 8.3 SHORT path, unquoted — measured on the Win98 guest: 98's
      * Run-key handler does NOT take a quoted value (logon launch failed with
      * "Error Starting Program ... appears to be corrupt"), and an unquoted
      * spaced path splits at the space. PROGRA~1 = C:\Program Files. */
@@ -615,7 +615,7 @@ static const CHAR *active_dir(void)
 
 static void spawn_node(void) { spawn_node_in(active_dir()); }
 
-/* Connect/Disconnect toggle. ORDERING CONSTRAINT (2026-12-16 "toggle trap"):
+/* Connect/Disconnect toggle. ORDERING CONSTRAINT ("toggle trap"):
  * Disconnect persists WantRunning=false and a paused daemon still answers
  * /status, so the daemon-up branch must precede the pending-spawn branch or
  * every click terminates the node instead of unpausing it. */
@@ -623,7 +623,7 @@ static void toggle_connect(void)
 {
     /* g98#122: connecting on a machine that has not authed shows the setup
      * wizard instead of silently POSTing /up at a daemon with no profile --
-     * nothing visible happened before (human 2026-12-22). A missing state
+     * nothing visible happened before. A missing state
      * file or the daemon's own NeedsLogin verdict both mean "not set up";
      * an explicit Connect click overrides a mid-run dismissal. */
     if (setup_needed() || !strcmp(g_backend, "NeedsLogin")) {
@@ -788,8 +788,8 @@ static void maybe_reicon(HWND hwnd)
     g_iconCode = code;
     fill_nid(hwnd, &nid);
     /* Wholesale re-register, NOT NIM_MODIFY: NIM_MODIFY+NIF_TIP succeeds and
-     * swaps the icon but kills the tooltip association (measured the Win98 guest
-     * 2026-12-16, g98#94; Q149276/Q162613 present the wrong path). DELETE+ADD
+     * swaps the icon but kills the tooltip association (measured on the Win98 guest
+     *, g98#94; Q149276/Q162613 present the wrong path). DELETE+ADD
      * is the only route that keeps the tooltip alive on 98. */
     Shell_NotifyIconA(2 /* NIM_DELETE */, &nid);
     Shell_NotifyIconA(0 /* NIM_ADD */, &nid);
@@ -818,7 +818,7 @@ static void set_state(HWND hwnd, int state)
 
 /* Node list (g98#71): /nodes is a flat tab-separated line protocol (see
  * trayapi9x.go), parsed by string walking -- no JSON in C on purpose.
- * ORDERING (human 2026-12-15): grouped by user, sorted deterministically so
+ * ORDERING: grouped by user, sorted deterministically so
  * a refresh never reorders; selection tracked by name; status-only changes
  * update labels in place so scroll and selection never move. */
 
@@ -845,7 +845,7 @@ static int      g_nNodes = 0;
 static char     g_nodesBuf[16384];
 static HWND     g_hList   = NULL;
 static HWND     g_hDetail = NULL;
-/* Sidebar search (human 2026-12-18): text -> flat filtered matches, empty ->
+/* Sidebar search: text -> flat filtered matches, empty ->
  * grouped list restored; 8x8 magnifier on the left, faded "Search..." hint
  * painted by the subclass (no EM_SETCUEBANNER on 9x).
  *
@@ -872,7 +872,7 @@ static HFONT    g_fontHead = NULL;
 static HFONT g_fontBold = NULL;
 static int   g_lineH    = 0;
 
-/* ---- Disconnected view (human 2026-12-21) --------------------------------
+/* ---- Disconnected view --------------------------------
  * While the node is offline the main window stops pretending: the two panes
  * hide and a centered "Not Connected" panel takes their place, with a Connect
  * button running the same toggle the tray menu runs. macOS-app shaped (human
@@ -940,7 +940,7 @@ static void down_ensure(void)
     wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
     wc.lpszClassName = "Ts98Down";
     RegisterClassA(&wc);   /* duplicate registration is harmless (1410) */
-    /* WS_CLIPSIBLINGS is load-bearing (measured 2026-12-21): without it the
+    /* WS_CLIPSIBLINGS is load-bearing (measured): without it the
      * pane's background erase runs OVER the Connect button's pixels -- a
      * sibling that paints later covers an earlier sibling -- leaving an
      * invisible-but-clickable button. With it, the pane's paint clips at the
@@ -972,7 +972,7 @@ static void down_view_sync(void)
     ShowWindow(g_hConnBtn, show ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hDown,    show ? SW_SHOWNORMAL : SW_HIDE);
     /* the pane is shown LAST above; put the button back on top of it so the
-     * click target is the hit-test winner (2026-12-21) */
+     * click target is the hit-test winner */
     if (show && g_hConnBtn) {
         SetWindowPos(g_hConnBtn, HWND_TOP, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -980,7 +980,7 @@ static void down_view_sync(void)
     }
     /* g98#127: unauthed machines get "Sign in" -- the click opens the wizard.
      * !g_daemon counts too: a dead daemon leaves g_backend empty and a leftover
-     * state file makes setup_needed() lie (measured the Win2K guest 2026-12-22). */
+     * state file makes setup_needed() lie (measured on the Win2K guest). */
     {
         int unauth = setup_needed() || !strcmp(g_backend, "NeedsLogin") || !g_daemon;
         if (g_hConnBtn)
@@ -1038,7 +1038,7 @@ static int ci_find(const CHAR *hay, const CHAR *needle)
     return 0;
 }
 
-/* ---- Pinning (g98#104, human 2026-12-18) --------------------------------
+/* ---- Pinning (g98#104) --------------------------------
  * Pinned nodes ride to the top of the sidebar. A pin is the node's NAME
  * (the same identity key selection restore uses), stored one per line in
  * INSTALL_DIR\TS98PIN.DAT so pins survive restarts. */
@@ -1165,7 +1165,7 @@ static void pin_button_sync(void)
     if (g_hPinBtn) InvalidateRect(g_hPinBtn, NULL, TRUE);
 }
 
-/* ---- Exit-node toggle button (g98#106, human 2026-12-18): the human-drawn
+/* ---- Exit-node toggle button (g98#106): the human-drawn
  * blue arrow, left of the pin button on the status line, owner-drawn and
  * sunken while the shown node IS the selected exit. Visible only for nodes
  * that offer exit service — the button means nothing otherwise. The toggle
@@ -1173,7 +1173,7 @@ static void pin_button_sync(void)
 static HWND g_hExitBtn = NULL, g_hExitTT = NULL;
 static HICON g_icon_exitb = NULL;   /* NULL -> no icon, face only */
 
-/* Optimistic exit-node toggle (human 2026-12-18): displays switch on the
+/* Optimistic exit-node toggle: displays switch on the
  * click and read exit_sel_eff() until the daemon's exitSel reconciliation
  * (minutes) matches the wish; a 10-minute cap guarantees daemon truth wins
  * even if the POST never lands. */
@@ -1221,7 +1221,7 @@ static void exit_want_check(const node_ent *nodes, int n)
             (nodes[i].exit_sel != 0) == (g_exitWantSel != 0)) {
             /* TWO consecutive agreeing polls: the daemon's exitSel column
              * was MEASURED flapping true/false every few seconds on
-             * the Win98 guest 2026-12-18 (exitb click logs), and a single match
+             * the Win98 guest (exitb click logs), and a single match
              * hands the display back mid-flap. */
             if (++g_exitWantHits < 2) return;
             blog("exitb want cleared: converged (wantSel=%d)", g_exitWantSel);
@@ -1287,11 +1287,11 @@ static int build_rows(const node_ent *src, int n,
     int i, rows = 0;
     CHAR curUser[48];
     curUser[0] = 0;
-    /* the pinned block gets its own heading (g98#104, human 2026-12-18):
+    /* the pinned block gets its own heading (g98#104):
      * same bold-header row as the user names (g_rowEnt = -1), emitted only
      * when something is pinned. node_less puts the pinned block first, so
      * the first entry's pin state is the block's presence. While the search
-     * box holds text the list goes flat (human 2026-12-18): no headers, only
+     * box holds text the list goes flat: no headers, only
      * name/user matches. */
     if (!g_searchQ[0] && n > 0 && pin_find(src[0].name) >= 0) {
         lstrcpynA(labs[rows], "Pinned nodes", 160);
@@ -1375,7 +1375,7 @@ static void det_dot(HDC dc, int cx, int cy, int r, int live)
     DeleteObject(p);
 }
 
-/* Draw the 8x8 connection-status dot (g98#103, human 2026-12-17) with top-left
+/* Draw the 8x8 connection-status dot (g98#103) with top-left
  * at (x, y): the resource icon when it loaded, the hand-drawn circle
  * otherwise. The AND-masked ICOs are transparent at the corners and follow
  * whatever background they land on. */
@@ -1390,7 +1390,7 @@ static void dot_icon(HDC dc, int x, int y, int live)
     else      det_dot(dc, x + 4, y + 4, 4, 0);
 }
 
-/* The period group box (human 2026-12-16, the Win98 Folder Options look):
+/* The period group box:
  * an etched rectangle with the label sitting ON the top border. Painted by
  * hand because the detail pane is fully owner-drawn; the border hole is
  * punched with the face colour under the label. Caller: transparent bk-mode
@@ -1412,7 +1412,7 @@ static void det_group(HDC dc, int x, int y, int w, int h, const CHAR *label)
 
 /* Ping (g98#87): the daemon measures it -- raw ICMP from the guest cannot
  * work because gvisor netstack does not process echo for raw sockets
- * (measured 2026-12-15: 0 of 4 even to our own IP). The button asks the
+ * (measured: 0 of 4 even to our own IP). The button asks the
  * daemon's /ping endpoint on its own thread (up to ~10 s); the result comes
  * back as WM_PING_DONE with a heap string in wParam. */
 #define WM_PING_DONE (WM_APP + 2)
@@ -1429,7 +1429,7 @@ static void ping_set_text(const CHAR *s)
     /* The "no peer" line is upstream daemon text ("no peer found with
      * Tailscale IP 100.x.x.x", ipn/ipnlocal/local.go). Rewrite it in our
      * own words here on the display side rather than patching the fork
-     * (human 2026-12-16). The prefix incl. its trailing space is 32
+     *. The prefix incl. its trailing space is 32
      * chars, so the IP starts at s + 32. */
     {
         static const CHAR prefix[] = "no peer found with Tailscale IP ";
@@ -1463,7 +1463,7 @@ static DWORD WINAPI ping_worker(LPVOID pv)
          * returns a PingResult (Err set, latency 0, NodeName empty) with a
          * nil error — the daemon then encodes {"latencyMs":0,"node":"",
          * "err":"<reason>"}, so checking latency first displayed a bogus
-         * "0 ms" instead of the reason (guest-measured 2026-12-15). */
+         * "0 ms" instead of the reason (guest-measured). */
         CHAR errtxt[64] = "";
         q = strstr(resp, "\"err\":\"");
         if (q) {
@@ -1517,7 +1517,7 @@ static void start_ping(void)
         /* 9x rule (g98#118 follow-up): 98's CreateThread fails with
          * ERROR_INVALID_PARAMETER (87) on a NULL lpThreadId -- MSDN (Win95/98):
          * "This parameter may not be NULL"; probe-measured on the Win98 guest
-         * 2026-12-22. And the result must be checked: when this call failed
+         *. And the result must be checked: when this call failed
          * the button stayed disabled on "pinging..." forever. */
         DWORD tid;
         if (!CreateThread(NULL, 32768, ping_worker, NULL, 0, &tid)) {
@@ -1730,7 +1730,7 @@ static void start_send(void)
         ofn.lpstrInitialDir = mydocs;
     /* g98#118 follow-up: 98's comdlg32 REJECTS the full 88-byte struct size
      * with CDERR_STRUCTSIZE (1) and no dialog -- measured on the Win98 guest
-     * 2026-12-22 with a probe EXE: size=88 -> instant fail, size=76 -> the
+     * with a probe EXE: size=88 -> instant fail, size=76 -> the
      * dialog opens. The documented compatibility mechanism for this is the
      * 4.00-era struct size; the dialog then simply does not touch the
      * trailing pvReserved/dwReserved/FlagsEx fields. */
@@ -1765,7 +1765,7 @@ static void start_send(void)
         /* 9x rule (g98#118 follow-up): a NULL lpThreadId makes 98's
          * CreateThread fail with ERROR_INVALID_PARAMETER (87) -- MSDN
          * (Win95/98): "This parameter may not be NULL"; probe-measured on
-         * the Win98 guest 2026-12-22 (NULL 4/4 fail, real DWORD 4/4 ok, same
+         * the Win98 guest (NULL 4/4 fail, real DWORD 4/4 ok, same
          * function and stack). Passing NULL is why the worker never ran;
          * ignoring the result is why it looked like a hang. */
         DWORD tid;
@@ -1800,15 +1800,14 @@ static void detail_paint(HWND hwnd)
     x0 = 16;
     y = 12;
 
-/* --- header: the node name, H2/H3-ish bold (human 2026-12-16) -------- */
+/* --- header: the node name, H2/H3-ish bold -------- */
     SelectObject(dc, g_fontHead ? g_fontHead : def);
     TextOutA(dc, x0, y, e->name, lstrlenA(e->name));
     SelectObject(dc, def);
     y += 24;
 
     /* --- status line: dot + Connected/Disconnected. The "this node" badge
-     * that used to ride this line is GONE (human 2026-12-18: "remove the
-     * 'this node' box entirely") -- the sidebar's monitor glyph on the self
+     * that used to ride this line is GONE -- the sidebar's monitor glyph on the self
      * row is the marker now. The dot is the 8x8 resource icon (g98#103).
      * ------------------------------------------------------------ */
     {
@@ -1821,8 +1820,7 @@ static void detail_paint(HWND hwnd)
 
     /* the pin button (g98#104) rides the status line's right end — the
      * same "the pane paints the layout, the child rides the flow" pattern
-     * as Ping (human 2026-12-18: "to the right of the header and the
-     * connected/this node box") */
+     * as Ping */
     if (g_hPinBtn) {
         static int lastX = -1;
         int bx = rc.right - 16 - 26;
@@ -1844,8 +1842,7 @@ static void detail_paint(HWND hwnd)
     }
     y += 28;
 
-    /* --- Tailscale Addresses: a real 98 group box (human 2026-12-16, the
-     * Folder-Options look) — the old all-caps caption + etch dividers gave
+    /* --- Tailscale Addresses: a real 98 group box — the old all-caps caption + etch dividers gave
      * way to the framed section the era's dialogs use. */
     {
         int gw = rc.right - 2 * x0 - 6;
@@ -1910,14 +1907,14 @@ static void detail_paint(HWND hwnd)
             if (i == 3 && exit_sel_eff(e))
                 det_dot(dc, vx + 5, y + 6, 4, 1), vx += 14;
             TextOutA(dc, vx, y, vals[i], lstrlenA(vals[i]));
-            y += 18;   /* no etched rules between rows (human 2026-12-16) */
+            y += 18;   /* no etched rules between rows */
         }
         /* the Ping row: 12px under the box — the same padding as between
-         * the two boxes (human 2026-12-16) */
+         * the two boxes */
         y = gy + 92 + 12;
     }
 
-    /* --- Ping (g98#87; repositioned 2026-12-16): the button is a child
+    /* --- Ping (g98#87; repositioned): the button is a child
      * window and the pane paints the layout, so the button rides the flow
      * here (moved only when the position changes) and the result prints to
      * its RIGHT, vertically centred on it. */
@@ -2010,7 +2007,7 @@ static LRESULT CALLBACK detail_wndproc(HWND hwnd, UINT msg,
             /* g98#106: toggle the selected node's exit usage — the same
              * POSTs the right-click menu and tray flyout send. The face,
              * pane text and tooltip flip HERE on the click (g98#106
-             * follow-up, human 2026-12-18); the daemon's exitSel column
+             * follow-up); the daemon's exitSel column
              * converges later and takes the display back (exit_want_check). */
             if (g_detIdx >= 0 && g_detIdx < g_nNodes &&
                 g_nodes[g_detIdx].exit_opt) {
@@ -2163,7 +2160,7 @@ static void refresh_nodes(void)
             if (!mapSame) { sameMap = 0; break; }
             /* the exit flags change NOTHING in the row label, so they must
              * be compared here or the early-out below strands g_nodes on a
-             * stale exit_sel: measured 2026-12-18 — the parse saw the
+             * stale exit_sel: measured — the parse saw the
              * daemon's cleared column while g_nodes kept the old 1, and the
              * toggle button fired the wrong POST (g98#106 follow-up). */
             if (oi >= 0 && (g_nodes[oi].exit_sel != g_tmpNodes[ni].exit_sel ||
@@ -2181,7 +2178,7 @@ static void refresh_nodes(void)
          * has no LBS_HASSTRINGS, so it paints from the g_rowLab pointers and
          * a label is live the moment the array is written. (The old
          * delete+re-insert reset scroll and selection on 9x -- measured
-         * 2026-12-16: a status flip below the fold yanked the sidebar up.) */
+         *: a status flip below the fold yanked the sidebar up.) */
         for (i = 0; i < g_tmpRows; i++)
             if (strcmp(g_rowLab[i], g_tmpLab[i]) != 0)
                 lstrcpynA(g_rowLab[i], g_tmpLab[i], 160);
@@ -2215,7 +2212,7 @@ static void refresh_nodes(void)
 
     /* restore the selection by NAME; then the scroll. While the search box
      * holds text the first-row fallback and the pane-clear are held back
-     * (human 2026-12-18): the pane keeps the last-clicked node until a
+     *: the pane keeps the last-clicked node until a
      * result is clicked, and a filtered-out selection stays filtered out. */
     if (have_sel) {
         for (i = 0; i < g_nRows; i++)
@@ -2239,7 +2236,7 @@ static void refresh_nodes(void)
 /* Rebuild the list from the CURRENT g_nodes under the search query (no
  * network fetch): what EN_CHANGE and Escape drive. Selection follows the
  * query only if the selected node still matches; otherwise the pane keeps
- * showing the last-clicked node (human 2026-12-18) and the list anchors on
+ * showing the last-clicked node and the list anchors on
  * the first match. */
 static void search_apply(void)
 {
@@ -2276,7 +2273,7 @@ static void search_apply(void)
         SendMessageA(g_hList, LB_SETCURSEL, 0, 0);
     }
     /* the query just changed, so the list returns to its top (human
-     * 2026-12-18): otherwise the old top index carries across the rebuild
+     *): otherwise the old top index carries across the rebuild
      * and clearing the field leaves the pinned block scrolled out of view */
     SendMessageA(g_hList, LB_SETTOPINDEX, 0, 0);
     InvalidateRect(g_hList, NULL, TRUE);
@@ -2439,7 +2436,7 @@ static int fetch_exit_nodes(void)
 
 /* ---- owner-draw painting (g98#73) ---------------------------------------- */
 
-/* Two rows per node (human 2026-12-15): status light + hostname on top, IPv4
+/* Two rows per node: status light + hostname on top, IPv4
  * underneath; user-group headers bold; dots macOS-app style. */
 static void list_draw(LPDRAWITEMSTRUCT di)
 {
@@ -2493,13 +2490,13 @@ static void list_draw(LPDRAWITEMSTRUCT di)
     cy = r1.top + g_lineH / 2;
     dot_icon(di->hDC, x, cy - 4, g_nodes[ent].online ? 1 : 0);
 
-    /* no "* " prefix anymore (human 2026-12-18): the monitor glyph below
+    /* no "* " prefix anymore: the monitor glyph below
      * marks the self node */
     lstrcpynA(line, g_nodes[ent].name, sizeof(line));
     r1.left = x + 12;
     DrawTextA(di->hDC, line, -1, &r1, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     /* the self node wears the human-drawn 8x8 monitor after its name,
-     * macOS-app style (human 2026-12-18) */
+     * macOS-app style */
     if (g_nodes[ent].is_self && g_icon_self) {
         SIZE ts;
         GetTextExtentPoint32(di->hDC, line, (int)lstrlenA(line), &ts);
@@ -2511,7 +2508,7 @@ static void list_draw(LPDRAWITEMSTRUCT di)
     lstrcpynA(line, g_nodes[ent].ip, sizeof(line));
     r2.left = x + 12;
     DrawTextA(di->hDC, line, -1, &r2, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    /* the exit tag (human 2026-12-18): "exit node", bold, after the IP */
+    /* the exit tag: "exit node", bold, after the IP */
     if (g_nodes[ent].exit_opt && g_fontBold) {
         SIZE ts;
         RECT rt;
@@ -2536,14 +2533,14 @@ static HWND g_hAbText = NULL;
 static HWND g_hAbIcon = NULL, g_hAbTitle = NULL, g_hAbTag = NULL;
 static HWND g_hAbVL[3] = {0}, g_hAbVV[3] = {0};   /* version-block label/value statics */
 static HWND g_hStAuto = NULL, g_hStRecv = NULL, g_hStLbl = NULL;
-static HWND g_hStAllow = NULL;   /* Allow incoming connections (2026-12-23) */
+static HWND g_hStAllow = NULL;   /* Allow incoming connections */
 static HWND g_hStDir = NULL, g_hStBrowse = NULL, g_hStNote = NULL;
 static HWND g_hStApply = NULL;
 
 /* Tab strip (g98#84): plain SysTabControl32 -- the native control IS the
  * System-Properties look. WM_SETFONT with the GUI font is explicit: the
- * unset default renders labels bold and oversized (measured the Win98 guest
- * 2026-12-17). */
+ * unset default renders labels bold and oversized (measured on the Win98 guest
+ *). */
 static HWND g_hAbTab = NULL;
 
 static void about_show_page(int which);   /* defined with the page controls */
@@ -2577,7 +2574,7 @@ static void accounts_info(void);
 
 /* Accounts tab data (g98#91/#91b): the tray enumerates the state dirs with
  * FindFirstFileA because the Go side cannot open directories on 98 (measured
- * #5, 2026-12-16); the daemon answers ONE account per request (its own or
+ * #5); the daemon answers ONE account per request (its own or
  * ?id=NN) in the line protocol "state <state> <haveKey> <curToken>" +
  * "acct <token> <display> <email> <tailnet> <name>". */
 
@@ -2622,7 +2619,7 @@ static int acct_parse(const CHAR *resp,
                                         * on the zeroed tab read an empty string
                                         * and the loop ended after two fields,
                                         * leaving the rest uninitialized
-                                        * (measured 2026-12-16) */
+                                        * (measured) */
                 f[nf++] = q;
             }
             lstrcpynA(tok,   f[0], toksz);
@@ -2673,7 +2670,7 @@ static void acct_add_row(const CHAR *token, const CHAR *disp,
 
 /* g98#99: paints one two-line account row from g_acctRow. The selection
  * paints in the scheme's highlight colour, always — an earlier hand-rolled
- * grey "inactive" variant read as a wrong colour (human 2026-12-16). */
+ * grey "inactive" variant read as a wrong colour. */
 static void acct_draw(LPDRAWITEMSTRUCT di)
 {
     RECT r1, r2;
@@ -2706,7 +2703,7 @@ static void acct_draw(LPDRAWITEMSTRUCT di)
     if (nl) {
         /* the bottom half, measured off rcItem — copying r1 here would
          * carry its already-halved bottom and leave top == bottom (an
-         * empty rect that draws nothing; measured 2026-12-16) */
+         * empty rect that draws nothing; measured) */
         r2 = di->rcItem;
         r2.left += 4;
         r2.top = r1.bottom;
@@ -2741,7 +2738,7 @@ static void accounts_refresh(void)
     acct_add_row(tok, disp, email, tail, &curRow);
     /* 2. every other account directory, identity asked per token; the
      * current one is skipped — it IS the daemon's own account and step 1
-     * would only duplicate it (measured 2026-12-16: "01" listed twice) */
+     * would only duplicate it (measured: "01" listed twice) */
     {
         WIN32_FIND_DATAA fd;
         HANDLE h;
@@ -2760,7 +2757,7 @@ static void accounts_refresh(void)
                     continue;   /* not a 1-3 digit account directory */
                 /* NO skip of the current token here: step 1 queries
                  * ?id=DEFAULT only, so the current account gets its row
-                 * from this loop like any other (measured 2026-12-16:
+                 * from this loop like any other (measured:
                  * skipping it made the list lose the current row entirely
                  * whenever the daemon ran on a numbered directory). */
                 wsprintfA(path, "GET /accounts?id=%s", fd.cFileName);
@@ -2810,7 +2807,7 @@ static void accounts_info(void)
     }
     /* ACCT_ADD ends every line with \r\n but never terminates the buffer —
      * without this the static control prints uninitialized stack past the
-     * last line (measured 2026-12-16: a garbled row under Status). */
+     * last line (measured: a garbled row under Status). */
     *t = 0;
     #undef ACCT_ADD
     SetWindowTextA(g_hAcInfo, txt);
@@ -2898,7 +2895,7 @@ static void show_auth_wait(void)
     }
     f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
     /* WS_VISIBLE on every child: one created without it stays hidden, and
-     * nothing ShowWindows these later (measured 2026-12-16: frame only,
+     * nothing ShowWindows these later (measured: frame only,
      * blank client area) */
     g_hAuthNote = CreateWindowExA(0, "STATIC",
                           "Opening a new account, please authorize it on any device:\r\n",
@@ -2957,7 +2954,7 @@ static DWORD  g_suKeyAt = 0;
 static HWND   g_hSuNote = NULL;       /* g98#112: page-1a status line (adapter check) */
 static int    g_suDeadTicks = 0;      /* g98#112: consecutive failed /status polls */
 /* g98#114: page 1a — the adapter check as its own screen (human
- * 2026-12-21): header, status line (g_hSuNote), screenshot area,
+ *): header, status line (g_hSuNote), screenshot area,
  * Continue. Created hidden; su_show_adapter_page shows and runs the check.
  * The screenshot is TS98ADAPTER.BMP in the install dir — dropping the file
  * there fills the area, no rebuild needed (art arrives from the human). */
@@ -3048,7 +3045,7 @@ static void su_submit_key(HWND hwnd)
 }
 
 /* g98#112: is the ts98 adapter INSTALLED? Registry facts, no daemon needed
- * (paths measured with a read-only probe on both OSes 2026-12-21).
+ * (paths measured with a read-only probe on both OSes).
  *   9x  - Class\Net\NNNN instances whose DeviceVxDs contains TS98MIN.SYS;
  *         DeviceVxDs is the discriminator, not the renameable DriverDesc.
  *   NT  - Services\Ts98Miniport (the w2k INF's AddService), cross-checked
@@ -3089,7 +3086,7 @@ static int su_adapter_installed(void)
         return 0;
     }
     /* g98#127: the service key SURVIVES device uninstall (measured
-     * the Win2K guest 2026-12-22: Services\Ts98Miniport stayed with state=
+     * the Win2K guest: Services\Ts98Miniport stayed with state=
      * Running while the device and adapter were gone), so the class
      * instance key -- which uninstall DOES remove -- is the install signal
      * (negative case measured; positive case inference until next reinstall). */
@@ -3128,9 +3125,8 @@ static void su_note(const CHAR *msg)
 }
 
 /* g98#116: page-1a verdict lines. The screen is only SHOWN for the two
- * failure cases (human 2026-12-21: a healthy machine must never see it,
- * not even a flash). */
-/* g98#122: human copy 2026-12-22. Driver install stays manual (Have Disk
+ * failure cases. */
+/* g98#122: human copy. Driver install stays manual (Have Disk
  * from the staged C:\Program Files\TS98\DRIVER folder); automation is
  * deferred to the setup.exe work, not the wizard. */
 #define SU_MSG_NOTINSTALLED \
@@ -3143,7 +3139,7 @@ static void su_note(const CHAR *msg)
     "reinstalling the driver."
 
 /* g98#116: is the adapter LOADED (not just installed)? The ipconfig /all
- * block is the check (measured 2026-12-21, both VMs): NT carries the INF's
+ * block is the check (measured, both VMs): NT carries the INF's
  * description string; 9x prints no name but the station MAC, which stays in
  * the 02-54-39 family (provisioning keeps the driver-default prefix).
  * Returns 1 seen / 0 not seen / -1 unknown -- an unverifiable check must not
@@ -3167,7 +3163,7 @@ static int su_adapter_running_impl(void)
      * on NT, CreateProcess with bInheritHandles=TRUE only passes on
      * handles marked inheritable, and a non-inheritable stdout leaves the
      * child writing to its console buffer - measured on the Win2K guest
-     * 2026-12-21, T98ADPCHK.OUT stayed 0 bytes twice (with and without
+     *, T98ADPCHK.OUT stayed 0 bytes twice (with and without
      * CREATE_NEW_CONSOLE) while the same code fills the file on 9x. */
     sa.nLength = sizeof(sa);
     sa.lpSecurityDescriptor = NULL;
@@ -3248,13 +3244,13 @@ static int su_adapter_running(void)
 #define SU_H  296   /* page 2; 334 -> 296 when the URL box went 4 lines -> 2 */
 /* g98#127: the welcome and adapter pages share ONE geometry -- image, header
  * slot, SU_TXT_H text area, button -- so switching between them never
- * resizes the window (human 2026-12-22). g_suHdrSlot is the measured header
+ * resizes the window. g_suHdrSlot is the measured header
  * height (the tallest of the three header strings), set in show_setup. */
 #define SU_TXT_H 40
 static int g_suHdrSlot = 30;
 static int g_suP2ClientH = 270;  /* g98#127: measured auth-page client height */
 static int g_suP3ClientH = 260;  /* g98#127: measured options-page client height */
-/* page-1 stack (g98#121, layout per human 2026-12-22): image flush to the
+/* page-1 stack (g98#121, layout per): image flush to the
  * client top/left/right (embedded 500 wide -- wider than any client width
  * these frames leave -- so the frame clips a few pixels of sky instead of
  * leaving a gray margin), then ONE gap value (SU_GAP) between image->header,
@@ -3277,7 +3273,7 @@ static void su_size(HWND hwnd, int wh)
 }
 
 /* g98#121: a CreateWindow height is WINDOW height -- the caption and frame
- * eat ~25-30px of it (measured on the Win2K guest 2026-12-22: a button placed at
+ * eat ~25-30px of it (measured on the Win2K guest: a button placed at
  * a fixed client offset hung over the bottom border). Grow or shrink the
  * window so the CLIENT area is exactly needH tall, keeping it centered. */
 static void su_fit_client(HWND hwnd, int needH)
@@ -3304,11 +3300,11 @@ static void su_show_adapter_page(HWND hwnd, const CHAR *hdr, const CHAR *msg)
     /* g98#127: the page shares the welcome page's geometry, so the window
      * is already the right size; the fit call only fires if some earlier
      * page left it a different height. g98#127: the header names the
-     * actual verdict (human 2026-12-22). */
+     * actual verdict. */
     SetWindowTextA(g_hSuAd[0], hdr);
     su_fit_client(hwnd, g_suAdClientH);
     /* g98#127: Continue is dead while the verdict is a failure (human
-     * 2026-12-22) -- a click could only bounce back to this page. The 5 s
+     *) -- a click could only bounce back to this page. The 5 s
      * timer re-runs the check instead, and the button lights up the moment
      * the adapter is healthy, so installing the driver still needs no
      * relaunch. */
@@ -3369,7 +3365,7 @@ static void su_apply_nodename(void)
      * while login is still pending, so the name the user typed reaches the
      * daemon BEFORE the browser approval instead of only after it (the old
      * post-Running call is why the console kept the machine name until the
-     * user had already authenticated -- human 2026-12-22). */
+     * user had already authenticated --). */
     if (!strcmp(want, g_suNameLast)) return;       /* this value already sent */
 
     DeleteFileA(NAMEOUT_F);
@@ -3412,7 +3408,7 @@ static void su_show_page3(HWND hwnd)
     KillTimer(hwnd, 1);
     /* ALL nine page-2 controls hide: the loop used to stop at 7 and the
      * node-name label + field (g98#115, slots 7-8) stayed visible on top of
-     * the options page - the garbled page measured on the Win98 guest 2026-12-22. */
+     * the options page - the garbled page measured on the Win98 guest. */
     for (i = 0; i < 9; i++) ShowWindow(g_hSuP2[i], SW_HIDE);
     SendMessageA(g_hSuP3[1], BM_SETCHECK,
                  run_ts98_exists() ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -3606,7 +3602,7 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             /* Auth-key follow-up: the child holds KEYOUT_F exclusively while
              * it runs, so a sharing violation means "still working"; a
              * successful open means it exited and the first MEANINGFUL line
-             * is the answer (measured 2026-12-22: the raw first line was a
+             * is the answer (measured: the raw first line was a
              * Go-runtime banner that overflowed the status box -- runtime
              * diagnostics and version Warning: lines are skipped, survivor
              * capped to two lines). */
@@ -3705,7 +3701,7 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 /* Welcome header font: created once, NEVER deleted -- deleting the handle
  * immediately after WM_SETFONT breaks on Win98 only (9x GDI frees the font
  * data and the static falls back to the default face; NT refcounts and
- * survives; measured 2026-12-22, both VMs). Face name stays EMPTY so each
+ * survives; measured, both VMs). Face name stays EMPTY so each
  * OS mapper picks its own native bold UI face ("MS Sans Serif" does not
  * exist on NT). */
 static HFONT g_hSuHead = NULL;
@@ -3728,7 +3724,7 @@ static void show_setup(void)
     wc.lpszClassName = "Ts98Setup";
     RegisterClassA(&wc);   /* duplicate registration is harmless (1410) */
     /* Centered on screen - CW_USEDEFAULT parked it in the corner
-     * (human 2026-12-21). */
+     *. */
     sw = GetSystemMetrics(SM_CXSCREEN);
     sh = GetSystemMetrics(SM_CYSCREEN);
     g_hSetup = CreateWindowExA(WS_EX_DLGMODALFRAME, "Ts98Setup",
@@ -3770,7 +3766,7 @@ static void show_setup(void)
      * visible padding between rendered ink -- image -> header -> subtitle ->
      * button -> window bottom all use the same 16px. Fixed box guesses left
      * the one-line subtitle floating and clipped the button (the Win2K guest,
-     * measured 2026-12-22). */
+     * measured). */
     {
         RECT r;
         HDC dc = GetDC(NULL);
@@ -3826,7 +3822,7 @@ static void show_setup(void)
     /* g98#127: no hand-placed line breaks -- paragraphs wrap at the full
      * text width, rows chain off MEASURED text heights, and su_show_page2
      * fits the client area to g_suP2ClientH so Close cannot hang off the
-     * bottom (measured the Win2K guest 2026-12-22: W2K's frame eats more client
+     * bottom (measured on the Win2K guest: W2K's frame eats more client
      * than 98's and Close was cut off at SU_H=296). */
     const CHAR *suTopTxt =
         "To add this system to your tailnet, you'll need to authenticate. "
@@ -3852,7 +3848,7 @@ static void show_setup(void)
                         WS_CHILD, 16, suY, 468, suTopH, g_hSetup, NULL,
                         GetModuleHandleA(NULL), NULL);
     SendMessageA(g_hSuP2[0], WM_SETFONT, (WPARAM)f, TRUE);
-    suY += suTopH + 4;   /* g98#127: tighter under the intro paragraph (human) */
+    suY += suTopH + 4;   /* g98#127: tighter under the intro paragraph */
     /* Full-window-width, two lines tall: a login URL sits on one line with
      * room to spare. */
     g_hSuP2[1] = g_hSuUrl = CreateWindowExA(WS_EX_CLIENTEDGE, "EDIT",
@@ -3911,7 +3907,7 @@ static void show_setup(void)
          suTopH, suKeyH, g_suP2ClientH);
 
     /* ---- page 3: options after auth (g98#113; created hidden) ---- */
-    /* g98#127 layout (human): "You're all set!" in the welcome page's big
+    /* g98#127 layout: "You're all set!" in the welcome page's big
      * font, the two options, and a folder picker for Taildrop (the daemon
      * default is My Documents\Taildrop; Browse overrides it). Chained off
      * the shared header slot; su_show_page3 fits the window to g_suP3ClientH. */
@@ -3957,8 +3953,8 @@ static void show_setup(void)
 
     /* Page 1a adapter check (g98#114): created hidden; the status line is
      * g_hSuNote. SS_BITMAP is what makes a static PAINT an STM_SETIMAGE
-     * image -- SS_REALSIZEIMAGE alone only sizes it (measured the Win2K guest
-     * 2026-12-22: control showed bare button-face grey while the log claimed
+     * image -- SS_REALSIZEIMAGE alone only sizes it (measured on the Win2K guest
+     *: control showed bare button-face grey while the log claimed
      * the image loaded). */
     g_hSuAd[1] = CreateWindowExA(0, "STATIC", "",
                         WS_CHILD | SS_BITMAP | SS_REALSIZEIMAGE, 0, 0, 500, SU_IMG_H,
@@ -4025,7 +4021,7 @@ static void about_show_page(int which)
     ShowWindow(g_hAcAdd,   acct ? SW_SHOWNORMAL : SW_HIDE);
     /* g98#99: the refresh talks to the daemon over HTTP and can block for
      * seconds; posting it lets the tab PAINT first — with the previous
-     * rows still in place — instead of popping in blank (human 2026-12-16). */
+     * rows still in place — instead of popping in blank. */
     if (acct) {
         if (g_hAbout) PostMessageA(g_hAbout, WM_ACCT_REFRESH, 0, 0);
         else          accounts_refresh();
@@ -4089,7 +4085,7 @@ static int settings_dirty(void)
         || !st_dir_same();
 }
 
-/* Apply lights up only while something changed (human 2026-12-15). Safe to
+/* Apply lights up only while something changed. Safe to
  * call before the button exists; programmatic BM_SETCHECK/SetWindowText fire
  * no notifications, so loading the page never trips it. */
 static void settings_update_apply(void)
@@ -4128,7 +4124,7 @@ static void settings_apply(void)
     for (; *src; ) body[el++] = *src++;
     if (recvOn) { body[el++] = 't'; body[el++] = 'r'; body[el++] = 'u'; body[el++] = 'e'; }
     /* "false" is FIVE characters — the g98#84 original wrote only fals,
-     * and every receive-OFF PUT died with a 400 (guest-measured 2026-12-15:
+     * and every receive-OFF PUT died with a 400 (guest-measured:
      * "invalid character ',' in literal false"). */
     else        { body[el++] = 'f'; body[el++] = 'a'; body[el++] = 'l'; body[el++] = 's'; body[el++] = 'e'; }
     src = ",\"allowIncoming\":";
@@ -4188,7 +4184,7 @@ static LRESULT CALLBACK about_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 /* same medicine as the sidebar's LBN_SELCHANGE fix: 98 does
                  * not repaint the previously selected row of an owner-drawn
                  * list when the selection moves, so both rows stayed
-                 * highlighted (human 2026-12-18) */
+                 * highlighted */
                 InvalidateRect(g_hAcList, NULL, TRUE);
             }
             return 0;
@@ -4385,9 +4381,9 @@ static void show_about(int tab)
     TabCtrl_InsertItem(g_hAbTab, 2, &ti);
     SendMessageA(g_hAbTab, WM_SETFONT, (WPARAM)f, TRUE);
 
-    /* About page (rebuilt 2026-12-18, human): the 32x32 app icon beside a
+    /* About page (rebuilt): the 32x32 app icon beside a
      * bold "TS98" title with the tagline under it, then the read-only text
-     * block. No scrollbar: the text is fixed and fits (human 2026-12-16).
+     * block. No scrollbar: the text is fixed and fits.
      * The header children hide with the text on the other tabs. */
     {
         g_hAbIcon = CreateWindowExA(0, "STATIC", NULL,
@@ -4409,7 +4405,7 @@ static void show_about(int tab)
         SendMessageA(g_hAbTag, WM_SETFONT, (WPARAM)f, TRUE);
     }
     /* the version block: bold labels in their own column (human
-     * 2026-12-18) with the values beside them -- plain text in the EDIT
+     *) with the values beside them -- plain text in the EDIT
      * below cannot be bold */
     {
         static const CHAR *vl[3] = { "App version:", "Tailscale version:", "GitHub:" };
@@ -4429,7 +4425,7 @@ static void show_about(int tab)
             SendMessageA(g_hAbVV[i], WM_SETFONT, (WPARAM)f, TRUE);
         }
     }
-    /* the taller-line experiment (human 2026-12-23) looked bad and is gone;
+    /* the taller-line experiment looked bad and is gone;
      * the block renders in the plain GUI font as before */
     g_hAbText = CreateWindowExA(0, "EDIT", txt,
                            WS_CHILD | WS_VISIBLE |
@@ -4446,7 +4442,7 @@ static void show_about(int tab)
                            WS_CHILD | BS_AUTOCHECKBOX,
                            24, 76, 330, 20, hwnd, (HMENU)IDA_RECV,
                            GetModuleHandleA(NULL), NULL);
-    /* human 2026-12-23: the Win11 app's "Allow incoming connections", checked
+    /*: the Win11 app's "Allow incoming connections", checked
      * by default; unchecked sets the daemon's ShieldsUp pref */
     g_hStAllow = CreateWindowExA(0, "BUTTON", "Allow incoming connections",
                            WS_CHILD | BS_AUTOCHECKBOX,
@@ -4460,7 +4456,7 @@ static void show_about(int tab)
                            24, 154, 324, 24, hwnd, (HMENU)IDA_DIR,
                            GetModuleHandleA(NULL), NULL);
     /* g98#99: Browse moves UNDER the folder field, its own row (human
-     * 2026-12-16) — it no longer eats width beside it */
+     *) — it no longer eats width beside it */
     g_hStBrowse = CreateWindowExA(0, "BUTTON", "Browse...",
                            WS_CHILD,
                            24, 186, 100, 26, hwnd, (HMENU)IDA_BROWSE,
@@ -4496,7 +4492,7 @@ static void show_about(int tab)
                            "Switching accounts restarts the node on the selected tailnet.",
                            WS_CHILD,
                            24, 262, 330, 16, hwnd, NULL, GetModuleHandleA(NULL), NULL);
-    /* human 2026-12-23: one row, three equal-width buttons, no ellipses */
+    /*: one row, three equal-width buttons, no ellipses */
     g_hAcSwitch = CreateWindowExA(0, "BUTTON", "Switch",
                            WS_CHILD,
                            24, 286, 102, 26, hwnd, (HMENU)IDA_ACCT_SWITCH,
@@ -4543,8 +4539,7 @@ static void show_about(int tab)
     if (!dir[0]) mydocs_taildrop_path(dir, sizeof(dir));
     SetWindowTextA(g_hStDir, dir);
 
-    /* Button row: right-aligned (human 2026-12-17, the System-Properties
-     * look) — computed from the client rect, not hard-coded, so the row
+    /* Button row: right-aligned — computed from the client rect, not hard-coded, so the row
      * tracks the window edge if it ever resizes. */
     {
         RECT rc;
@@ -4731,12 +4726,12 @@ static void show_log_at(const CHAR *path)
     wc.hInstance     = hm;
     wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
     /* the bottom strip's background is the system BUTTON FACE, not the
-     * window white (human 2026-12-16) */
+     * window white */
     wc.hbrBackground = GetSysColorBrush(COLOR_3DFACE);
     wc.lpszClassName = "Ts98Log";
     RegisterClassA(&wc);   /* duplicate registration is harmless (1410) */
 
-    /* the command prompt's typeface (human 2026-12-16): the windowed DOS
+    /* the command prompt's typeface: the windowed DOS
      * prompt on 9x draws in the Terminal raster fonts (KB Q196280), and at
      * the resolutions of the era the auto-chosen default is the 8x12 cell
      * (Raymond Chen, OldNewThing 2024-10-22). Ask for Terminal; if the face
@@ -4753,7 +4748,7 @@ static void show_log_at(const CHAR *path)
         lstrcpynA(lf.lfFaceName, "Terminal", LF_FACESIZE);
         /* two charset attempts: the console's Terminal rasters enumerate
          * under OEM_CHARSET (g98#99 — the first build's window did not read
-         * right, human 2026-12-16; the resolved face is logged either way) */
+         * right; the resolved face is logged either way) */
         lf.lfCharSet = OEM_CHARSET;
         g_logFont = CreateFontIndirectA(&lf);
         if (g_logFont && strcmp(lf.lfFaceName, "Terminal")) {
@@ -4815,7 +4810,7 @@ static void show_log_at(const CHAR *path)
 
 static void show_log(void) { show_log_at(NULL); }
 
-/* Sidebar right-click (human 2026-12-18): a stock LISTBOX never reports
+/* Sidebar right-click: a stock LISTBOX never reports
  * right-clicks (NM_RCLICK/WM_CONTEXTMENU are comctl ListView behaviors), so
  * the list is subclassed and WM_RBUTTONUP handled here: Explorer-style row
  * select plus the exit-node menu for exitOpt peers (same /exitnode POSTs as
@@ -4888,7 +4883,7 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         /* the Options toggle and the down view's Connect button run the
-         * same node-lifecycle branch (human 2026-12-21) */
+         * same node-lifecycle branch */
         if (LOWORD(wp) == IDM_OPT_TOGGLE || LOWORD(wp) == IDA_CONNECT) {
             toggle_connect();
             return 0;
@@ -4904,7 +4899,7 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             search_apply();
             return 0;
         }
-        /* sidebar right-click (2026-12-18): the menu's owner is this window,
+        /* sidebar right-click: the menu's owner is this window,
          * so its picks arrive here */
         if (LOWORD(wp) == IDM_LSEXITUSE) {
             CHAR path[96];
@@ -4925,7 +4920,7 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         /* g98#87 fix: the notification code lives in HIWORD, not LOWORD —
          * LOWORD is the control ID (the listbox has none), so this branch
          * NEVER fired and the pane only followed clicks via the 5 s poller
-         * (measured 2026-12-15: a peer's pane appeared up to 5 s late). */
+         * (measured: a peer's pane appeared up to 5 s late). */
         if (HIWORD(wp) == LBN_SELCHANGE) {
             /* header rows (g_rowEnt < 0) don't change the detail pane */
             int row = (int)SendMessageA(g_hList, LB_GETCURSEL, 0, 0);
@@ -4934,7 +4929,7 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             /* 98 does NOT repaint the previously selected row when the
              * selection moves in an owner-drawn list: quick clicking left
              * every visited row painted teal until the 5 s poller corrected
-             * them (human screenshot 2026-12-16). Repaint the whole list on
+             * them (human screenshot). Repaint the whole list on
              * every selection change — same medicine as the focus fix above,
              * and cheap at this row count. */
             InvalidateRect(g_hList, NULL, TRUE);
@@ -4970,8 +4965,7 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (g_hDown && IsWindowVisible(g_hDown)) { down_layout(w, h); break; }
         if (!g_hList || w <= 0 || h <= 0) break;
         lw = w * 2 / 5;
-        /* the search box owns the sidebar's TOP strip (human 2026-12-18,
-         * moved back from the bottom); the detail pane stays full height */
+        /* the search box owns the sidebar's TOP strip; the detail pane stays full height */
         if (g_hSearch) MoveWindow(g_hSearch, 0, 0, lw, SEARCH_H, TRUE);
         MoveWindow(g_hList,   0, SEARCH_H, lw, h - SEARCH_H, TRUE);
         MoveWindow(g_hDetail, lw, 0, w - lw, h, TRUE);
@@ -5011,13 +5005,13 @@ static void open_main_window(void)
             lf.lfWeight = FW_BOLD;
             g_fontBold = CreateFontIndirectA(&lf);
             lf.lfHeight = 18;   /* the detail pane's name header — H2/H3-ish
-                                 * (human 2026-12-16; was 15, g98#87) */
+                                 * */
             g_fontHead = CreateFontIndirectA(&lf);
         }
         AppendMenuA(view, MF_STRING, IDM_VIEWLOG, "TS98 Log...");
         AppendMenuA(help, MF_STRING, IDM_ABOUT, "About TS98...");
         {
-            /* Options (human 2026-12-16, order reworked 2026-12-23): the
+            /* Options: the
              * Settings/Accounts pages live in the TS98 Settings window; the
              * tray menu keeps only Settings, so the main window owns the
              * Accounts entry point. The connection toggle sits below the
@@ -5044,7 +5038,7 @@ static void open_main_window(void)
             SendMessageA(g_hMain, WM_SETICON, ICON_SMALL, (LPARAM)g_hIconSm);
             SendMessageA(g_hMain, WM_SETICON, ICON_BIG, (LPARAM)g_hIconSm);
         }
-        /* the search box (human 2026-12-18); WM_SIZE parks it at the
+        /* the search box; WM_SIZE parks it at the
          * sidebar's bottom. ES_MULTILINE is load-bearing: the format-rect
          * messages that inset the text past the magnifier are processed only
          * by multiline edits. */
@@ -5068,7 +5062,7 @@ static void open_main_window(void)
                                              (LONG)list_subproc);
         /* The detail pane is owner-drawn since g98#87 (no font message);
          * the node list keeps its scrollbar, the pane needs none.
-         * No sunken frame (human 2026-12-17, "show it as chrome"): the
+         * No sunken frame: the
          * pane reads as open window rather than a nested box; the group
          * boxes inside carry the section structure, and the list's own
          * edge is the divider between the two columns. */
@@ -5147,11 +5141,10 @@ static void open_main_window(void)
         if (g_hList)   SendMessageA(g_hList, WM_SETFONT, (WPARAM)f, TRUE);
         if (g_hPing)   SendMessageA(g_hPing, WM_SETFONT, (WPARAM)f, TRUE);
         if (g_hSend)   SendMessageA(g_hSend, WM_SETFONT, (WPARAM)f, TRUE);
-        /* MEASURED 2026-12-15: the parent's WM_SIZE fires DURING
+        /* MEASURED: the parent's WM_SIZE fires DURING
          * CreateWindowExA — before the children exist — so the panes would
          * stay at 0,0,0,0 forever. Lay them out once, here. Flush to the
-         * chrome (human 2026-12-15: no inset border — Notepad-style, the
-         * panes' scrollbars sit right against the window edge). */
+         * chrome. */
         {
             RECT rc;
             int w, h, lw;
@@ -5205,7 +5198,7 @@ static void menu_draw(LPDRAWITEMSTRUCT di)
                                            : COLOR_MENUTEXT));
     SetBkColor(di->hDC, GetSysColor(sel ? COLOR_HIGHLIGHT : COLOR_MENU));
     /* the tailnet name and its (connected) state ride bold (human
-     * 2026-12-23); the IP line stays regular */
+     *); the IP line stays regular */
     {
         HFONT hf = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
         HGDIOBJ ob;
@@ -5227,7 +5220,7 @@ static void menu_draw(LPDRAWITEMSTRUCT di)
         /* The MSDN owner-draw rule: restore every GDI object selected into
          * the menu item's DC. Leaving the bold status font selected leaks
          * into the menu's system-drawn items below it (human-reported
-         * 2026-12-27: the whole signed-out tray menu rendered bold until
+         *: the whole signed-out tray menu rendered bold until
          * hover repainted each item; signed-in masked it because the IP
          * line's regular font was the last one selected). */
         SelectObject(di->hDC, ob);
@@ -5237,8 +5230,8 @@ static void menu_draw(LPDRAWITEMSTRUCT di)
 /* g98#120: stale adapter IP -- detect, repair, ask to reboot.
  * A re-auth gives the node a NEW tailnet IP but the virtual adapter binds
  * its IP from the registry only at boot, so it keeps the OLD one: "connected"
- * while every packet sources an address no peer answers (measured the Win98 guest
- * 2026-12-22: adapter .79, node .102, ping 100% loss). This poller supplies
+ * while every packet sources an address no peer answers (measured on the Win98 guest
+ *: adapter .79, node .102, ping 100% loss). This poller supplies
  * the WHEN; TS98FIX (g98#123) supplies the HOW.
  *
  * Detect: compare the daemon's IP (g_ip) with the adapter's actual IP via
@@ -5546,7 +5539,7 @@ static int ipfix_fail_modal(HWND owner)
     /* g98#127: the buttons get the app's font like every other control
      * (unfonted BUTTON controls render in the raw system font), and the
      * window gets the app's icon instead of the generic default
-     * (human 2026-12-22). */
+     *. */
     {
         HWND b1 = CreateWindowExA(0, "BUTTON", "View Log", WS_CHILD | WS_VISIBLE,
                     54, 78, 110, 24, dlg, (HMENU)IDA_IPFIXLOG,
@@ -5607,7 +5600,7 @@ static void ipfix_finish(HWND hwnd)
             /* NT (2K/XP): ExitWindowsEx is DENIED without SE_SHUTDOWN_NAME
              * enabled first (KB Q168796; the same pattern TS98QUIT's reboot
              * mode uses). The bare call here failed the button on
-             * the Win2K guest 2026-12-27. 9x keeps the unadorned call: no
+             * the Win2K guest. 9x keeps the unadorned call: no
              * security model to act on, and the KB's no-privilege path is
              * measured working there -- the guard keeps 9x byte-identical. */
             {
@@ -5639,7 +5632,7 @@ static void ipfix_finish(HWND hwnd)
     } else {
         blog("ipfix: repair did not report success; log: %.160s", log);
         /* g98#122: the old lone-OK box is now a dialog with the two
-         * actions the human specified (copy 2026-12-22). */
+         * actions the human specified (copy). */
         switch (ipfix_fail_modal(hwnd)) {
         case IDA_IPFIXLOG:
             blog("ipfix: user opened the repair log");
@@ -5746,7 +5739,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                                * connection state unchanged */
         /* g98#102: NeedsLogin IS "no profile" -> setup dialog (idempotent).
          * NOT NoState: a RUNNING daemon reports NoState for its first seconds
-         * before prefs load (measured 2026-12-17: dialog popped over an
+         * before prefs load (measured: dialog popped over an
          * authorized node at boot). Fresh installs are caught in WinMain. */
         if (!g_suClassified && g_daemon) {
             if (st == 1 || !strcmp(g_backend, "Stopped")) {
@@ -5759,7 +5752,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             /* Starting / NoState / unparsed: undetermined, re-check next tick */
         }
         /* g98#127: a daemon that never answers cannot report NeedsLogin, so
-         * the gate above stays shut (measured the Win2K guest 2026-12-22: daemon
+         * the gate above stays shut (measured on the Win2K guest: daemon
          * died at ts98tun.Open every spawn, app sat silent). 12 silent ticks
          * (60 s) classify as "no daemon" and open the setup flow, whose
          * adapter check lands on the right page. */
@@ -5771,7 +5764,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     show_setup();
             }
         }
-        /* g98#124: keep coming back until authed -- W2K measured 2026-12-22
+        /* g98#124: keep coming back until authed -- W2K measured
          * with the wizard created-but-not-on-screen and no destroy logged,
          * leaving a one-shot with no way to auth. While NeedsLogin, re-show
          * when the window is gone, throttled to one attempt per 30 s; an
@@ -5853,7 +5846,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         break;
 
     case WM_TRAYCB:
-        /* double-click on the icon opens the main window (human 2026-12-15) */
+        /* double-click on the icon opens the main window */
         if (LOWORD(lp) == WM_LBUTTONDBLCLK) {
             open_main_window();
             return 0;
@@ -5864,8 +5857,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             GetCursorPos(&pt);
             hMenu = CreatePopupMenu();
             {
-                /* Tray layout (human 2026-12-15, status block reworked
-                 * 2026-12-23): unfaded non-selectable status lines
+                /* Tray layout: unfaded non-selectable status lines
                  * (owner-draw; menu_draw skips ODS_SELECTED and WM_COMMAND
                  * is inert) -- tailnet name over "(connected)" over the
                  * tailnet IP, no "ts98 - " prefix -- then divider, bold
@@ -5896,7 +5888,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                  * answers — NOT only while connected. Gating it on the
                  * connection hid the one control that clears a selection
                  * after a bad exit choice took the node down (measured
-                 * 2026-12-15: chicken-and-egg). fetch fails (-1) when no
+                 *: chicken-and-egg). fetch fails (-1) when no
                  * daemon is up, which hides it then. */
                 if (fetch_exit_nodes() >= 0 &&
                     (g_nExitEnts > 0 || g_exit)) {
@@ -5993,7 +5985,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CLOSE:
         /* Ignore close requests: Alt+F4 with this hidden popup in the
          * foreground (e.g. right after a tray menu closes) must not exit
-         * the app. Measured on the Win2K guest 2026-12-21: menu open + Alt+F4
+         * the app. Measured on the Win2K guest: menu open + Alt+F4
          * destroyed this window -> WM_DESTROY -> PostQuitMessage -> silent
          * app exit, no log, daemon left running. Only Exit can end the app. */
         return 0;
@@ -6022,7 +6014,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 /* g98#102: sweep ghost tray icons left by processes that died without
- * removing theirs (measured the Win2K guest: two grey ghosts after WMI kills).
+ * removing theirs (measured on the Win2K guest: two grey ghosts after WMI kills).
  * Method: move a virtual mouse across every button -- the shell
  * re-validates each icon under the cursor and deletes dead owners
  * (WM_MOUSEMOVE -> TB_HITTEST -> TB_DELETEBUTTON), so no cross-process
@@ -6083,7 +6075,7 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
 
     /* g98#102: W2K foreground lock -- SetForegroundWindow before
      * TrackPopupMenu fails without foreground ownership and the menu closes
-     * instantly (measured the Win2K guest 2026-12-19); zeroing the lock timeout
+     * instantly (measured on the Win2K guest); zeroing the lock timeout
      * makes it always succeed. SPI 0x2001 is NT-only: on Win9x the call
      * returns FALSE and nothing changes. */
     {
@@ -6111,14 +6103,14 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     wc.lpszClassName = "Ts98Tray";
     RegisterClassA(&wc);
 
-    /* the main window's class (g98#69). MEASURED 2026-12-14: without a
+    /* the main window's class (g98#69). MEASURED: without a
      * background brush the client area is never erased and shows stale
      * desktop pixels. */
     memset(&wc, 0, sizeof(wc));
     wc.lpfnWndProc   = main_wndproc;
     wc.hInstance     = hinst;
     wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
-    /* every window icon is the 16x16 tray art (human 2026-12-23): class
+    /* every window icon is the 16x16 tray art: class
      * hIcon AND both WM_SETICON slots. The 32x32 is About-page-only; the
      * Explorer file icon is the rc's group-ID-1 icon. WINVER 0x410 strips
      * hIconSm from WNDCLASS, but WM_SETICON is 4.0-era and does the job. */
@@ -6154,7 +6146,7 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     g_icon_exit = LoadImageA(GetModuleHandleA(NULL),
                              MAKEINTRESOURCEA(IDI_TRAY_EXIT),
                              IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
-    /* the 8x8 status dots (g98#103, human 2026-12-17): used by the sidebar
+    /* the 8x8 status dots (g98#103): used by the sidebar
      * and the detail pane. 8bpp BMP-entry ICOs with a real AND mask, the one
      * icon encoding 98 honors natively. */
     g_dot_live = LoadImageA(GetModuleHandleA(NULL),
@@ -6171,7 +6163,7 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     g_icon_exitb = LoadImageA(GetModuleHandleA(NULL),
                               MAKEINTRESOURCEA(IDI_EXITB),
                               IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
-    /* the search box's magnifier and the self node's monitor (2026-12-18) */
+    /* the search box's magnifier and the self node's monitor */
     g_icon_search = LoadImageA(GetModuleHandleA(NULL),
                                MAKEINTRESOURCEA(IDI_SEARCHI),
                                IMAGE_ICON, 8, 8, LR_DEFAULTCOLOR);

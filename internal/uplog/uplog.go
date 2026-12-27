@@ -6,7 +6,7 @@
 // BIDIRECTIONAL, so a held handle makes "deny write" readers fail with
 // ERROR_SHARING_VIOLATION while `copy` of the same path succeeds; (2) FAT
 // writes the size into the directory entry at the LAST close, so a held-open
-// log reads back stale from the host (measured 2026-12-11: 281,178 recorded
+// log reads back stale from the host (measured: 281,178 recorded
 // vs 305,325 written). Open+seek+write+close instead of O_APPEND because
 // 98's CreateFileA rejects FILE_APPEND_DATA with #87 (go-fork #28).
 // Truncate in place, not rotate: rename needs MoveFileEx, a #120 stub on 9x
@@ -105,7 +105,7 @@ func Append(line string) error {
 	if err == nil || !retryableOpenErr(err) {
 		return err
 	}
-	// A transient holder of the file (measured 2026-12-15: an orphaned file
+	// A transient holder of the file (measured: an orphaned file
 	// channel handle made EVERY append fail with #32 for the life of the
 	// daemon, blinding TS98D.LOG) gets a bounded retry instead of an instant
 	// drop. The sleep holds mu, which is fine: this is the serialising lock

@@ -2,7 +2,7 @@
  * setup.exe. Installs or updates the ts98 virtual network adapter from
  * TS98_9X.inf, non-interactively, via SETUPX.DLL's class-installer API.
  *
- * This is the install path proven end-to-end on the Win98 guest 2026-12-23 (the
+ * This is the install path proven end-to-end on the Win98 guest (the
  * TS98PRB16 probe: fresh install accepted across reboot, adapter bound,
  * tailnet IP applied). The probe's check/stage/dump/spec commands and its
  * registry-read family are development scaffolding and are not here; what
@@ -16,7 +16,7 @@
  *
  * Why 16-bit: the only 9x component that installs a NetClass NDIS adapter
  * from an INF is SETUPX.DLL, and the guest's copy is a 16-bit NE binary
- * (measured via vhdread + pefile, 2026-12-23). A 32-bit process cannot
+ * (measured via vhdread + pefile). A 32-bit process cannot
  * LoadLibrary it, so the install call must come from 16-bit code.
  *
  * Usage:  TS98DRV.EXE "C:\path\TS98_9X.inf" ["C:\path\to\srcdir"]
@@ -31,7 +31,7 @@
  *   copy engine's source disk 1 -- the INF deliberately carries no
  *   embedded path, so an unattended installer must supply it). When the
  *   second argument is absent, srcdir defaults to the INF's own folder:
- *   the INF and the .sys ship together by design. Measured 2026-12-23:
+ *   the INF and the .sys ship together by design. measured:
  *   a second quoted argument with spaces did NOT survive the NSIS
  *   ExecWait -> NTVDM -> WinMain path (the helper saw only the INF, the
  *   LDD registration was skipped, and the copy engine raised the
@@ -39,7 +39,7 @@
  *
  * Exit code: 0 = the sequence completed; 1 = a stage failed hard. The
  * DiCallClassInstaller return code alone is NOT the verdict: measured on
- * the Win98 guest 2026-12-23 it returned 414 on every COMPLETED install while
+ * the Win98 guest it returned 414 on every COMPLETED install while
  * the instance list grew and the adapter worked. Only 500-range codes
  * (the DDK's ERR_DI_* enum) are treated as failure here; everything else
  * is logged and passed through.
@@ -59,11 +59,11 @@
  * Build: build16.sh (OpenWatcom arml64 host, wcc -zq + global-directive
  * wlink response file; see the script header for the measured quirks).
  * Stack is linked at 56k: KB Q310644 says DiCallClassInstaller faults
- * below 32k, and a GPF at 32k was measured on the Win98 guest 2026-12-23. The
+ * below 32k, and a GPF at 32k was measured on the Win98 guest. The
  * option is not the whole story -- watcom's 16-bit linker reserves the
  * option PLUS the frame requirement inside the 64k segment ceiling
- * (measured 2026-12-23: 60k + 4336 of frames = E2021, 240 bytes over;
- * 2026-12-26 the remove-mode functions grew frames past 58k + 144,
+ * (measured: 60k + 4336 of frames = E2021, 240 bytes over;
+ * the remove-mode functions grew frames past 58k + 144,
  * hence 56k, which still leaves ~1.8k of headroom). Revisit before
  * raising either number.
  *
@@ -85,7 +85,7 @@
 
 typedef unsigned short  RETERR;           /* 16-bit int; OK == 0          */
 /* setupx handles are 32-bit VALUES even in 16-bit code: measured off
- * SETUPX.DLL 2026-12-23 -- SURegCloseKey is `retf 4` and forwards [bp+6]
+ * SETUPX.DLL -- SURegCloseKey is `retf 4` and forwards [bp+6]
  * as a dword; DiCreateDevRegKey stores its result through *lphk with
  * `mov dword ptr es:[bx]`. */
 typedef unsigned long   HKEYSX;           /* setupx registry handle        */
@@ -114,10 +114,10 @@ typedef unsigned long   HKEYSX;           /* setupx registry handle        */
 /* DIF_REMOVE's class install parameters, per the 98 DDK's IPNEW sample
  * (src\net\ipnew\IPNDI.CPP, RemoveDevice): cbSize, dwFlags,
  * dwConfigID -- layout verified against the DDK's own inc16 SETUPX.H
- * (recovered 2026-12-26). 16-bit UINT is 2 bytes, so sizeof is 10; a
+ * (recovered). 16-bit UINT is 2 bytes, so sizeof is 10; a
  * wrong size would answer ERR_DI_BAD_REMOVEDEVICE_PARAMS, which the
  * log never showed. NECESSARY BUT NOT SUFFICIENT, measured on the Win98 guest
- * 2026-12-26: with the params AND a hand-built DEVICE_INFO the call
+ *: with the params AND a hand-built DEVICE_INFO the call
  * still returned RET_OK and removed nothing -- the target struct's
  * contents (see findEnumNode) are what NetDI actually acts on. The
  * pointer must be FAR: the class installer is another module, so
@@ -188,7 +188,7 @@ typedef struct _DEVICE_INFO {
  * FARPROC through the small model's near void * made Watcom rebuild the
  * pointer as DS:AX and every call jumped into our own DGROUP (measured via
  * OMF disassembly, ts98 repo g98#131 follow-ups). Argument widths follow
- * the real exports' retf sizes, measured off SETUPX.DLL 2026-12-23. */
+ * the real exports' retf sizes, measured off SETUPX.DLL. */
 typedef RETERR (__far PASCAL *FN_DIINSTALLCLASS)(char __far *szInf, long dwFlags);
 typedef DEVICE_INFO __far *LPDEVICE_INFO;
 typedef LPDEVICE_INFO __far *LPLPDEVICE_INFO;
@@ -219,7 +219,7 @@ typedef unsigned short (__far PASCAL *FN_CTLGETLDDPATH)(unsigned short ldid,
  * no 16-bit advapi.dll at all, and the 98 DDK's inc16 headers document the
  * SU* family as the 16-bit registry interface. Return is 16-BIT (AX only;
  * a `long` typedef read DX leftovers as if they were the result --
- * measured 2026-12-23). ERROR_SUCCESS semantics, not RETERR. */
+ * measured). ERROR_SUCCESS semantics, not RETERR. */
 typedef unsigned short (__far PASCAL *FN_SUREGSETVALUEEX)(HKEYSX hkey,
         char __far *szValue, unsigned long wRes, unsigned long dwType,
         unsigned char __far *pData, unsigned long cbData);
@@ -275,7 +275,7 @@ static void fstrcpyNear(char *dst, char __far *src)
 }
 
 /* ---- logging -------------------------------------------------------------
- * Measured on the Win98 guest 2026-12-23: _lopen returns -1 inside the VM while
+ * Measured on the Win98 guest: _lopen returns -1 inside the VM while
  * open() succeeds; wvsprintf renders a NEAR pointer's %s as empty, so
  * vsprintf is used; a GPF'd process never closes its handle and FAT
  * records size at close, so each line is opened, seeked to end, written
@@ -283,7 +283,7 @@ static void fstrcpyNear(char *dst, char __far *src)
  * faulting line. */
 /* WinMain derives the log path from the INF's own folder and points
  * the stamp at C:\WINDOWS; the C:\ defaults are the fallback for a
- * manual run with a separatorless INF. Measured 2026-12-23: loose
+ * manual run with a separatorless INF. Measured: loose
  * files at the C:\ root are detritus the human has to hunt down. */
 static char g_logPath[280] = "C:\\TS98DRV.LOG";
 
@@ -303,7 +303,7 @@ static void logline(char *fmt, ...)
     buf[n++] = '\n';
     /* Try the real path first, fall back per line. A one-shot latch
      * was measured losing every line after the first when the derived
-     * path could not be opened (the Win98 guest 2026-12-26: the log held only
+     * path could not be opened (the Win98 guest: the log held only
      * its header line). Two opens per line is nothing next to a silent
      * stage log. */
     h = open(g_logPath, O_WRONLY | O_CREAT, 0);
@@ -478,7 +478,7 @@ static char g_szSub[48];
 /* The persistent instance key name (e.g. "0003") under the Net class key
  * whose DriverDesc is ours; 1 = found (name in outName), 0 = none,
  * -1 = the lookup could not run. Walk pattern: the probe's dump command,
- * measured working on the Win98 guest 2026-12-23 -- DiOpenClassRegKey opens the
+ * measured working on the Win98 guest -- DiOpenClassRegKey opens the
  * class root (raw HKLM GUID paths return rc=1011 on this DLL), then
  * SURegEnumKey/SURegOpenKey/SURegQueryValueEx read each instance's
  * DriverDesc. */
@@ -525,12 +525,12 @@ static int findClassInstance(char *outName, int max)
 
 /* ---- version gate ------------------------------------------------------
  * Every DiCallClassInstaller run of this flow ADDS an adapter instance
- * (measured on the Win98 guest 2026-12-23: 5 -> 7 -> 8 across repeated runs,
+ * (measured on the Win98 guest: 5 -> 7 -> 8 across repeated runs,
  * ending in "your computer only allows 6 instances of TCP/IP"). The gate
  * keeps repeat installs from stacking instances -- but ONLY when our
  * adapter is actually installed: a Device Manager removal leaves the
  * stamp and the deployed .sys behind, and a stamp-only gate then skips
- * an install the system still needs (measured the Win98 guest 2026-12-26: the
+ * an install the system still needs (measured on the Win98 guest: the
  * human uninstalled the adapter and setup skipped the install entirely).
  * With a live instance:
  *   stamp >= INF DriverVer          -> skip (same or newer installed)
@@ -553,7 +553,7 @@ static int readInfVer(char *path)
 
     h = open(path, O_RDONLY, 0);
     if (h < 0) {
-        /* measured 2026-12-23: the 16-bit open() fails on long-path
+        /* measured: the 16-bit open() fails on long-path
          * components ("Program Files") and on paths containing spaces;
          * the installer now stages the INF under a spaceless folder --
          * this line is the tripwire if that ever regresses. */
@@ -580,8 +580,8 @@ static int readInfVer(char *path)
         c++;
         /* the INF writes "12/23/2026, 1.0.0.1" -- a space follows the
          * comma; without skipping it the digit loop ends at i=0 and the
-         * stamp gate silently disables itself (measured the Win98 guest
-         * 2026-12-26: "DriverVer not parseable" on the shipping INF). */
+         * stamp gate silently disables itself (measured on the Win98 guest
+         *: "DriverVer not parseable" on the shipping INF). */
         while (*c == ' ')
             c++;
         i = 0;
@@ -850,7 +850,7 @@ static int cmdInstall(char __far *szInf, char *szSrc)
 }
 
 /* The enumerated node's own fields -- what IPNEW's RemoveDevice feeds
- * DIF_REMOVE. Measured on the Win98 guest 2026-12-26: a hand-built DEVICE_INFO
+ * DIF_REMOVE. Measured on the Win98 guest: a hand-built DEVICE_INFO
  * (desc NULL, dnDevnode 0, Class-path subkey, +DI_QUIETINSTALL) made
  * NetDI answer DIF_REMOVE with RET_OK and remove NOTHING (instance,
  * Enum node, and NetTrans bindings all intact after the call). The
@@ -999,7 +999,7 @@ static int cmdRemove(void)
     /* The verdict: the engine's OWN enumeration (adapterInstalled --
      * DiGetClassDevs + description match, the version gate's mechanism),
      * NOT the DriverDesc registry walk. g98#134 phase 0, measured on
-     * the Win98 guest 2026-12-26: after the (params-less) remove the walk
+     * the Win98 guest: after the (params-less) remove the walk
      * reported the instance gone while DiGetClassDevs -- and Device
      * Manager -- still listed it; the false verdict shipped a "clean"
      * uninstall with the driver stranded. 1 = still present (failure),
@@ -1013,7 +1013,7 @@ static int cmdRemove(void)
 
     /* Files, not registry -- ours to unlink, and ONLY once the instance
      * is actually gone: deleting them after a failed remove (measured
-     * the Win98 guest 2026-12-26) leaves a registered adapter whose driver
+     * the Win98 guest) leaves a registered adapter whose driver
      * image no longer exists -- worse than the stranded original. */
     if (found != 0) {
         logline("remove: adapter still present -- keeping files");
@@ -1033,7 +1033,7 @@ static int cmdRemove(void)
 
 /* ---- command-line tokenizing ----------------------------------------------
  * Environment variables do NOT reach a 16-bit NE app launched from a
- * console (measured 2026-12-23); configuration travels on the command
+ * console (measured); configuration travels on the command
  * line handed to WinMain. A quoted token may contain spaces. */
 
 static char *nextTok(char *p, char *dst, int max)
@@ -1200,7 +1200,7 @@ int PASCAL WinMain(HINSTANCE hInst, HINSTANCE hPrevInst,
      * header contract the installer checks). The first guest run of the
      * staging flow measured the inversion: a completed install exited
      * 1 and setup.exe reported "The adapter install returned 1" for
-     * it (seen on the Win98 guest 2026-12-26). */
+     * it (seen on the Win98 guest). */
     logline("ts98drv end, completed=%d", result);
     return result ? 0 : 1;
 }
