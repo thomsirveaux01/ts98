@@ -5604,7 +5604,35 @@ static void ipfix_finish(HWND hwnd)
                 "Restart now?",
                 "TS98", MB_YESNO | MB_ICONINFORMATION) == IDYES) {
             blog("ipfix: user chose to reboot now");
-            ExitWindowsEx(0x00000002 /* EWX_REBOOT */, 0);
+            /* NT (2K/XP): ExitWindowsEx is DENIED without SE_SHUTDOWN_NAME
+             * enabled first (KB Q168796; the same pattern TS98QUIT's reboot
+             * mode uses). The bare call here failed the button on
+             * win2k-ts98 2026-12-27. 9x keeps the unadorned call: no
+             * security model to act on, and the KB's no-privilege path is
+             * measured working there -- the guard keeps 9x byte-identical. */
+            {
+                OSVERSIONINFOA oi;
+                oi.dwOSVersionInfoSize = sizeof(oi);
+                if (GetVersionExA(&oi) && oi.dwMajorVersion >= 5) {
+                    HANDLE tok;
+                    TOKEN_PRIVILEGES tp;
+
+                    if (OpenProcessToken(GetCurrentProcess(),
+                            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tok)) {
+                        if (LookupPrivilegeValueA(NULL, SE_SHUTDOWN_NAME,
+                                &tp.Privileges[0].Luid)) {
+                            tp.PrivilegeCount = 1;
+                            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+                            AdjustTokenPrivileges(tok, FALSE, &tp,
+                                0, NULL, NULL);
+                        }
+                        CloseHandle(tok);
+                    }
+                }
+            }
+            if (!ExitWindowsEx(0x00000002 /* EWX_REBOOT */, 0))
+                blog("ipfix: ExitWindowsEx failed err=%lu",
+                     (unsigned long)GetLastError());
         }
     } else if (noop) {
         blog("ipfix: repair found nothing to write; no reboot needed");
