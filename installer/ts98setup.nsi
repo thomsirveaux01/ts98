@@ -14,6 +14,11 @@
  *     NT, so the 16-bit helper cannot run there. The OS branch is the
  *     presence of HKLM\...\Windows NT\CurrentVersion.
  *   - Desktop and Start-menu shortcuts -- checked by default
+ *   - uninstall removes the app files and registration; on NT it also
+ *     removes the adapter automatically (TS98DRVN remove), on 9x it
+ *     does NOT touch the driver (human decision 2026-12-27: DIF_REMOVE
+ *     proved a no-op across three builds; the closing message tells the
+ *     user to remove the adapter from Device Manager)
  *   - offers to restart at the end. The call itself runs in
  *     TS98QUIT.EXE reboot mode: the installer hands the helper its
  *     OWN process id and exits immediately; the helper waits on that
@@ -62,6 +67,7 @@ Var DrvResult
 Var AppRunning
 Var QuitResult
 Var IsNT
+Var SweepOk
 
 Page directory
 Page custom OptionsPageCreate OptionsPageLeave
@@ -353,22 +359,19 @@ uninstall_del_start:
     ; handles to actually release before the deletes run.
     Sleep 500
 
-    ; Driver removal mirrors the install: the 16-bit helper's remove mode
-    ; runs the engine's DIF_REMOVE on the adapter instance, verifies by
-    ; re-enumeration, and unlinks the deployed .sys and the version stamp
-    ; (its log records the NetTrans binding counts before/after). The
-    ; result is logged, never fatal: an adapter the engine refuses to
-    ; remove stays removable from Device Manager, and blocking the whole
-    ; uninstall would strand the rest.
+    ; Driver removal, NT only. 9x does NOT remove the adapter in 1.0
+    ; (human decision 2026-12-27, g98#134): three builds of DIF_REMOVE
+    ; -- without params, with params, and sample-shaped -- each returned
+    ; success and removed nothing on ts98-dev, and the .sys deletion that
+    ; followed a failed remove stranded a registered adapter with no
+    ; driver image. The driver, its stamp, and the deployed .sys stay
+    ; untouched on 9x; the closing message tells the user to remove the
+    ; adapter from Device Manager.
     StrCmp $IsNT "" un_drv_9x
     ; NT: the 32-bit helper DIF_REMOVEs the root devnode through the
     ; same SetupAPI engine it installed with, verifies by re-enumeration,
     ; and unlinks system32\drivers\ts98min.sys.
     ExecWait '"$INSTDIR\TS98DRVN.EXE" remove' $DrvResult
-    Goto un_drv_done
-  un_drv_9x:
-    ExecWait '"$INSTDIR\TS98DRV.EXE" remove' $DrvResult
-  un_drv_done:
     ClearErrors
     FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
     IfErrors drvun_log_skip
@@ -382,6 +385,10 @@ uninstall_del_start:
     Delete "$WINDIR\TS98DRV.LOG"
     Delete "$WINDIR\TS98DRV.VER"
     Delete "$WINDIR\SYSTEM\TS98MIN.SYS"
+    Goto un_files
+  un_drv_9x:
+    StrCpy $DrvResult "9x: manual"
+  un_files:
 
     Delete "$DESKTOP\TS98.lnk"
     Delete "$SMPROGRAMS\TS98\TS98.lnk"
@@ -421,19 +428,26 @@ uninstall_del_start:
      * is deliberately NOT deleted -- it must survive the run for
      * debugging. */
     IfFileExists "$INSTDIR" 0 uninstall_reg_clean
+    StrCpy $SweepOk "0"
     MessageBox MB_OK "Some TS98 files could not be removed -- they are still in use.$\r$\nThe TS98 uninstall entry has been kept so this can be retried."
     Goto uninstall_end
 uninstall_reg_clean:
     DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\TS98"
 uninstall_end:
     DeleteRegValue HKLM "Software\TS98" "InstallDir"
-    ; The removal the uninstall just performed is only HALF done until
-    ; the reboot: the driver image stays loaded until then (g98#134
-    ; phase 2: the human wants the uninstaller to insist on the
-    ; restart). Offer it, default Yes, through the same helper-and-pid
-    ; mechanism as the install side. $DrvResult 0 = the driver remove
-    ; step completed (removed or already absent); anything else already
-    ; logged its own story above.
+    ; A failed sweep is not "uninstalled": no closing message on that
+    ; path (the retry dialog above already spoke).
+    StrCmp $SweepOk "0" uninstall_done
+    ; NT: the removal the uninstall just performed is only HALF done
+    ; until the reboot: the driver image stays loaded until then
+    ; (g98#134 phase 2: the human wants the uninstaller to insist on
+    ; the restart). Offer it, default Yes, through the same
+    ; helper-and-pid mechanism as the install side. $DrvResult 0 = the
+    ; driver remove step completed (removed or already absent); anything
+    ; else already logged its own story above. 9x skips the driver
+    ; entirely (see the remove block) and gets the manual-removal
+    ; message instead.
+    StrCmp $IsNT "" uninstall_9x_msg
     StrCmp $DrvResult "0" 0 uninstall_done
     MessageBox MB_YESNO|MB_ICONQUESTION \
         "TS98 is uninstalled.$\r$\n$\r$\nRestart now to finish removing the virtual network adapter?" \
@@ -452,5 +466,10 @@ uninstall_end:
   urb_log_skip:
     Exec '"$WINDIR\TS98QUIT.EXE" reboot $R0'
     System::Call 'kernel32::ExitProcess(i 0)'
+    Goto uninstall_done
+  uninstall_9x_msg:
+    ; The one manual step 1.0 leaves to the human on 9x.
+    MessageBox MB_OK \
+        "TS98 is uninstalled.$\r$\n$\r$\nThe TS98 Virtual Network Adapter is still installed on this computer.$\r$\n$\r$\nTo remove it, open System in the Control Panel, click the Device Manager tab, select TS98 Virtual Network Adapter, click Remove, and then restart the computer."
   uninstall_done:
 SectionEnd
