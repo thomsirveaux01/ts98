@@ -405,6 +405,12 @@ uninstall_del_start:
     ; the install dir wholesale, and this log is the remove-mode record.
     CopyFiles /SILENT "$WINDIR\TS98DRV.LOG" "$WINDIR\TS98DRVUN.LOG"
     Delete "$WINDIR\TS98DRV.LOG"
+    /* The NT helper logs under its own name; without this line its
+     * remove-mode record survived every uninstall (measured on
+     * win2k-ts98 2026-12-27). No-op on 9x, where the file never
+     * exists. */
+    CopyFiles /SILENT "$WINDIR\TS98DRVN.LOG" "$WINDIR\TS98DRVUN.LOG"
+    Delete "$WINDIR\TS98DRVN.LOG"
     Delete "$WINDIR\TS98DRV.VER"
     Delete "$WINDIR\SYSTEM\TS98MIN.SYS"
     Goto un_files

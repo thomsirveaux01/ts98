@@ -36,7 +36,9 @@
  * reboot never fired), then calls ExitWindowsEx(EWX_REBOOT, 0) -- KB
  * Q168796: no privileges needed on 9x; on NT the SE_SHUTDOWN_NAME
  * privilege is enabled first, the KB's documented pattern. The result
- * and GetLastError go to C:\WINDOWS\TS98SETUP.LOG as a breadcrumb.
+ * and GetLastError go to <WindowsDirectory>\TS98SETUP.LOG as a
+ * breadcrumb (the real WINDIR, not a hardcoded C:\WINDOWS -- see
+ * log_line).
  *
  * Build: i686-w64-mingw32-gcc -O2 -static -mwindows (GUI subsystem:
  * ExecWait from NSIS must not pop a console). Toolhelp and the WSA
@@ -144,10 +146,22 @@ static void terminate_name(const char *name)
 }
 
 /* Append one line to the installer's log; same file and shape as the
- * NSIS-side breadcrumbs so the whole story is in one place. */
+ * NSIS-side breadcrumbs so the whole story is in one place. The path
+ * follows the real Windows directory (GetWindowsDirectoryA, the same
+ * value NSIS reports as $WINDIR), NOT a hardcoded C:\WINDOWS: this
+ * guest's WINDIR is C:\WINNT with no C:\WINDOWS at all (measured
+ * 2026-12-27), so the hardcoded path made every line -- including the
+ * reboot verdict -- vanish, and the uninstall's failed reboot left no
+ * trace. Same fix as TS98DRVN's log path, same day, same guest. */
 static void log_line(const char *fmt, long a, long b)
 {
-    FILE *f = fopen("C:\\WINDOWS\\TS98SETUP.LOG", "a");
+    CHAR path[MAX_PATH];
+    FILE *f;
+
+    if (GetWindowsDirectoryA(path, sizeof(path)) == 0)
+        return;
+    strncat(path, "\\TS98SETUP.LOG", sizeof(path) - strlen(path) - 1);
+    f = fopen(path, "a");
 
     if (f == NULL)
         return;
