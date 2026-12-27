@@ -241,6 +241,11 @@ int main(int argc, char **argv)
 
     terminate_name("TS98WIN.EXE");   /* tray: no graceful inbound path */
 
+    /* v6 breadcrumb: the walk's first verdict. The exit code alone
+     * could not distinguish "nothing was running" from "the walk
+     * missed a live process" (ts98-dev 2026-12-26). */
+    log_line("quit helper: start count=%ld\r\n", (long)ts98_count(), 0);
+
     /* Grace for the daemon's child-reap and exit (its handler gives a
      * 500 ms grace before os.Exit; the reap can take longer). */
     for (i = 0; i < 40; i++) {
@@ -257,5 +262,7 @@ int main(int argc, char **argv)
             return 0;
         Sleep(200);
     }
+    log_line("quit helper: failed count=%ld\r\n",
+        (long)ts98_count(), 0);
     return 1;
 }

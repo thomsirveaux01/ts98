@@ -111,6 +111,25 @@ FunctionEnd
 !undef CHKFN
 
 Section "TS98"
+    /* g98#134 follow-up (measured on ts98-dev 2026-12-26): the install
+     * path used to rely on the process walk plus a manual prompt, and
+     * the walk false-negative'd against a LIVE daemon+GUI (autostarted
+     * at login) -- the copy then hit the running image's lock and died
+     * on the copy engine's file-in-use dialog. The uninstaller already
+     * runs the quit helper first; the installer does too now,
+     * unconditionally -- with nothing running the helper exits at once
+     * (post_shutdown's connect just fails, the walk finds nothing). */
+    SetOutPath "$WINDIR"
+    File "/oname=TS98QUIT.EXE" "ts98quit.exe"
+    ExecWait '"$WINDIR\TS98QUIT.EXE"' $QuitResult
+    ClearErrors
+    FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
+    IfErrors iqhlog_skip
+    FileSeek $2 0 END
+    FileWrite $2 "install quit helper: exit=$QuitResult$\r$\n"
+    FileClose $2
+  iqhlog_skip:
+    Delete "$WINDIR\TS98QUIT.EXE"
     ; Refuse to install over a running copy (see header note).
 install_gate_top:
     Call CheckAppRunning

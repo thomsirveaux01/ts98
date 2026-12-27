@@ -41,24 +41,51 @@
  * ts98-dev 2026-12-23 -- both unexplained, both removed. */
 Function ${CHKFN}
     StrCpy $AppRunning "0"
+    StrCpy $8 0                 /* entries walked (v6 breadcrumb) */
+    StrCpy $9 ""                /* first raw name / matched name */
     /* start breadcrumb, before anything can fail */
     ClearErrors
     FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
     IfErrors start_skip
     FileSeek $2 0 END
-    FileWrite $2 "proc check v5: start$\r$\n"
+    FileWrite $2 "proc check v6: start$\r$\n"
     FileClose $2
   start_skip:
     System::Call '*(&l4,i,i,i,i,i,i,i,i,&t260)p.r2'
     StrCpy $3 "-7"
     System::Call 'kernel32::CreateToolhelp32Snapshot(i 2, i 0)i.r3'
-    IntCmp $3 -7 procchk_done
-    IntCmp $3 -1 procchk_done
+    /* v6: each failure mode gets its own breadcrumb -- v5 logged one
+     * running=0 for all of them (no return written, -1, empty walk) and
+     * false-negative'd against a live daemon on ts98-dev 2026-12-26
+     * without being able to say which. */
+    IntCmp $3 -7 procchk_nw procchk_ck1 procchk_ck1
+  procchk_nw:
+    StrCpy $9 "snap: no return written"
+    Goto procchk_done
+  procchk_ck1:
+    IntCmp $3 -1 procchk_fail procchk_first procchk_first
+  procchk_fail:
+    StrCpy $9 "snap: CreateToolhelp32Snapshot=-1"
+    Goto procchk_done
+  procchk_first:
     StrCpy $4 "-7"
     System::Call 'kernel32::Process32First(i r3, i r2)i.r4'
-    IntCmp $4 1 procchk_loop procchk_done procchk_done
+    IntCmp $4 -7 procchk_fnw procchk_f0 procchk_f0
+    Goto procchk_f0
+  procchk_fnw:
+    StrCpy $9 "first: no return written"
+    Goto procchk_done
+  procchk_f0:
+    IntCmp $4 1 procchk_loop procchk_fret procchk_fret
+  procchk_fret:
+    StrCpy $9 "first: returned 0"
+    Goto procchk_done
     procchk_loop:
+        IntOp $8 $8 + 1
         System::Call '*$2(i,i,i,i,i,i,i,i,i,&t260 .r5)'
+        StrCmp $8 1 0 procchk_nonfirst
+        StrCpy $9 $5             /* first raw name, v6 breadcrumb */
+      procchk_nonfirst:
         /* strip the directory: walk $6 past every backslash */
         StrCpy $6 0
         procchk_scan:
@@ -86,6 +113,7 @@ Function ${CHKFN}
     procchk_found:
         StrCpy $AppRunning "1"
         StrCpy $9 $5                 /* the name that matched, for the log */
+        Goto procchk_done
     procchk_done:
     System::Call 'kernel32::CloseHandle(i r3)'
     System::Free $2
@@ -96,8 +124,6 @@ Function ${CHKFN}
     FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
     IfErrors result_skip
     FileSeek $2 0 END
-    FileWrite $2 "proc check v5: running=$AppRunning$\r$\n"
-    StrCmp $AppRunning "1" 0 result_skip
-    FileWrite $2 "  matched=[$9]$\r$\n"
+    FileWrite $2 "proc check v6: running=$AppRunning entries=$8 note=[$9]$\r$\n"
   result_skip:
 FunctionEnd
