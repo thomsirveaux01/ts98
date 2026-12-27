@@ -45,7 +45,15 @@
  *         TS98DRVN.EXE remove
  * Exit 0 = adapter present and verified (install) / gone (remove);
  * nonzero = failure (2 = newdev/UpdateDriver, 3 = verification failed).
- * Log: C:\WINDOWS\TS98DRVN.LOG (truncated each run; NSIS relocates it).
+ * Log: <WindowsDirectory>\TS98DRVN.LOG, truncated each run; NSIS
+ * relocates it. The directory is resolved at runtime, NOT hardcoded to
+ * C:\WINDOWS: win2k-ts98 was installed to C:\WINNT with no C:\WINDOWS
+ * at all (measured 2026-12-27: the C: root lists WINNT, no WINDOWS),
+ * and the hardcoded path made every logline's fopen fail silently --
+ * a failed install left no trace and the 2026-12-27 "returned 1" run
+ * was undebuggable after the fact. GetWindowsDirectoryA returns the
+ * same directory NSIS reports as $WINDIR, so the installer's
+ * relocation lookup finds the file on every layout.
  * Requires admin (SetupDi creation is admin-only).
  *
  * Build (cross container): i686-w64-mingw32-gcc -O2 -Wall -static
@@ -73,7 +81,19 @@ static const GUID  g_netClassGuid =
     { 0x4d36e972, 0xe325, 0x11ce,
       { 0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x00 } };
 
-static char g_logPath[280] = "C:\\WINDOWS\\TS98DRVN.LOG";
+static char g_logPath[280];
+
+/* Resolve the log path once, before anything can log (see header). */
+static void logpath_init(void)
+{
+    UINT n = GetWindowsDirectoryA(g_logPath, sizeof(g_logPath));
+
+    if (n == 0 || n >= sizeof(g_logPath) - 16)
+        lstrcpyn(g_logPath, "C:\\WINDOWS\\TS98DRVN.LOG",
+            sizeof(g_logPath));
+    else
+        lstrcat(g_logPath, "\\TS98DRVN.LOG");
+}
 
 static void logline(const char *fmt, ...)
 {
@@ -428,6 +448,8 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPSTR cmd, int show)
     int argc;
 
     (void)h; (void)p; (void)cmd; (void)show;
+
+    logpath_init();
 
     /* Truncate the log: one run, one story (the 9x helper's shape). */
     {
