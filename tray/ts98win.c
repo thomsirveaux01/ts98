@@ -378,7 +378,7 @@ static void post_cmd(const char *path, const char *what)
 #define post_down()     post_cmd("/down", "down")
 #define post_up()       post_cmd("/up", "up")
 
-/* ---- g98#84: Settings plumbing ------------------------------------------
+/* g98#84: Settings plumbing
  * One request helper for the daemon's JSON endpoints, the Run-key helpers the
  * autostart checkbox reads/writes, and the My Documents resolver the folder
  * field falls back to. */
@@ -583,7 +583,7 @@ static void spawn_node_in(const CHAR *statedir)
     }
 }
 
-/* ---- account system mechanics (g98#91b) ---------------------------------- */
+/* account system mechanics (g98#91b) */
 
 /* The directory a launch should use: ACTIVE's content ("01"...) or the
  * default. Returns a static buffer. */
@@ -872,7 +872,7 @@ static HFONT    g_fontHead = NULL;
 static HFONT g_fontBold = NULL;
 static int   g_lineH    = 0;
 
-/* ---- Disconnected view --------------------------------
+/* Disconnected view
  * While the node is offline the main window stops pretending: the two panes
  * hide and a centered "Not Connected" panel takes their place, with a Connect
  * button running the same toggle the tray menu runs. macOS-app shaped (human
@@ -1038,7 +1038,7 @@ static int ci_find(const CHAR *hay, const CHAR *needle)
     return 0;
 }
 
-/* ---- Pinning (g98#104) --------------------------------
+/* Pinning (g98#104)
  * Pinned nodes ride to the top of the sidebar. A pin is the node's NAME
  * (the same identity key selection restore uses), stored one per line in
  * INSTALL_DIR\TS98PIN.DAT so pins survive restarts. */
@@ -1800,7 +1800,7 @@ static void detail_paint(HWND hwnd)
     x0 = 16;
     y = 12;
 
-/* --- header: the node name, H2/H3-ish bold -------- */
+/* header: the node name, H2/H3-ish bold */
     SelectObject(dc, g_fontHead ? g_fontHead : def);
     TextOutA(dc, x0, y, e->name, lstrlenA(e->name));
     SelectObject(dc, def);
@@ -1809,7 +1809,7 @@ static void detail_paint(HWND hwnd)
     /* --- status line: dot + Connected/Disconnected. The "this node" badge
      * that used to ride this line is GONE -- the sidebar's monitor glyph on the self
      * row is the marker now. The dot is the 8x8 resource icon (g98#103).
-     * ------------------------------------------------------------ */
+     */
     {
         const CHAR *stxt = e->online ? "Connected" : "Disconnected";
         SIZE sts;
@@ -1870,7 +1870,7 @@ static void detail_paint(HWND hwnd)
         y = gy + 86 + 12;
     }
 
-    /* --- Node details: group box, bold label left, value right ----------- */
+    /* Node details: group box, bold label left, value right */
     {
         static const CHAR *labels[4] = { "OS", "User", "Last seen", "Exit node" };
         const CHAR *vals[4];
@@ -2434,7 +2434,7 @@ static int fetch_exit_nodes(void)
     return g_nExitEnts;
 }
 
-/* ---- owner-draw painting (g98#73) ---------------------------------------- */
+/* owner-draw painting (g98#73) */
 
 /* Two rows per node: status light + hostname on top, IPv4
  * underneath; user-group headers bold; dots macOS-app style. */
@@ -2813,7 +2813,7 @@ static void accounts_info(void)
     SetWindowTextA(g_hAcInfo, txt);
 }
 
-/* ---- auth-wait dialog (g98#91b) ------------------------------------------
+/* auth-wait dialog (g98#91b)
  * Shown after Add Account restarts the node on a fresh state directory: the
  * daemon comes up unauthenticated and control hands back an AuthURL. IE on
  * 98 cannot open it here (rules.md §13), so the dialog shows the link boxed
@@ -3738,7 +3738,7 @@ static void show_setup(void)
     }
     f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
 
-    /* ---- page 1: the welcome (g98#111; art added g98#121) ---- */
+    /* page 1: the welcome (g98#111; art added g98#121) */
     /* the welcome art: 500x375 (the source 1024x768, same 4:3), embedded as
      * a 24-bit DIB resource -- self-contained, no install-dir file to ship.
      * Placed at the client origin and wider than the client area on purpose:
@@ -3818,7 +3818,7 @@ static void show_setup(void)
     }
     g_suPage = 1;
 
-    /* ---- page 2: authentication (created hidden; su_show_page2 shows) ---- */
+    /* page 2: authentication (created hidden; su_show_page2 shows) */
     /* g98#127: no hand-placed line breaks -- paragraphs wrap at the full
      * text width, rows chain off MEASURED text heights, and su_show_page2
      * fits the client area to g_suP2ClientH so Close cannot hang off the
@@ -3906,7 +3906,7 @@ static void show_setup(void)
     blog("setup: auth page metrics topH=%d keyH=%d clientH=%d",
          suTopH, suKeyH, g_suP2ClientH);
 
-    /* ---- page 3: options after auth (g98#113; created hidden) ---- */
+    /* page 3: options after auth (g98#113; created hidden) */
     /* g98#127 layout: "You're all set!" in the welcome page's big
      * font, the two options, and a folder picker for Taildrop (the daemon
      * default is My Documents\Taildrop; Browse overrides it). Chained off

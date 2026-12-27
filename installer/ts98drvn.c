@@ -167,7 +167,7 @@ static int adapter_present(void)
     return found;
 }
 
-/* ---- driver-signing policy guard (see header) ---- */
+/* driver-signing policy guard (see header) */
 
 static int  g_policySaved;      /* 1 = a previous value was read */
 static BYTE g_policyByte;       /* what we write for the install's duration */
@@ -214,7 +214,7 @@ static void policy_restore(void)
     }
 }
 
-/* ---- install ---- */
+/* install */
 
 static int do_install(const char *infPath)
 {
@@ -360,7 +360,7 @@ static int do_install(const char *infPath)
     return rc;
 }
 
-/* ---- remove ---- */
+/* remove */
 
 static int do_remove(void)
 {

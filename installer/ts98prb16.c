@@ -44,7 +44,7 @@
 #include <io.h>
 
 
-/* ---- setupx interface (16-bit) ---------------------------------------- */
+/* setupx interface (16-bit) */
 
 typedef unsigned short  RETERR;           /* 16-bit int; OK == 0          */
 /* setupx handles are 32-bit VALUES even in 16-bit code: measured off
@@ -243,7 +243,7 @@ typedef unsigned short (__far PASCAL *FN_SUREGQUERYVALUEEX)(HKEYSX hkey,
         unsigned long __far *lpdwType, unsigned char __far *lpbData,
         unsigned long __far *ldwBufSize);
 
-/* ---- small helpers --------------------------------------------------------
+/* small helpers
  * Small-model shape, matching the proven 16-bit installers: all strings we
  * own live in DGROUP (near). The DLL-allocated DEVICE_INFO is the only far
  * object; field writes through it are handled by the compiler. */
@@ -272,7 +272,7 @@ static void fstrcpyNear(char *dst, char __far *src)
         ;
 }
 
-/* ---- logging ------------------------------------------------------------ */
+/* logging */
 
 /* Measured on the Win98 guest:
  * - Watcom's _lopen returns -1 inside the Win98 VM while open()/fopen() on
@@ -311,7 +311,7 @@ static void logline(char *fmt, ...)
 
 
 
-/* ---- setupx resolution -------------------------------------------------- */
+/* setupx resolution */
 
 static FN_DIINSTALLCLASS        pDiInstallClass;
 static FN_DICREATEDEVINFO       pDiCreateDeviceInfo;
@@ -439,7 +439,7 @@ static int resolveAll(void)
     return ok;
 }
 
-/* ---- commands ----------------------------------------------------------- */
+/* commands */
 
 static int cmdStage(char __far *szInf)
 {
@@ -485,7 +485,7 @@ static int logClassDevs(const char *tag, char __far *szClass)
     return n;
 }
 
-/* ---- dump command: read back what the install wrote -----------------------
+/* dump command: read back what the install wrote
  * Evidence for the log: the actual Class\Net\NNNN key values and the Enum
  * instance key contents, not just "the adapter works." Read-only.
  *
@@ -962,7 +962,7 @@ static int cmdInstall(char __far *szInf, char __far *szDeviceId,
     return r == RET_OK;
 }
 
-/* ---- command-line tokenizing ----------------------------------------------
+/* command-line tokenizing
  * Measured on the Win98 guest: environment variables set in the console
  * do NOT reach a 16-bit NE app launched from it (getenv saw the TS98P_*
  * names as empty even after "set" + direct invoke). The command line handed
@@ -989,7 +989,7 @@ static char *nextTok(char *p, char *dst, int max)
     return p;
 }
 
-/* ---- entry ----------------------------------------------------------------
+/* entry
  * Own WinMain: with only main() defined, the CRT links its defwin wrapper
  * (bld/clib/defwin/c/wmain.c -> DefaultWinMain) which opens the visible
  * "Open Watcom Windows Application" default window instead of just running

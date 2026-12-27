@@ -81,7 +81,7 @@
 #include <io.h>
 
 
-/* ---- setupx interface (16-bit) ---------------------------------------- */
+/* setupx interface (16-bit) */
 
 typedef unsigned short  RETERR;           /* 16-bit int; OK == 0          */
 /* setupx handles are 32-bit VALUES even in 16-bit code: measured off
@@ -249,7 +249,7 @@ typedef RETERR (__far PASCAL *FN_DIOPENCLASSREGKEY)(HKEYSX __far *lphk,
  * description reads as. Keep in sync with TS98_9X.inf. */
 #define TS98_DEVICE_DESC "ts98 Virtual Network Adapter"
 
-/* ---- small helpers (small model; owned strings live in DGROUP) --------- */
+/* small helpers (small model; owned strings live in DGROUP) */
 
 static unsigned fstrlen_(char *s)
 {
@@ -274,7 +274,7 @@ static void fstrcpyNear(char *dst, char __far *src)
         ;
 }
 
-/* ---- logging -------------------------------------------------------------
+/* logging
  * Measured on the Win98 guest: _lopen returns -1 inside the VM while
  * open() succeeds; wvsprintf renders a NEAR pointer's %s as empty, so
  * vsprintf is used; a GPF'd process never closes its handle and FAT
@@ -316,7 +316,7 @@ static void logline(char *fmt, ...)
     _close(h);
 }
 
-/* ---- setupx resolution ---------------------------------------------------- */
+/* setupx resolution */
 
 static FN_DIINSTALLCLASS        pDiInstallClass;
 static FN_DICREATEDEVINFO       pDiCreateDeviceInfo;
@@ -523,7 +523,7 @@ static int findClassInstance(char *outName, int max)
     return 0;
 }
 
-/* ---- version gate ------------------------------------------------------
+/* version gate
  * Every DiCallClassInstaller run of this flow ADDS an adapter instance
  * (measured on the Win98 guest: 5 -> 7 -> 8 across repeated runs,
  * ending in "your computer only allows 6 instances of TCP/IP"). The gate
@@ -684,7 +684,7 @@ done:
     return same;
 }
 
-/* ---- the install ----------------------------------------------------------
+/* the install
  * Sequence per the DDK's IPNEW sample. Stages that hard-fail return 0;
  * the final DIF_INSTALLDEVICE is judged by the instance count and the
  * error range, not by its bare return code. */
@@ -898,7 +898,7 @@ static int findEnumNode(void)
     return found;
 }
 
-/* ---- the removal ----------------------------------------------------------
+/* the removal
  * IPNEW-shaped: the DIF_REMOVE target is a DEVICE_INFO rebuilt from the
  * engine's enumeration of the live node (findEnumNode), not a
  * hand-built one. The class-key DriverDesc walk (findClassInstance) is
@@ -1031,7 +1031,7 @@ static int cmdRemove(void)
     return found == 0;   /* cmdRemove: 1 = completed; WinMain inverts */
 }
 
-/* ---- command-line tokenizing ----------------------------------------------
+/* command-line tokenizing
  * Environment variables do NOT reach a 16-bit NE app launched from a
  * console (measured); configuration travels on the command
  * line handed to WinMain. A quoted token may contain spaces. */
