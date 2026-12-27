@@ -15,16 +15,17 @@
 // logic maps over 1:1.
 //
 // No collision audit: the target key IS the adapter's, named by its own
-// class key, so the wrong-key failure mode is structurally impossible. Live
-// apply (DhcpNotifyConfigChange) is deliberately absent: reboot applies
-// registry edits, and REBOOT REQUIRED stands on both platforms.
-// REBOOT REQUIRED verdict stands on both platforms.
+// class key, so the wrong-key failure mode is structurally impossible.
+// A registry edit alone is still not live -- NotifyLiveApply below is the
+// NT live-apply (the network applet's own mechanism); the 9x path keeps
+// the boot-time bind and its REBOOT REQUIRED verdict untouched.
 
 package netconf
 
 import (
 	"fmt"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -263,6 +264,62 @@ func (t *Target) ntSet(ip, mask string) error {
 			"ignores IPAddress and the adapter keeps its APIPA address instead of %s", t.KeyPath, ip)
 	}
 	return nil
+}
+
+// NotifyLiveApply asks the TCP/IP stack to re-read the interface's
+// configuration NOW instead of at the next boot: the undocumented
+// dhcpcsvc.dll entry the network applet itself calls (via netcfgx) to
+// make an IP change take effect without a reboot. Parameter shape per
+// the transcribed prototype (ReactOS reimplements it from the observed
+// contract; period dev write-ups agree): ServerName NULL for the local
+// machine, AdapterName = the interface GUID, NewIpAddress TRUE, IpIndex 0
+// (our single address), IP and mask in NETWORK byte order, DhcpAction 0
+// (don't modify -- ntSet already wrote EnableDHCP=0). Loaded at runtime
+// so the shared binary's import table carries nothing new for 9x; called
+// only from the IsNT() branch.
+func NotifyLiveApply(t *Target, ip, mask string) error {
+	dhcp := syscall.NewLazyDLL("dhcpcsvc.dll")
+	p := dhcp.NewProc("DhcpNotifyConfigChange")
+
+	ipn, err := ipv4ord(ip)
+	if err != nil {
+		return err
+	}
+	maskn, err := ipv4ord(mask)
+	if err != nil {
+		return err
+	}
+	wguid, err := syscall.UTF16PtrFromString(t.GUID)
+	if err != nil {
+		return err
+	}
+
+	r, _, e := syscall.SyscallN(p.Addr(),
+		0, /* ServerName: NULL */
+		uintptr(unsafe.Pointer(wguid)), 1 /* NewIpAddress */, 0 /* IpIndex */,
+		uintptr(ipn), uintptr(maskn), 0 /* DhcpAction: don't modify */)
+	if r != errorSuccess {
+		return fmt.Errorf("DhcpNotifyConfigChange(%s): %v", t.GUID, e)
+	}
+	return nil
+}
+
+// ipv4ord packs a dotted quad into the network-byte-order DWORD the API
+// takes -- the value inet_addr returns: first octet in the low byte.
+func ipv4ord(s string) (uint32, error) {
+	parts := strings.Split(strings.TrimSpace(s), ".")
+	if len(parts) != 4 {
+		return 0, fmt.Errorf("%q is not a dotted quad", s)
+	}
+	var v uint32
+	for i, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 || n > 255 {
+			return 0, fmt.Errorf("%q is not a dotted quad", s)
+		}
+		v |= uint32(n) << (8 * i)
+	}
+	return v, nil
 }
 
 // applyNT is Apply's NT body. No collision audit (see file header); the address

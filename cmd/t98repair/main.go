@@ -76,6 +76,37 @@ func getStatus() (st *apiStatus, ok bool) {
 	return st, true
 }
 
+// ---- NT live apply (2K/XP only; 9x keeps the boot-time bind) ------------------
+
+// liveApplyAndVerify notifies the stack that the interface configuration
+// changed -- the mechanism the network applet itself uses -- and then
+// checks the FACT: the stack holding the address. Returns true only on a
+// verified live apply; the caller keeps its existing REBOOT REQUIRED line
+// as the fallback. The success string must contain "NO reboot needed"
+// (the TS98WIN contract) and must NOT contain "adapter IP written" or
+// "LIVE stack does not hold it" (both of which win the grep and would
+// re-raise the modal).
+func liveApplyAndVerify(r *rep, t *netconf.Target, ip, mask string) bool {
+	if err := netconf.NotifyLiveApply(t, ip, mask); err != nil {
+		r.f("NT live apply: notify failed (%v) -- keeping the reboot flow", err)
+		return false
+	}
+	for i := 0; i < 5; i++ {
+		found, iface, mac, oerr := netconf.OnStack(ip)
+		if oerr != nil {
+			r.f("NT live apply: stack check failed (%v) -- keeping the reboot flow", oerr)
+			return false
+		}
+		if found {
+			r.f("NT live apply: the stack holds %s on %s (mac %s) right after the notify", ip, iface, mac)
+			return true
+		}
+		time.Sleep(time.Second)
+	}
+	r.f("NT live apply: notified, but the stack still does not hold %s", ip)
+	return false
+}
+
 // ---- reboot (ExitWindowsEx: the only shutdown API 9x has) --------------------
 
 func rebootNow(r *rep) {
@@ -166,7 +197,11 @@ func main() {
 			r.f("and the live stack has it on %s (mac %s) -- nothing to write, NO reboot needed",
 				iface, mac)
 		default:
-			r.f("but the LIVE stack does not hold it -- the value was written without a reboot since, and Windows binds this only at boot. REBOOT REQUIRED.")
+			if netconf.IsNT() && liveApplyAndVerify(r, t, nodeIP, adapterMask) {
+				r.f("the stale binding is gone and nothing else needs writing -- NO reboot needed")
+			} else {
+				r.f("but the LIVE stack does not hold it -- the value was written without a reboot since, and Windows binds this only at boot. REBOOT REQUIRED.")
+			}
 		}
 		finish(r, 0)
 	}
@@ -188,7 +223,11 @@ func main() {
 			finish(r, 1)
 		}
 	}
-	r.f("adapter IP written. Windows binds this only at boot: REBOOT REQUIRED.")
+	if netconf.IsNT() && liveApplyAndVerify(r, t, nodeIP, adapterMask) {
+		r.f("the address is live on the stack -- NO reboot needed")
+	} else {
+		r.f("adapter IP written. Windows binds this only at boot: REBOOT REQUIRED.")
+	}
 	if *doReboot {
 		rebootNow(r)
 	} else {
