@@ -5208,6 +5208,7 @@ static void menu_draw(LPDRAWITEMSTRUCT di)
      * 2026-12-23); the IP line stays regular */
     {
         HFONT hf = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        HGDIOBJ ob;
         if (di->itemID == IDT_STATUS || di->itemID == IDT_STATE) {
             static HFONT mb = NULL;   /* built once; the menu can open before
                                        * the main window has g_fontBold */
@@ -5219,11 +5220,18 @@ static void menu_draw(LPDRAWITEMSTRUCT di)
             }
             hf = mb;
         }
-        SelectObject(di->hDC, hf);
+        ob = SelectObject(di->hDC, hf);
+        r = di->rcItem;
+        r.left += MENU_TEXT_INDENT();
+        DrawTextA(di->hDC, txt, -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        /* The MSDN owner-draw rule: restore every GDI object selected into
+         * the menu item's DC. Leaving the bold status font selected leaks
+         * into the menu's system-drawn items below it (human-reported
+         * 2026-12-27: the whole signed-out tray menu rendered bold until
+         * hover repainted each item; signed-in masked it because the IP
+         * line's regular font was the last one selected). */
+        SelectObject(di->hDC, ob);
     }
-    r = di->rcItem;
-    r.left += MENU_TEXT_INDENT();
-    DrawTextA(di->hDC, txt, -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 }
 
 /* g98#120: stale adapter IP -- detect, repair, ask to reboot.
