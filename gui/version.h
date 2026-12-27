@@ -6,12 +6,13 @@
 // human says "deploy" — a re-deploy to install media. It never moves on
 // commit, push, or a feature landing. The number surfaces in the About page.
 //
-// Current decree: 1.0.0 build 22 (deploy order 2026-12-23; first deploy
-// carrying the DDK-rewritten 9x INF and the scrubbed notices; full fresh
-// install verified end-to-end on ts98-dev the same day).
+// Current decree: 1.0.0 build 23 (deploy order 2026-12-27; release-candidate
+// pass -- installer gate on the quit helper's verdict, NT live-apply for
+// adapter IP changes (no reboot on 2K), TS98DRVN install/remove fixes, ARPP
+// DisplayIcon, NT restart-privilege fix; win2k tire-kicking in progress).
 #ifndef TS98_VERSION_H
 #define TS98_VERSION "1.0.0"
-#define TS98_BUILD   "22"
+#define TS98_BUILD   "23"
 
 /* The upstream Tailscale release this fork is pinned to (cmd/WIN9X.md in
  * tailscale-98 is authoritative). Update by hand when the pin moves. */
