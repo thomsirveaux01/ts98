@@ -111,21 +111,17 @@ typedef unsigned long   HKEYSX;           /* setupx registry handle        */
  * re-enumeration. */
 #define DIF_REMOVE        0x00000005
 
-/* DIF_REMOVE's class install parameters. The 98 DDK's own IPNEW sample
- * (src\net\ipnew\IPNDI.CPP, RemoveDevice) passes them; WITHOUT the
- * struct the Net class installer accepts DIF_REMOVE (RET_OK) and
- * removes NOTHING -- measured on ts98-dev 2026-12-26: class key 0004,
- * Enum\Root\Net\0003 and the Device Manager entry all intact after a
- * "successful" remove. Layout and flags transcribed from the DDK's
- * SETUPX.H (inc\win98\inc16): UINT cbSize; DWORD dwFlags;
- * DWORD dwConfigID. DI_REMOVEDEVICE_GLOBAL = 0x1 (the sample's flag).
- * 16-bit UINT is 2 bytes, so sizeof here may be 10 where a 32-bit
- * build says 12; if NetDI disagrees the call answers
- * ERR_DI_BAD_REMOVEDEVICE_PARAMS and the log shows it -- measure
- * before guessing. The pointer must be FAR: the class installer is
- * another module. The struct is declared __far, so &g_removeParams is
- * a proper selector:offset pair -- the same cross-module rule as every
- * far function pointer in this file. */
+/* DIF_REMOVE's class install parameters, per the 98 DDK's IPNEW sample
+ * (src\net\ipnew\IPNDI.CPP, RemoveDevice): cbSize, dwFlags,
+ * dwConfigID -- layout verified against the DDK's own inc16 SETUPX.H
+ * (recovered 2026-12-26). 16-bit UINT is 2 bytes, so sizeof is 10; a
+ * wrong size would answer ERR_DI_BAD_REMOVEDEVICE_PARAMS, which the
+ * log never showed. NECESSARY BUT NOT SUFFICIENT, measured on ts98-dev
+ * 2026-12-26: with the params AND a hand-built DEVICE_INFO the call
+ * still returned RET_OK and removed nothing -- the target struct's
+ * contents (see findEnumNode) are what NetDI actually acts on. The
+ * pointer must be FAR: the class installer is another module, so
+ * &g_removeParams (declared __far) is a proper selector:offset pair. */
 typedef struct _REMOVEDEVICE_PARAMS {
     unsigned short  cbSize;
     unsigned long   dwFlags;
@@ -853,11 +849,60 @@ static int cmdInstall(char __far *szInf, char *szSrc)
     return 1;
 }
 
+/* The enumerated node's own fields -- what IPNEW's RemoveDevice feeds
+ * DIF_REMOVE. Measured on ts98-dev 2026-12-26: a hand-built DEVICE_INFO
+ * (desc NULL, dnDevnode 0, Class-path subkey, +DI_QUIETINSTALL) made
+ * NetDI answer DIF_REMOVE with RET_OK and remove NOTHING (instance,
+ * Enum node, and NetTrans bindings all intact after the call). The
+ * sample builds its target from the engine's OWN enumeration instead:
+ * DiGetClassDevs, match the node, then DiCreateDeviceInfo from the
+ * matched entry's description, dnDevnode, hRegKey, ENUM-branch
+ * szRegSubkey, class name, and hwndParent (98 DDK SRC\NET\IPNEW,
+ * IPNDI.CPP RemoveDevice + GetDeviceInfo; SETUPX.H documents
+ * szRegSubkey as rooted "usually some place in the \\ENUM branch" and
+ * dnDevnode as the DevNode address). Same match rule as
+ * adapterInstalled: the INF's device description. */
+static char g_rmDesc[LINE_LEN_];
+static char __far g_rmSubkey[MAX_DEVNODE_ID_];
+static char __far g_rmClass[MAX_CLASS_NAME_];
+static unsigned long g_rmDevnode;
+static unsigned long g_rmHKey;
+static unsigned short g_rmHwnd;
+
+/* 1 = found and copied, 0 = no matching node, -1 = list unreadable. */
+static int findEnumNode(void)
+{
+    DEVICE_INFO __far *lp = NULL;
+    DEVICE_INFO __far *cur;
+    char __far szNet[8];
+    char desc[LINE_LEN_];
+    int found = 0;
+
+    fstrcpyFar(szNet, "Net");
+    if (pDiGetClassDevs(&lp, szNet, 0, 0) != RET_OK)
+        return -1;
+    for (cur = lp; cur != NULL; cur = cur->lpNextDi) {
+        fstrcpyNear(desc, cur->szDescription);
+        if (descicmp(desc, TS98_DEVICE_DESC) == 0) {
+            fstrcpyNear(g_rmDesc, cur->szDescription);
+            fstrcpyFar(g_rmSubkey, cur->szRegSubkey);
+            fstrcpyFar(g_rmClass, cur->szClassName);
+            g_rmDevnode = cur->dnDevnode;
+            g_rmHKey = (unsigned long)cur->hRegKey;
+            g_rmHwnd = cur->hwndParent;
+            found = 1;
+            break;
+        }
+    }
+    pDiDestroyDeviceInfoList(lp);
+    return found;
+}
+
 /* ---- the removal ----------------------------------------------------------
- * Mirrors the install: same DEVICE_INFO construction and quiet flag with
- * the removal function code instead of DIF_INSTALLDEVICE. The adapter is
- * looked up by its class-key DriverDesc and the instance key it names is
- * what lpdi points at.
+ * IPNEW-shaped: the DIF_REMOVE target is a DEVICE_INFO rebuilt from the
+ * engine's enumeration of the live node (findEnumNode), not a
+ * hand-built one. The class-key DriverDesc walk (findClassInstance) is
+ * kept only as a log breadcrumb.
  *
  * "Everything the install created", in order:
  *   1. the adapter instance (class key + its Enum node): the engine
@@ -905,9 +950,22 @@ static int cmdRemove(void)
         return 0;
     }
 
-    r = pDiCreateDeviceInfo(&lpdi, NULL, 0, 0,
-            NULL, (char __far *)"Net", 0);
-    logline("remove: DiCreateDeviceInfo(Net) -> %lu", (unsigned long)r);
+    {
+        int ef = findEnumNode();
+        char subNear[MAX_DEVNODE_ID_];
+
+        logline("remove: enum node -> %d", ef);
+        if (ef <= 0) {
+            logline("remove: no enumerated node -- cannot target");
+            return 0;
+        }
+        fstrcpyNear(subNear, g_rmSubkey);
+        logline("remove: enum node devnode=%08lX hkey=%08lX subkey=[%s]",
+                g_rmDevnode, g_rmHKey, subNear);
+        r = pDiCreateDeviceInfo(&lpdi, g_rmDesc, (long)g_rmDevnode,
+                g_rmHKey, g_rmSubkey, g_rmClass, g_rmHwnd);
+    }
+    logline("remove: DiCreateDeviceInfo -> %lu", (unsigned long)r);
     if (r != RET_OK || lpdi == NULL)
         return 0;
     if ((unsigned)lpdi->cbSize != sizeof(DEVICE_INFO)) {
@@ -916,15 +974,8 @@ static int cmdRemove(void)
                 (unsigned)lpdi->cbSize, (unsigned)sizeof(DEVICE_INFO));
         return 0;
     }
-    {
-        char sub[280];
-
-        lpdi->hRegKey = HKLMSX;
-        sprintf(sub, "System\\CurrentControlSet\\Services\\Class\\Net\\%s",
-                instName);
-        fstrcpyFar(lpdi->szRegSubkey, sub);
-    }
-    lpdi->Flags |= DI_QUIETINSTALL;
+    /* No flag surgery here: IPNEW's RemoveDevice sets none (the
+     * hand-built DI_QUIETINSTALL variant measured as a silent no-op). */
     /* The params struct is what makes NetDI actually remove (see the
      * type's header note). Static and __far: &g_removeParams is then a
      * selector:offset pair the class installer can dereference. */
@@ -960,7 +1011,14 @@ static int cmdRemove(void)
     logline("remove: net instances after=%d nettrans after=%d",
             after, ntAfter);
 
-    /* Files, not registry -- ours to unlink. */
+    /* Files, not registry -- ours to unlink, and ONLY once the instance
+     * is actually gone: deleting them after a failed remove (measured
+     * ts98-dev 2026-12-26) leaves a registered adapter whose driver
+     * image no longer exists -- worse than the stranded original. */
+    if (found != 0) {
+        logline("remove: adapter still present -- keeping files");
+        return 0;
+    }
     if (unlink("C:\\WINDOWS\\SYSTEM\\TS98MIN.SYS") == 0)
         logline("remove: deleted C:\\WINDOWS\\SYSTEM\\TS98MIN.SYS");
     else
