@@ -64,7 +64,6 @@ BrandingText "TS98 1.0.0"
 Var DeskChk
 Var StartChk
 Var DrvResult
-Var AppRunning
 Var QuitResult
 Var IsNT
 Var SweepOk
@@ -106,24 +105,22 @@ Function OptionsPageLeave
     ${EndIf}
 FunctionEnd
 
-/* The running-app check body lives in checkapprunning.nsh and is
- * included twice: NSIS splits install/uninstall call contexts by
- * function-name prefix, so each side needs its own copy. */
-!define CHKFN un.CheckAppRunning
-!include "checkapprunning.nsh"
-!undef CHKFN
-!define CHKFN CheckAppRunning
-!include "checkapprunning.nsh"
-!undef CHKFN
+/* There is no NSIS-side running-app check any more: the quit helper's
+ * exit code is the verdict on both paths (see the install gate). The
+ * old process walk (checkapprunning.nsh, deleted 2026-12-27) misfired
+ * on every platform it ran on: false positive with nothing running
+ * (ts98-dev 2026-12-23), false negative against a LIVE daemon+GUI
+ * (ts98-dev 2026-12-26 -- the copy engine then died on the running
+ * image's file lock), and an NT false positive on win2k-ts98
+ * 2026-12-27 (its breadcrumb named lsass.exe as the match while the
+ * helper's C walk, run seconds earlier on the same guest, correctly
+ * found no TS98 process; exit 0). The helper does the detection in C
+ * with the pattern t98kill proved on ts98-dev; its exit code is what
+ * the uninstaller has always used. */
 
 Section "TS98"
-    /* g98#134 follow-up (measured on ts98-dev 2026-12-26): the install
-     * path used to rely on the process walk plus a manual prompt, and
-     * the walk false-negative'd against a LIVE daemon+GUI (autostarted
-     * at login) -- the copy then hit the running image's lock and died
-     * on the copy engine's file-in-use dialog. The uninstaller already
-     * runs the quit helper first; the installer does too now,
-     * unconditionally -- with nothing running the helper exits at once
+    /* Helper-first (g98#134): the installer ALWAYS runs TS98QUIT.EXE
+     * before any copy -- with nothing running the helper exits at once
      * (post_shutdown's connect just fails, the walk finds nothing). */
     SetOutPath "$WINDIR"
     File "/oname=TS98QUIT.EXE" "ts98quit.exe"
@@ -136,24 +133,33 @@ Section "TS98"
     FileClose $2
   iqhlog_skip:
     Delete "$WINDIR\TS98QUIT.EXE"
-    ; Refuse to install over a running copy (see header note).
-install_gate_top:
-    Call CheckAppRunning
-    ; StrCmp a b jump_equal jump_notequal (Docs flowcontrol). A running
-    ; app MUST take the prompt; two earlier builds had this backwards
-    ; and prompted precisely when nothing was running (the reported
-    ; false positive, measured on ts98-dev 2026-12-26).
-    StrCmp $AppRunning "1" install_gate_prompt install_gate_done
+    ; Refuse to install over a running copy: the helper's exit code is
+    ; the verdict (0 = both TS98 processes gone, per its own walk).
+    StrCmp $QuitResult "0" install_gate_done install_gate_prompt
 install_gate_prompt:
     ; NSIS 2's MessageBox does NOT set $0 -- it jumps to the label named
     ; after the button id (Docs flowcontrol: "[return_check jumpto]").
     ; Reading $0 here compared a stale value and looped forever.
-    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "TS98 is still running.$\r$\n$\r$\n$\r$\nExit TS98 (tray icon, then Exit) and click OK to continue, or Cancel to abort the install.$\r$\n$\r$\nIf no TS98 tray icon is visible, a TS98 process may still be running in the background -- restart the computer and run this installer again." /SD IDCANCEL IDOK install_gate_top IDCANCEL install_gate_abort
+    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "The TS98 quit helper could not stop the running TS98 (exit $QuitResult).$\r$\n$\r$\nClick OK to try again, or Cancel to abort the install.$\r$\n$\r$\nIf no TS98 tray icon is visible, a TS98 process may still be running in the background -- restart the computer and run this installer again." /SD IDCANCEL IDOK install_gate_retry IDCANCEL install_gate_abort
 install_gate_abort:
     ; Quit, not Abort: Abort lands on the final page, which NSIS 2
     ; titles "Completed" even for an aborted section -- it read as a
     ; successful install (observed 2026-12-26).
     Quit
+install_gate_retry:
+    ; Re-run the helper: the path above already deleted it.
+    SetOutPath "$WINDIR"
+    File "/oname=TS98QUIT.EXE" "ts98quit.exe"
+    ExecWait '"$WINDIR\TS98QUIT.EXE"' $QuitResult
+    ClearErrors
+    FileOpen $2 "$WINDIR\TS98SETUP.LOG" a
+    IfErrors iqhlog2_skip
+    FileSeek $2 0 END
+    FileWrite $2 "install quit helper retry: exit=$QuitResult$\r$\n"
+    FileClose $2
+  iqhlog2_skip:
+    Delete "$WINDIR\TS98QUIT.EXE"
+    StrCmp $QuitResult "0" install_gate_done install_gate_abort
 install_gate_done:
     ; The app's Exit asks the daemon to stop; give it a moment to release
     ; TS98.EXE before the copy reaches it.
