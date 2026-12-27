@@ -470,6 +470,6 @@ uninstall_end:
   uninstall_9x_msg:
     ; The one manual step 1.0 leaves to the human on 9x.
     MessageBox MB_OK \
-        "TS98 is uninstalled.$\r$\n$\r$\nThe TS98 Virtual Network Adapter is still installed on this computer.$\r$\n$\r$\nTo remove it, open System in the Control Panel, click the Device Manager tab, select TS98 Virtual Network Adapter, click Remove, and then restart the computer."
+        "TS98 is uninstalled, but the virtual network adapter is still installed on your computer.$\r$\n$\r$\nPlease use the Device Manager tab in the System Control Panel to remove it manually."
   uninstall_done:
 SectionEnd
