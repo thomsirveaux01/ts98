@@ -8,8 +8,6 @@
 # WHAT SHIPS. One driver pair in a DRIVER\ subfolder plus four EXEs and
 # two notices:
 #
-#   INSTALL.BAT    stages everything to C:\Program Files\TS98 (from
-#                  scripts/guest/INSTALLD.BAT); no interactive setup runs
 #   TS98.EXE       the node: tailscale-98 fork cmd/tailscaled, --tun=ts98
 #   TS98WIN.EXE    the app: tray + main window + first-run wizard
 #   TS98CLI.EXE    tailscale CLI for the daemon
@@ -82,12 +80,9 @@ mkdir -p "$MEDIA/DRIVER/Win2K"
   && cp "$REPO/scripts/notices-3rdparty.txt" "$MEDIA/3RDPARTY.TXT" \
   || die "missing scripts/notices-3rdparty.txt"
 
-# INSTALL.BAT is the media installer, renamed for the media.
-sed 's/\r$//' "$REPO/scripts/guest/INSTALLD.BAT" | sed 's/$/\r/' > "$MEDIA/INSTALL.BAT"
-
-# No README on the media: the install steps live in
-# INSTALL.BAT's own output; the old file had grown into a build-history
-# archive that belonged nowhere.
+# No INSTALL.BAT and no README on the media: setup.exe is the install
+# path (human 2026-12-28); the manual-staging script and the build-history
+# README both belonged nowhere.
 
 say "media written to $MEDIA:"
 ls -laR "$MEDIA" | sed -n '1,40p'
