@@ -6,13 +6,12 @@
 // human says "deploy" — a re-deploy to install media. It never moves on
 // commit, push, or a feature landing. The number surfaces in the About page.
 //
-// Current decree: 1.0.0 build 23 (deploy order; release-candidate
-// pass -- installer gate on the quit helper's verdict, NT live-apply for
-// adapter IP changes (no reboot on 2K), TS98DRVN install/remove fixes, ARPP
-// DisplayIcon, NT restart-privilege fix; win2k tire-kicking in progress).
+// Current decree: 1.0.0 build 24 (deploy order; g98#138 -- driver TX ring
+// 8->32 slots (tag TSH9, daemon and driver ship as a pair) and the daemon
+// no longer advertises unspecified endpoints).
 #ifndef TS98_VERSION_H
 #define TS98_VERSION "1.0.0"
-#define TS98_BUILD   "23"
+#define TS98_BUILD   "24"
 
 /* The upstream Tailscale release this fork is pinned to (cmd/WIN9X.md in
  * tailscale-98 is authoritative). Update by hand when the pin moves. */
