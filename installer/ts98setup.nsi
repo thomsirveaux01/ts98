@@ -300,9 +300,13 @@ install_gate_done:
      * .onInstSuccess is the wrong hook for it: on NSIS 2.51 it only
      * runs once the final page's Close button is hit (measured on
      * the Win98 guest, seen twice by the human -- the offer did
-     * not appear at the end of the install). A fresh adapter needs a
-     * restart; an update-in-place usually does too (the miniport is
-     * loaded at boot). */
+     * not appear at the end of the install). 9x needs the offer: a
+     * fresh adapter loads at boot, and an update-in-place usually does
+     * too. NT skips it (g98#137): PnP starts the devnode when the
+     * install finishes, so there is no pending reboot to ask about. */
+    StrCmp $IsNT "" sect_reboot_offer
+    Goto sect_done
+  sect_reboot_offer:
     MessageBox MB_YESNO|MB_ICONQUESTION \
         "TS98 is installed.$\r$\n$\r$\nRestart now to finish activating the virtual network adapter?" \
         /SD IDYES IDYES sect_reboot
