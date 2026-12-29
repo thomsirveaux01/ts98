@@ -2942,6 +2942,7 @@ static HWND   g_hSuUrl = NULL, g_hSuKey = NULL, g_hSuStat = NULL;
 static HWND   g_hSuP1[4], g_hSuP2[9];   /* P1[3] is the welcome image (g98#121) */
 static HWND   g_hSuNameEdit = NULL;   /* g98#115: node-name field (auth page) */
 static char   g_suNameLast[64] = "";  /* g98#127: last hostname value sent to the daemon */
+static int    g_suDaemonUp = 0;       /* g98#140: a /status poll has succeeded — the daemon can take the rename */
 /* g98#113: page 3 — the options page shown after auth succeeds: autostart
  * checkbox, Taildrop-accept checkbox, the "change later in Settings" note,
  * Finish. Created hidden; su_show_page3 initializes and shows. */
@@ -3366,11 +3367,24 @@ static void su_apply_nodename(void)
      * daemon BEFORE the browser approval instead of only after it (the old
      * post-Running call is why the console kept the machine name until the
      * user had already authenticated --). */
+    /* g98#140: wait for the daemon to answer /status once — measured on win2k,
+     * both renames fired while the daemon still refused connections and the
+     * dedupe below then blocked every retry, so the name never landed. */
+    if (!g_suDaemonUp) return;
     if (!strcmp(want, g_suNameLast)) return;       /* this value already sent */
 
     DeleteFileA(NAMEOUT_F);
-    hf = CreateFileA(NAMEOUT_F, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
-                     FILE_ATTRIBUTE_NORMAL, NULL);
+    /* g98#140: bInheritHandle so the CLI's stdout actually reaches this file —
+     * on NT a plain CreateFileA handle is not inheritable and T98NAME.OUT
+     * stayed 0 bytes, hiding every failure (9x inherits everything anyway). */
+    {
+        SECURITY_ATTRIBUTES sa;
+        sa.nLength = sizeof(sa);
+        sa.lpSecurityDescriptor = NULL;
+        sa.bInheritHandle = TRUE;
+        hf = CreateFileA(NAMEOUT_F, GENERIC_WRITE, 0, &sa, CREATE_ALWAYS,
+                         FILE_ATTRIBUTE_NORMAL, NULL);
+    }
     if (hf == INVALID_HANDLE_VALUE) {
         blog("setup: name apply: cannot open name-out err=%lu", (unsigned long)GetLastError());
         return;
@@ -3567,6 +3581,7 @@ static LRESULT CALLBACK setup_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 return 0;
             }
             g_suDeadTicks = 0;
+            g_suDaemonUp = 1;   /* g98#140: daemon reachable — renames may fire */
             blog("setup tick: status resp %lu bytes", (unsigned long)strlen(resp));
             /* First tick with the daemon up: request the login so the
              * control plane issues the auth URL - the same call the old T98SETUP's
