@@ -12,8 +12,7 @@ that mistake has already been made once here.
 | **tailscale.com** | BSD 3-Clause | Copyright (c) 2020 Tailscale Inc & contributors | Forked (`tailscale-98`, pinned v1.106.7). Our Win9x patches are derivative works and **stay BSD-3**. The shipped node binary is built from that fork, so its BSD notice travels with it. |
 | **`golang.org/x/sys`** | BSD 3-Clause | Copyright 2009 The Go Authors | Forked (`x-sys-98`). Stays BSD-3. This repo's own code links it. |
 | **`wireguard-go`** | MIT | (standard MIT) | Forked (`wireguard-go-98`). Stays MIT. Used by the tailscale-98 fork, not by this module directly. |
-| **I217-LM_W98** | GPL-2.0-or-later | sdz-mods | **Reference only, never linked.** Any code we derive from it ships **separately under GPL**, not in this tree. |
-| **This repository's own code** | MIT | Andrew Cunningham | `cmd/t98setup`, `tray/`, `internal/`, `probe/`, `scripts/`. |
+| **This repository's own code** | MIT | Andrew Cunningham | `cmd/t98repair`, `tray/`, `internal/`, `probe/`, `scripts/`. |
 
 ## Consequences worth stating plainly
 
@@ -23,11 +22,13 @@ that mistake has already been made once here.
   `tailscale.com`; that does not relicense this repository's source, it means
   the BSD notice must travel with the *binary* distribution. That is what this
   file is for.
-- **We ship no third-party driver.** The shipped adapter is our NDIS 5.0
-  miniport (`docs/20` §10), which lives in the separate private repo
-  `ts98-driver` and **not in this tree**; that tree has **no licence chosen**
-  and stays out of this MIT repo until that is decided. Two obligations stay
-  on the record because they are easy to conflate:
+- **The shipped driver is entirely ours.** The adapter is our NDIS 5.0
+  miniport (`docs/20` §10) in the separate `ts98-driver` repo -- rewritten
+  from the 98 DDK samples with every third-party reference name scrubbed
+  (g98#131), MIT (LICENSE added 2026-12-27, human decision), repo private
+  until the human flips it. It ships inside the installer's DRIVER folder,
+  not from this tree. Two obligations stay on the record because they are
+  easy to conflate:
   - *Reading* Apache-2.0 or GPL source and citing it → fine, no obligation.
   - *Deriving* from GPL source → that code ships **separately under GPL**.
     Nothing GPL-licensed goes into this MIT tree.
