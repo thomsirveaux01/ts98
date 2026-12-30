@@ -203,6 +203,8 @@ static HWND   g_hMain = NULL; /* the main window (g98#69): lives in THIS process
 static int   g_pending = 0;   /* we spawned the node; it is not online yet */
 static int   g_daemon = 0;    /* the status endpoint answered recently: the
                                * daemon process is up (maybe not Running) */
+static int   g_pollfails = 0; /* consecutive /status polls without a usable
+                               * answer; one breadcrumb per streak (below) */
 static UINT  g_msgTaskbar = 0; /* RegisterWindowMessageA("TaskbarCreated") */
 
 /* Drain a connected socket into buf (caller must have buf[0]=0) under a real
@@ -244,11 +246,11 @@ static int poll_status(void)
     struct sockaddr_in sa;
     static char buf[9216];
     int result = 0, timedout = 0, total;
-    char *self, *on;
+    char *self, *on, *pe;
 
     buf[0] = 0;
     s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) { blog("poll: socket failed"); return -1; }
+    if (s == INVALID_SOCKET) { blog("poll: socket failed"); g_daemon = 0; return -1; }
 
     memset(&sa, 0, sizeof(sa));
     sa.sin_family = AF_INET;
@@ -271,10 +273,13 @@ static int poll_status(void)
      * body (measured on the Win98 guest, node up, tray stuck at state=0) */
     total = sock_read(s, buf, (int)sizeof(buf), 2000, &timedout);
     closesocket(s);
-    if (total <= 0) return 0;
+    /* one breadcrumb per failed streak: a tray stuck on the wrong state can
+     * then be matched against the log without per-poll noise */
+    if (total <= 0) { if (++g_pollfails == 1) blog("poll: no response"); return 0; }
     buf[total] = 0;
 
-    if (!strstr(buf, " 200 ")) return 0;
+    if (!strstr(buf, " 200 ")) { if (++g_pollfails == 1) blog("poll: bad status"); return 0; }
+    g_pollfails = 0;
     {   /* the backendState string (g98#102 setup classification) */
         char *bs = strstr(buf, "\"backendState\":\"");
         if (bs) {
@@ -297,15 +302,16 @@ static int poll_status(void)
     }
     self = strstr(buf, "\"self\"");
     if (!self) return 0;
+    pe = strstr(buf, "\"peers\"");
     on = strstr(self, "\"online\":true");
-    if (on && on - self < 300) result = 1;
+    /* Scan for self.online only up to the "peers" key: self's variable-length
+     * fields can push "online" arbitrarily far from "self", and a fixed byte
+     * window then read a healthy daemon as disconnected forever. */
+    if (on && (!pe || on < pe)) result = 1;
     /* exit-node flag (g98#80): the SELECTED exit node carries "exitNode":true
      * in a peer entry. Stale values do not matter: the icon only consults
      * g_exit while connected. */
-    {
-        char *pe = strstr(buf, "\"peers\"");
-        g_exit = (pe != NULL) && (strstr(pe, "\"exitNode\":true") != NULL);
-    }
+    g_exit = (pe != NULL) && (strstr(pe, "\"exitNode\":true") != NULL);
     /* the node's own tailnet IPv4: first entry of self.ips */
     {
         char *ips = strstr(self, "\"ips\":[\"");
