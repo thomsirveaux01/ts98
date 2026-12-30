@@ -6,11 +6,11 @@
 // human says "deploy" — a re-deploy to install media. It never moves on
 // commit, push, or a feature landing. The number surfaces in the About page.
 //
-// Current decree: 1.0.0 build 27 (deploy order: bulk ring drain daemon +
-// driver 1.0.0.3, 64-slot ring and READ_FRAME_BATCH).
+// Current decree: 1.0.0 build 28 (deploy order: auth-key-stdin CLI +
+// tray online-scan fix).
 #ifndef TS98_VERSION_H
 #define TS98_VERSION "1.0.0"
-#define TS98_BUILD   "27"
+#define TS98_BUILD   "28"
 
 /* The upstream Tailscale release this fork is pinned to (cmd/WIN9X.md in
  * tailscale-98 is authoritative). Update by hand when the pin moves. */
