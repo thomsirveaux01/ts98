@@ -2922,8 +2922,9 @@ static void show_auth_wait(void)
  * Running the dialog closes and the main window opens -- the completion
  * signal. Same routing covers re-auth after wipe or logout.
  *
- * Auth-key submission runs TS98CLI up --authkey=<key> hidden (SW_HIDE +
- * CREATE_NEW_CONSOLE) with output into Logs\T98AUTHK.OUT; its first line
+ * Auth-key submission runs TS98CLI up --auth-key=- hidden (SW_HIDE +
+ * CREATE_NEW_CONSOLE) with the key on stdin (g98#144: never argv, which an
+ * NT command line exposes) and output into Logs\T98AUTHK.OUT; its first line
  * becomes the status text. No process-handle waits: /status is the honest
  * source. */
 #define KEYOUT_F INSTALL_DIR "\\Logs\\T98AUTHK.OUT"
@@ -3018,26 +3019,44 @@ static void su_submit_key(HWND hwnd)
         su_status("Could not open the key-result file.");
         return;
     }
+    HANDLE hKeyRead = NULL, hKeyWrite = NULL;
+    if (!CreatePipe(&hKeyRead, &hKeyWrite, NULL, 0)) {
+        DWORD e = GetLastError();
+        CloseHandle(hf);
+        blog("setup: key pipe failed err=%lu", (unsigned long)e);
+        su_status("Could not prepare the auth-key channel.");
+        return;
+    }
+    SetHandleInformation(hKeyRead, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
+    si.hStdInput  = hKeyRead;
     si.hStdOutput = hf;
     si.hStdError  = hf;
     memset(&pi, 0, sizeof(pi));
-    /* The key is a tskey-... token: no spaces, so no quoting games. The
+    /* g98#144: the key rides stdin, not argv -- an NT command line is
+     * readable by other processes and this one carries a secret. The
      * program path is quoted for the space in the install directory. */
-    wsprintfA(args, "\"%s\" up --authkey=%s", CLI_EXE, key);
+    wsprintfA(args, "\"%s\" up --auth-key=-", CLI_EXE);
     if (!CreateProcessA(CLI_EXE, args, NULL, NULL, TRUE, CREATE_NEW_CONSOLE,
                         NULL, INSTALL_DIR, &si, &pi)) {
         DWORD e = GetLastError();
         CloseHandle(hf);
+        CloseHandle(hKeyRead);
+        CloseHandle(hKeyWrite);
         blog("setup: TS98CLI spawn failed err=%lu", (unsigned long)e);
         su_status("Could not start TS98CLI - is it installed?");
         return;
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);   /* never waited on; the timer reads the file */
+    CloseHandle(hKeyRead);      /* the child inherited its own duplicate */
+    DWORD written = 0;
+    WriteFile(hKeyWrite, key, (DWORD)strlen(key), &written, NULL);
+    CloseHandle(hKeyWrite);     /* EOF for the child; a failed write is the
+                                 * wizard timer's problem, not ours */
     CloseHandle(hf);            /* the child inherited its own duplicate */
     g_suKeyPending = 1;
     g_suKeyAt = GetTickCount();
