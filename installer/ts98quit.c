@@ -29,8 +29,8 @@
  * launches `TS98QUIT.EXE reboot <its own pid>` at the moment the
  * restart is requested, then exits immediately; this mode never
  * creates a window (nothing to deny the broadcast), waits on the
- * installer's process handle (g98#134 phase 1: the old fixed 3 s
- * sleep only worked if the installer happened to exit that fast --
+ * installer's process handle (g98#134: the old fixed 3 s sleep only
+ * worked if the installer happened to exit that fast --
  * with the offer at the end of the install section the window sat
  * on the Completed page for as long as the user liked, and the
  * reboot never fired), then calls ExitWindowsEx(EWX_REBOOT, 0) -- KB

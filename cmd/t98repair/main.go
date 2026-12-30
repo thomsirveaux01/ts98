@@ -3,9 +3,9 @@
 
 //go:build windows
 
-// Command t98repair: the adapter-address repair tool (trimmed from t98setup
-// in g98#123; the wizard owns auth and naming now). ONE job: read the node's
-// tailnet IPv4 from the daemon's 41112 status endpoint, give the ts98 adapter
+// Command t98repair: the adapter-address repair tool (the first-run wizard
+// owns auth and naming). ONE job: read the node's tailnet IPv4 from the
+// daemon's 41112 status endpoint, give the ts98 adapter
 // that address with a /10 mask through netconf.Apply (-force writes past the
 // "already holds" refusal, which on this machine means our own stale address),
 // and report -- a written address ends with REBOOT REQUIRED because 9x binds
@@ -159,8 +159,8 @@ func main() {
 	r.f("%s", q.Status())
 
 	// The daemon must be up: this tool repairs an address the node already
-	// holds; there is nothing to repair against a dead daemon, and (unlike
-	// the old t98setup) spawning one is not this tool's job any more.
+	// holds; there is nothing to repair against a dead daemon, and spawning
+	// one is not this tool's job.
 	st, ok := getStatus()
 	if !ok {
 		r.f("ERROR daemon not answering on %s -- nothing to repair against", apiBase)

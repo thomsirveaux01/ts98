@@ -114,12 +114,11 @@ type WndProc func(hwnd HWND, msg uint32, wParam, lParam uintptr) uintptr
 // ---- message ids and constants ---------------------------------------------
 
 const (
-	// WS_OVERLAPPED is ZERO: an "overlapped" window is just a top-level window
-	// that is not WS_POPUP. The composite style people usually want -- border,
-	// caption, sysmenu, sizing frame, min and max buttons -- is
-	// WS_OVERLAPPEDWINDOW. The value 0x00CF0000 that used to sit under the name
-	// WS_OVERLAPPED was WS_OVERLAPPEDWINDOW, and 0 is the real WS_OVERLAPPED.
-	// Values from the CreateWindowExW style table on MS Learn.
+	// WS_OVERLAPPED is ZERO: an "overlapped" window is a top-level window
+	// that is not WS_POPUP; the composite style people usually want (border,
+	// caption, sysmenu, sizing frame, min and max buttons) is
+	// WS_OVERLAPPEDWINDOW. Values from the CreateWindowExW style table on
+	// MS Learn.
 	WS_OVERLAPPED       = uint32(0x00000000)
 	WS_OVERLAPPEDWINDOW = uint32(0x00CF0000)
 
@@ -163,11 +162,10 @@ const (
 	// uint32 because 0x80000000 does not fit in a signed int32.
 	CW_USEDEFAULT = uint32(0x80000000)
 
-	// System colour indices for SysColorBrush. Using these rather than
+	// System colour indices for SysColorBrush -- using these rather than
 	// hard-coded RGB is what makes the window follow the system theme.
-	// VERIFIED against winuser.h and MS Learn, NOT from memory.
-	// The first version of this block was wrong in six of eight places and
-	// painted the sidebar header black. Do not re-derive these by hand.
+	// Verified against winuser.h and MS Learn; a hand-derived version of
+	// this block was wrong in six of eight places, so do not re-derive.
 	COLOR_ACTIVECAPTION = 2
 	COLOR_WINDOW        = 5
 	COLOR_CAPTIONTEXT   = 9

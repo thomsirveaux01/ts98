@@ -452,8 +452,7 @@ static int api_http_t(const char *method_path, const char *body, char *out, int 
     return 1;
 }
 
-/* The autostart setting IS the Run key this app writes (g98#123: the old
- * t98setup used to write it too; the repair tool no longer does):
+/* The autostart setting IS the Run key this app writes:
  * HKLM\Software\Microsoft\Windows\CurrentVersion\Run "TS98". */
 #define RUN_KEY_98 "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
 #define RUN_VAL_98 "TS98"
@@ -2987,7 +2986,7 @@ static void su_run_netconf(void)
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
-    /* NULL std handles: the child gets none (t41-measured, see spawn.go) */
+    /* NULL std handles: the child gets none (measured) */
     memset(&pi, 0, sizeof(pi));
     if (CreateProcessA(REPAIR_EXE, NULL, NULL, NULL, FALSE, CREATE_NEW_CONSOLE,
                        NULL, INSTALL_DIR, &si, &pi)) {
@@ -5275,7 +5274,7 @@ static void menu_draw(LPDRAWITEMSTRUCT di)
  * the WHEN; TS98FIX (g98#123) supplies the HOW.
  *
  * Detect: compare the daemon's IP (g_ip) with the adapter's actual IP via
- * GetAdaptersInfo -- the only enumeration that works on 98 (probe t29: MIB
+ * GetAdaptersInfo -- the only enumeration that works on 98 (measured: MIB
  * tables return plausible garbage) -- finding the adapter by its 02-54-39-38
  * MAC prefix. TWO consecutive mismatches trigger repair, so one stale read
  * never asks for a reboot. Repair spawns TS98FIX -force hidden with its own

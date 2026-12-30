@@ -931,8 +931,8 @@ static int cmdRemove(void)
             before, ntBefore);
 
     /* Existence is the engine's enumeration, never the DriverDesc walk:
-     * phase 0 measured the walk reporting "gone" while the instance
-     * lived (g98#134). The walk below only supplies the instance NAME
+     * measured, the walk reports "gone" while the instance lives
+     * (g98#134). The walk below only supplies the instance NAME
      * that DIF_REMOVE needs as its target. */
     present = adapterInstalled();
     logline("remove: adapterInstalled before=%d", present);
@@ -998,8 +998,8 @@ static int cmdRemove(void)
 
     /* The verdict: the engine's OWN enumeration (adapterInstalled --
      * DiGetClassDevs + description match, the version gate's mechanism),
-     * NOT the DriverDesc registry walk. g98#134 phase 0, measured on
-     * the Win98 guest: after the (params-less) remove the walk
+     * NOT the DriverDesc registry walk. g98#134, measured on the
+     * Win98 guest: after the (params-less) remove the walk
      * reported the instance gone while DiGetClassDevs -- and Device
      * Manager -- still listed it; the false verdict shipped a "clean"
      * uninstall with the driver stranded. 1 = still present (failure),

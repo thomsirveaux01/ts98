@@ -26,7 +26,7 @@
  *     Q168796). It cannot be in-process: NSIS's own window denies
  *     WM_QUERYENDSESSION, so an in-process call is silently cancelled
  *     by the installer itself (measured on the Win98 guest; NSIS
- *     dev, forums 2005-07). g98#134 phase 1: the offer must not wait
+ *     dev, forums 2005-07). g98#134: the offer must not wait
  *     for installer exit -- the old shape fired only from
  *     .onInstSuccess, so pressing Yes left the Completed page sitting
  *     there forever
@@ -121,7 +121,7 @@ FunctionEnd
  * (its breadcrumb named lsass.exe as the match while the
  * helper's C walk, run seconds earlier on the same guest, correctly
  * found no TS98 process; exit 0). The helper does the detection in C
- * with the pattern t98kill proved on the Win98 guest; its exit code is what
+ * with the pattern measured on the Win98 guest; its exit code is what
  * the uninstaller has always used. */
 
 Section "TS98"
@@ -340,7 +340,7 @@ Section "Uninstall"
     ; survived every delete, and the run that got through left the
     ; registration gone with files behind -- a stranded uninstall with
     ; no way to retry. The helper does the detection in C with the
-    ; pattern t98kill proved on this guest; its exit code is the verdict.
+    ; pattern measured on this guest; its exit code is the verdict.
     SetOutPath "$WINDIR"
     /* relative to this script; the documented build command cd's into
      * the script dir, and makensis resolves File sources the same way
@@ -472,8 +472,8 @@ uninstall_end:
     StrCmp $SweepOk "0" uninstall_done
     ; NT: the removal the uninstall just performed is only HALF done
     ; until the reboot: the driver image stays loaded until then
-    ; (g98#134 phase 2: the human wants the uninstaller to insist on
-    ; the restart). Offer it, default Yes, through the same
+    ; (g98#134: the uninstaller must insist on the restart). Offer it,
+    ; default Yes, through the same
     ; helper-and-pid mechanism as the install side. $DrvResult 0 = the
     ; driver remove step completed (removed or already absent); anything
     ; else already logged its own story above. 9x skips the driver
