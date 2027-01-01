@@ -2,7 +2,7 @@ TS98 is a vibe-coded, experimental Tailscale client for Windows 98 Second Editio
 
 ![TS98 running on Windows 98](screenshot.jpg)
 
-To get started quickly, grab setup.exe from the Releases page.   
+To get started quickly, grab setup.exe [from the Releases page](https://github.com/thomsirveaux01/ts98/releases/tag/v1.0.0).   
 
 It was made as part of an internal Hack Week in December 2026 (see blog post [here](https://tailscale.com/blog/hack-week-2026)). Code was written entirely with local models, mainly using Qwen3-27B and Qwen4-35B-A3B on Apple Silicon Macs. Words (other than a smattering of UI boilerplate) and art are human-generated.   
 
