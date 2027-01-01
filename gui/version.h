@@ -6,9 +6,10 @@
 // human says "deploy" — a re-deploy to install media. It never moves on
 // commit, push, or a feature landing. The number surfaces in the About page.
 //
-// Current decree: 1.0.0 build 32 (deploy order: corrected active tray icon).
+// 1.1 line: branched after the 1.0 ship candidate (build 32); the next
+// deploy order increments the build number.
 #ifndef TS98_VERSION_H
-#define TS98_VERSION "1.0.0"
+#define TS98_VERSION "1.1.0"
 #define TS98_BUILD   "32"
 
 /* The upstream Tailscale release this fork is pinned to (cmd/WIN9X.md in
