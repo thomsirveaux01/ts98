@@ -17,6 +17,6 @@
 
 /* Shown in the About page. */
 #define TS98_SOURCE_URL "https://github.com/thomsirveaux01/ts98"
-#define TS98_AUTHOR     "Andrew Cunningham, 2027"
+#define TS98_AUTHOR     "Andrew Cunningham, 2026"
 
 #endif /* TS98_VERSION_H */
