@@ -8,6 +8,8 @@ It was made as part of an internal Hack Week in December 2026 (see blog post [he
 
 *This is not an official Tailscale client. If you're using old versions of Windows in a production environment for some reason, [subnet routers](https://tailscale.com/docs/features/subnet-routers) remain the "real" way to get devices onto your Tailnet that can't run the Tailscale client. Use TS98 at your own risk.*
 
+***
+
 TS98 uses [a fork of the real ‘tailscaled’ client](https://github.com/thomsirveaux01/tailscale-98) and [wireguard-go](https://github.com/thomsirveaux01/wireguard-go-98), plus forks of [Go](https://github.com/thomsirveaux01/Go-98) and [golang.org/x/sys](https://github.com/thomsirveaux01/x-sys-98) modified to work on Windows 98 SE and other elderly Windows versions. Part of that porting work meant compiling so that no SSE instructions ever execute on period hardware — build flags plus runtime CPUID checks — since most period-accurate machines and cycle-accurate emulators lack them.   
 
 The app uses [a virtual networking adapter driver](https://github.com/thomsirveaux01/ts98-driver/tree/main) coded on a Windows 2000 SP4 VM running the Windows Server 2003 SP1 Driver Development Kit (DDK), the last one you could still use to build a 9x driver. There are separate INF files for 9x and NT-based Windows versions, though both use the same WDM NDIS 5.x .sys file.   
