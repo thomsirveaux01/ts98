@@ -4353,6 +4353,8 @@ static LRESULT CALLBACK about_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case IDA_AUTO:
         case IDA_RECV:
         case IDA_ALLOW:
+        case IDA_UPDCHK:
+        case IDA_UPDAUTO:
             settings_update_apply();
             return 0;
         case IDA_DIR:
