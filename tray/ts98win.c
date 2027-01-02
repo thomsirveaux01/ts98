@@ -182,6 +182,7 @@ __declspec(dllimport) HINSTANCE WINAPI ShellExecuteA(HWND, LPCSTR, LPCSTR,
 static HICON g_icon_live, g_icon_off, g_icon_exit;
 static HICON g_dot_live, g_dot_off;   /* 8x8 status dots; NULL -> hand-drawn fallback */
 static CHAR  g_menuStatus[128] = ""; /* WM_MEASUREITEM has no menu handle; the status text is kept here for sizing */
+static CHAR  g_menuUpd[96] = "";     /* same, for whichever update item is showing */
 
 /* owner-drawn status lines must sit in the same text gutter the system uses
  * for normal menu items, or they hang off the menu's left edge (human
@@ -5395,13 +5396,16 @@ static void menu_draw(LPDRAWITEMSTRUCT di)
                    MF_BYCOMMAND);
     SetTextColor(di->hDC, GetSysColor(sel ? COLOR_HIGHLIGHTTEXT
                                            : COLOR_MENUTEXT));
+    if (di->itemState & ODS_INACTIVE)
+        SetTextColor(di->hDC, GetSysColor(COLOR_GRAYTEXT));
     SetBkColor(di->hDC, GetSysColor(sel ? COLOR_HIGHLIGHT : COLOR_MENU));
     /* the tailnet name and its (connected) state ride bold (human
      *); the IP line stays regular */
     {
         HFONT hf = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
         HGDIOBJ ob;
-        if (di->itemID == IDT_STATUS || di->itemID == IDT_STATE) {
+        if (di->itemID == IDT_STATUS || di->itemID == IDT_STATE ||
+            di->itemID == IDT_UPDDOWNLOAD || di->itemID == IDT_UPDINSTALL) {
             static HFONT mb = NULL;   /* built once; the menu can open before
                                        * the main window has g_fontBold */
             if (!mb) {
@@ -6012,13 +6016,16 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (mis->itemID == IDT_STATUS)   t = g_menuStatus;
         else if (mis->itemID == IDT_IP) t = g_ip;
         else if (mis->itemID == IDT_STATE) t = "(connected)";
+        else if (mis->itemID == IDT_UPDDOWNLOAD || mis->itemID == IDT_UPDINSTALL)
+            t = g_menuUpd;
         if (!t) break;
         f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
         {
             /* the bold status lines must measure in THEIR face or the menu
              * clips the widest one (menu_draw bolds IDT_STATUS/IDT_STATE) */
             static HFONT mb = NULL;
-            if (mis->itemID == IDT_STATUS || mis->itemID == IDT_STATE) {
+            if (mis->itemID == IDT_STATUS || mis->itemID == IDT_STATE ||
+                mis->itemID == IDT_UPDDOWNLOAD || mis->itemID == IDT_UPDINSTALL) {
                 LOGFONTA lf;
                 if (!mb) {
                     GetObjectA(f, sizeof(lf), &lf);
@@ -6089,16 +6096,21 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 if (!strcmp(g_updState, "available")) {
                     CHAR lab[80];
                     wsprintfA(lab, "Download update %s", g_updLatest);
-                    AppendMenuA(hMenu, MF_STRING, IDT_UPDDOWNLOAD, lab);
+                    AppendMenuA(hMenu, MF_OWNERDRAW, IDT_UPDDOWNLOAD, NULL);
+                    set_owner_text(hMenu, IDT_UPDDOWNLOAD, lab);
+                    lstrcpynA(g_menuUpd, lab, sizeof(g_menuUpd));
                 } else if (!strcmp(g_updState, "downloading")) {
-                    AppendMenuA(hMenu, MF_STRING | MF_GRAYED, IDT_UPDDOWNLOAD,
-                                "Downloading update...");
+                    AppendMenuA(hMenu, MF_OWNERDRAW | MF_GRAYED, IDT_UPDDOWNLOAD, NULL);
+                    set_owner_text(hMenu, IDT_UPDDOWNLOAD, "Downloading update...");
+                    lstrcpynA(g_menuUpd, "Downloading update...", sizeof(g_menuUpd));
                 } else if (!strcmp(g_updState, "downloaded")) {
-                    AppendMenuA(hMenu, MF_STRING, IDT_UPDINSTALL,
-                                "Restart to install update");
+                    AppendMenuA(hMenu, MF_OWNERDRAW, IDT_UPDINSTALL, NULL);
+                    set_owner_text(hMenu, IDT_UPDINSTALL, "Restart to install update");
+                    lstrcpynA(g_menuUpd, "Restart to install update", sizeof(g_menuUpd));
                 } else if (!strcmp(g_updState, "noasset")) {
-                    AppendMenuA(hMenu, MF_STRING | MF_GRAYED, IDT_UPDDOWNLOAD,
-                                "Update available -- run setup.exe");
+                    AppendMenuA(hMenu, MF_OWNERDRAW | MF_GRAYED, IDT_UPDDOWNLOAD, NULL);
+                    set_owner_text(hMenu, IDT_UPDDOWNLOAD, "Update available -- run setup.exe");
+                    lstrcpynA(g_menuUpd, "Update available -- run setup.exe", sizeof(g_menuUpd));
                 }
                 /* Exit node flyout (g98#80): shown whenever the daemon
                  * answers — NOT only while connected. Gating it on the
