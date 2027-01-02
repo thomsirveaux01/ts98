@@ -12,9 +12,11 @@
 4. **Tag and release:** tag `v<version>` on the release commit and create the
    GitHub release from it.
 5. **Assets:** `setup.exe`, the full media zip, and -- for app-only releases --
-   `ts98-update-<version>.zip` + `SHA256SUMS.txt`. A release that carries a
-   driver change omits the update zip; installed clients then show the manual
-   setup.exe path instead of offering an in-app update.
+   `ts98-update-<version>.zip` + `SHA256SUMS.txt` (the manifest must carry a
+   `setup.exe` line too -- the updater verifies it before handing off). A
+   release that carries a driver change omits the update zip; installed clients
+   then offer a one-click "Download and install" that fetches `setup.exe`,
+   verifies it, and runs the installer.
 6. **What clients do with it:** the tray checks this repo's latest release at
    most daily (a hidden helper, `TS98UPD.EXE`), notifies through the tray menu,
    and installs only on a click -- unless the user turned on "Automatically

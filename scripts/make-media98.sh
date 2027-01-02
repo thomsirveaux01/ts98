@@ -100,6 +100,10 @@ UPD="$MEDIA/ts98-update-$VER.zip"
 rm -f "$UPD" "$MEDIA/SHA256SUMS.txt"
 ( cd "$MEDIA" && zip -q -j -X "$UPD" $UFILES ) || die "zip failed"
 ( cd "$MEDIA" && shasum -a 256 "ts98-update-$VER.zip" ) > "$MEDIA/SHA256SUMS.txt"
+# The in-app updater verifies setup.exe the same way before handing off to
+# it, so the manifest must carry its line whenever the installer is present.
+[ -f "$MEDIA/setup.exe" ] &&
+  ( cd "$MEDIA" && shasum -a 256 setup.exe ) >> "$MEDIA/SHA256SUMS.txt"
 say "update package: $(basename "$UPD") + SHA256SUMS.txt"
 
 say "media written to $MEDIA:"

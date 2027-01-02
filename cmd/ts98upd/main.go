@@ -10,6 +10,9 @@
 //	check [-current vX.Y.Z]  compare the newest GitHub release against -current
 //	fetch                    download the newest release's update package and
 //	                         verify its size and SHA-256, then stage it
+//	setup                    download the release's setup.exe, verify it, and
+//	                         hand off to the installer (one-click path for
+//	                         releases with no update package)
 //	install                  stop the daemon and app, copy the staged files
 //	                         over the install, and restart the tray
 //
@@ -18,7 +21,7 @@
 //
 // The status file is line-based key=value, written whole on every transition:
 //
-//	state=uptodate|available|noasset|downloading|downloaded|fail
+//	state=uptodate|available|noasset|downloading|downloaded|setupdownloading|fail
 //	latest=v1.1.0          newest release tag seen
 //	current=v1.1.0          the -current this run compared against
 //	asset=NAME              the update package asset
@@ -100,7 +103,7 @@ func main() {
 	// the watchdog is a hung-process backstop, not a speed limit.
 	watchdog := 2 * time.Minute
 	switch *mode {
-	case "fetch":
+	case "fetch", "setup":
 		watchdog = 30 * time.Minute
 	case "install":
 		watchdog = 10 * time.Minute
@@ -120,6 +123,8 @@ func main() {
 		err = runCheck(log, statusPath, *current, feedURL)
 	case "fetch":
 		err = runFetch(log, statusPath, feedURL)
+	case "setup":
+		err = runSetup(log, statusPath, feedURL)
 	case "install":
 		err = runInstall(log, statusPath)
 	default:
@@ -220,6 +225,63 @@ func runFetch(log *report.Log, statusPath, feedURL string) error {
 		"checkedat": time.Now().Format(time.RFC3339),
 	})
 	log.F("downloaded and verified %s", a.Name)
+	return nil
+}
+
+// runSetup is the one-click handoff for releases that carry no update
+// package: download setup.exe, verify it against the manifest, and start it.
+func runSetup(log *report.Log, statusPath, feedURL string) error {
+	rel, err := fetchLatest(log, feedURL)
+	if err != nil {
+		return err
+	}
+	a := setupAsset(rel)
+	if a == nil {
+		return fmt.Errorf("release %s carries no setup.exe asset", rel.TagName)
+	}
+	writeStatus(statusPath, map[string]string{
+		"state": "setupdownloading", "latest": rel.TagName,
+		"asset": a.Name, "assetbytes": strconv.Itoa(a.Size),
+		"checkedat": time.Now().Format(time.RFC3339),
+	})
+	sums, err := fetchSums(log, rel)
+	if err != nil {
+		return err
+	}
+	wantHash, ok := sums["setup.exe"]
+	if !ok {
+		return fmt.Errorf("%s has no line for setup.exe", sumsAssetName)
+	}
+	stage := filepath.Join(exeDir(), stageSubdir)
+	if err := os.MkdirAll(stage, 0777); err != nil {
+		return err
+	}
+	dest := filepath.Join(stage, "setup.exe")
+	if err := download(log, a, dest, wantHash); err != nil {
+		// A partial installer must never sit where the next run looks: the
+		// download rewrites by name, but a failed verify leaves trash.
+		os.Remove(dest)
+		return err
+	}
+	cmd := exec.Command(dest)
+	cmd.Dir = exeDir()
+	if err := cmd.Start(); err != nil {
+		os.Remove(dest)
+		return fmt.Errorf("starting the installer: %v", err)
+	}
+	// The status file must not survive the handoff: a stale noasset would
+	// re-offer a download that already happened once the installer is done.
+	os.Remove(statusPath)
+	log.F("installer started, handing off")
+	return nil
+}
+
+func setupAsset(rel *release) *asset {
+	for i := range rel.Assets {
+		if strings.EqualFold(rel.Assets[i].Name, "setup.exe") {
+			return &rel.Assets[i]
+		}
+	}
 	return nil
 }
 

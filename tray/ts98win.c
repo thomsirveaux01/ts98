@@ -6092,7 +6092,9 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 AppendMenuA(hMenu, MF_STRING, IDT_OPEN, "Open TS98");
                 AppendMenuA(hMenu, MF_STRING, IDT_SETTINGS, "Settings");
                 /* Update state, straight from TS98UPD.ST (upd_tick keeps it
-                 * fresh); one click to download, one to install. */
+                 * fresh); one click to download, one to install. A release
+                 * with no update package hands off to setup.exe in one
+                 * click: download, verify, run the installer. */
                 if (!strcmp(g_updState, "available")) {
                     CHAR lab[80];
                     wsprintfA(lab, "Download update %s", g_updLatest);
@@ -6107,10 +6109,16 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     AppendMenuA(hMenu, MF_OWNERDRAW, IDT_UPDINSTALL, NULL);
                     set_owner_text(hMenu, IDT_UPDINSTALL, "Restart to install update");
                     lstrcpynA(g_menuUpd, "Restart to install update", sizeof(g_menuUpd));
-                } else if (!strcmp(g_updState, "noasset")) {
+                } else if (!strcmp(g_updState, "setupdownloading")) {
                     AppendMenuA(hMenu, MF_OWNERDRAW | MF_GRAYED, IDT_UPDDOWNLOAD, NULL);
-                    set_owner_text(hMenu, IDT_UPDDOWNLOAD, "Update available -- run setup.exe");
-                    lstrcpynA(g_menuUpd, "Update available -- run setup.exe", sizeof(g_menuUpd));
+                    set_owner_text(hMenu, IDT_UPDDOWNLOAD, "Downloading installer...");
+                    lstrcpynA(g_menuUpd, "Downloading installer...", sizeof(g_menuUpd));
+                } else if (!strcmp(g_updState, "noasset")) {
+                    CHAR lab[80];
+                    wsprintfA(lab, "Download and install %s", g_updLatest);
+                    AppendMenuA(hMenu, MF_OWNERDRAW, IDT_UPDDOWNLOAD, NULL);
+                    set_owner_text(hMenu, IDT_UPDDOWNLOAD, lab);
+                    lstrcpynA(g_menuUpd, lab, sizeof(g_menuUpd));
                 }
                 /* Exit node flyout (g98#80): shown whenever the daemon
                  * answers — NOT only while connected. Gating it on the
@@ -6185,7 +6193,12 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 CHAR args[256];
                 g_updBusy = 1;
                 g_updBusyAt = GetTickCount();
-                wsprintfA(args, "-mode fetch -out \"%s\"", UPD_LOG);
+                /* noasset means the release has no update package: one click
+                 * downloads and runs setup.exe instead of the zip flow. */
+                if (!strcmp(g_updState, "noasset"))
+                    wsprintfA(args, "-mode setup -out \"%s\"", UPD_LOG);
+                else
+                    wsprintfA(args, "-mode fetch -out \"%s\"", UPD_LOG);
                 upd_spawn(args);
             }
             return 0;
