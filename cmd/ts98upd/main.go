@@ -9,7 +9,9 @@
 //
 //	check [-current vX.Y.Z]  compare the newest GitHub release against -current
 //	fetch                    download the newest release's update package and
-//	                         verify its size and SHA-256
+//	                         verify its size and SHA-256, then stage it
+//	install                  stop the daemon and app, copy the staged files
+//	                         over the install, and restart the tray
 //
 // The status file is line-based key=value, written whole on every transition:
 //
@@ -24,6 +26,7 @@
 package main
 
 import (
+	"archive/zip"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -36,10 +39,14 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
+	"unsafe"
 
 	"ts98/internal/quit98"
 	"ts98/internal/report"
@@ -54,7 +61,16 @@ const (
 	updateAssetPrefix = "ts98-update-"
 	sumsAssetName     = "SHA256SUMS.txt"
 	apiTimeout        = 30 * time.Second
+	stageSubdir       = "TS98UPD"
 )
+
+// updateFiles is the complete set a package may carry; staging entries
+// outside this list are ignored, so leftovers from an older package can
+// never install themselves.
+var updateFiles = []string{
+	"TS98.EXE", "TS98WIN.EXE", "TS98CLI.EXE", "TS98FIX.EXE",
+	"3RDPARTY.TXT", "LICENSE.TXT",
+}
 
 // release is the slice of the releases/latest JSON this tool reads.
 type release struct {
@@ -78,8 +94,11 @@ func main() {
 	// The fetch download can legitimately run for minutes on a slow link, so
 	// the watchdog is a hung-process backstop, not a speed limit.
 	watchdog := 2 * time.Minute
-	if *mode == "fetch" {
+	switch *mode {
+	case "fetch":
 		watchdog = 30 * time.Minute
+	case "install":
+		watchdog = 10 * time.Minute
 	}
 	quit98.Start(quit98.Options{Name: "TS98UPD", Watchdog: watchdog})
 
@@ -95,6 +114,8 @@ func main() {
 		err = runCheck(log, statusPath, *current)
 	case "fetch":
 		err = runFetch(log, statusPath)
+	case "install":
+		err = runInstall(log, statusPath)
 	default:
 		err = fmt.Errorf("unknown mode %q", *mode)
 	}
@@ -118,6 +139,10 @@ func exeDir() string {
 func runCheck(log *report.Log, statusPath, current string) error {
 	if current == "" {
 		return fmt.Errorf("check needs -current")
+	}
+	if statusFresh(statusPath) {
+		log.F("check skipped: last successful check is under 24 h old")
+		return nil
 	}
 	rel, err := fetchLatest(log)
 	if err != nil {
@@ -176,6 +201,10 @@ func runFetch(log *report.Log, statusPath string) error {
 	if err := download(log, a, dest, wantHash); err != nil {
 		// A partial package must never sit next to a good one: the tray keys
 		// "ready to install" off state=downloaded, and a stale file would lie.
+		os.Remove(dest)
+		return err
+	}
+	if err := extractUpdate(log, dest, filepath.Join(exeDir(), stageSubdir)); err != nil {
 		os.Remove(dest)
 		return err
 	}
@@ -359,6 +388,195 @@ func writeStatus(path string, fields map[string]string) {
 	}
 	f.WriteString(b.String())
 	f.Close()
+}
+
+// statusFresh reports whether the status file's last successful check is
+// under 24 h old; a failed state is never fresh, so failures retry.
+func statusFresh(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var state, checked string
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "state="); ok {
+			state = v
+		} else if v, ok := strings.CutPrefix(line, "checkedat="); ok {
+			checked = v
+		}
+	}
+	if state == "fail" {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339, checked)
+	if err != nil {
+		return false
+	}
+	return time.Since(t) < 24*time.Hour
+}
+
+// extractUpdate copies the package's known files into dir (created if
+// needed), overwriting by name; the zip's own paths never leave dir.
+func extractUpdate(log *report.Log, zipPath, dir string) error {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+	if err := os.MkdirAll(dir, 0777); err != nil {
+		return err
+	}
+	n := 0
+	for _, f := range zr.File {
+		base := path.Base(strings.ReplaceAll(f.Name, "\\", "/"))
+		if !isUpdateFile(base) {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		out, err := os.OpenFile(filepath.Join(dir, base),
+			os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0644)
+		if err != nil {
+			rc.Close()
+			return err
+		}
+		_, err = io.Copy(out, rc)
+		out.Close()
+		rc.Close()
+		if err != nil {
+			return err
+		}
+		n++
+	}
+	if n == 0 {
+		return fmt.Errorf("package carries none of the known update files")
+	}
+	log.F("staged %d file(s) in %s", n, dir)
+	return nil
+}
+
+func isUpdateFile(name string) bool {
+	for _, u := range updateFiles {
+		if name == u {
+			return true
+		}
+	}
+	return false
+}
+
+// runInstall replaces the install's files from the staging dir. It runs only
+// after the tray has exited itself, and it stops the daemon through the same
+// /shutdown endpoint the tray uses.
+func runInstall(log *report.Log, statusPath string) error {
+	dir := exeDir()
+	stage := filepath.Join(dir, stageSubdir)
+
+	shutdownDaemon()
+	if !waitUnlocked(filepath.Join(dir, "TS98.EXE"), 60*time.Second) {
+		return fmt.Errorf("the node daemon did not stop; install aborted")
+	}
+	if !waitUnlocked(filepath.Join(dir, "TS98WIN.EXE"), 30*time.Second) {
+		return fmt.Errorf("TS98WIN did not exit; install aborted")
+	}
+
+	n := 0
+	for _, name := range updateFiles {
+		src := filepath.Join(stage, name)
+		if !fileExists(src) {
+			continue
+		}
+		if err := copyFileTo(src, filepath.Join(dir, name)); err != nil {
+			return fmt.Errorf("installing %s: %v", name, err)
+		}
+		os.Remove(src)
+		n++
+		log.F("installed %s", name)
+	}
+	if n == 0 {
+		return fmt.Errorf("staging dir %s holds nothing to install", stage)
+	}
+	// The status file must not survive the update: the restarted tray would
+	// read a stale state=downloaded and offer to reinstall.
+	os.Remove(statusPath)
+
+	tray := filepath.Join(dir, "TS98WIN.EXE")
+	cmd := exec.Command(tray)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("files installed, but restarting TS98WIN failed: %v", err)
+	}
+	log.F("install complete, tray restarted")
+	return nil
+}
+
+func shutdownDaemon() {
+	client := &http.Client{Timeout: 3 * time.Second}
+	req, err := http.NewRequest("POST", "http://127.0.0.1:41112/shutdown", nil)
+	if err != nil {
+		return
+	}
+	if resp, err := client.Do(req); err == nil {
+		resp.Body.Close()
+	}
+}
+
+var (
+	createFileA = syscall.NewLazyDLL("kernel32.dll").NewProc("CreateFileA")
+	closeHandle = syscall.NewLazyDLL("kernel32.dll").NewProc("CloseHandle")
+)
+
+// waitUnlocked polls until path can be opened for writing with no sharing --
+// a running EXE's image file refuses it on both 9x and NT, and this is the
+// one lock test that means the same thing on both.
+func waitUnlocked(p string, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	p8, err := syscall.BytePtrFromString(p)
+	if err != nil {
+		return false
+	}
+	for {
+		h, _, _ := createFileA.Call(
+			uintptr(unsafe.Pointer(p8)),
+			0x40000000, // GENERIC_WRITE
+			0,          // share mode 0: fails while any handle is open
+			0, 3, 0x80, 0) // OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL
+		if h != ^uintptr(0) {
+			closeHandle.Call(h)
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+func copyFileTo(src, dst string) error {
+	sf, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer sf.Close()
+	df, err := os.OpenFile(dst, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0644)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(df, sf); err != nil {
+		df.Close()
+		return err
+	}
+	if err := df.Close(); err != nil {
+		return err
+	}
+	// FAT records a file's size at close; a stat right after would lie.
+	return nil
 }
 
 // compareVersions orders dotted version tags with an optional leading v.

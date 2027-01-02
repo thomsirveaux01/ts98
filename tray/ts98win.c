@@ -35,6 +35,8 @@
 #define IDT_EXIT      1
 #define IDT_OPEN      5
 #define IDT_SETTINGS  7   /* tray menu "Settings" (g98#85) */
+#define IDT_UPDDOWNLOAD 8 /* tray menu: download the staged-able update */
+#define IDT_UPDINSTALL  9 /* tray menu: restart to install the update */
 #define IDM_ABOUT     201   /* main-window Help menu */
 #define IDM_VIEWLOG   202   /* main-window View menu -> TS98 Log */
 #define IDA_LOGFOLDER 320   /* log window's "Open Log Folder" button */
@@ -62,6 +64,8 @@
 #define IDA_SU_CONT     321 /* first-run setup: page-1 Continue button (g98#111) */
 #define IDA_SEND      323   /* detail-pane Send File button (g98#118) */
 #define IDA_ALLOW     324   /* Settings: Allow incoming connections */
+#define IDA_UPDCHK    325   /* Settings: Check for updates automatically */
+#define IDA_UPDAUTO   326   /* Settings: Automatically download and install updates */
 #define IDA_SU_FINISH   322 /* first-run setup: page-3 Finish button (g98#113) */
 #define IDA_AUTO      302
 #define IDA_RECV      303
@@ -103,6 +107,17 @@
 #define ACCT_ROOT     INSTALL_DIR "\\TS98ACCT"
 #define ACTIVE_F      ACCT_ROOT "\\ACTIVE"
 #define DEF_STATEDIR  INSTALL_DIR "\\TS98DSTATE"
+/* Updater: TS98UPD.EXE does check/fetch/install; the tray owns the timing,
+ * the menu, and the two toggles. The status file is the only signal channel
+ * from the updater; the toggles are tray-owned registry values (the daemon
+ * knows nothing about updates). */
+#define UPD_EXE       INSTALL_DIR "\\TS98UPD.EXE"
+#define UPD_ST        INSTALL_DIR "\\TS98UPD.ST"
+#define UPD_LOG       INSTALL_DIR "\\Logs\\TS98UPD.LOG"
+#define UPD_KEY       "Software\\TS98"
+#define UPD_CHK_MS    ((DWORD)(6u * 60u * 60u * 1000u)) /* check-spawn cadence;
+                                     TS98UPD itself skips anything fresher
+                                     than 24 h, so this is just a spawn rate */
 
 /* blog: breadcrumb to INSTALL_DIR\Logs\TS98WIN.LOG (open-write-close,
  * 9x-safe; dir created in WinMain, g98#99). g98#117 cap: 4 MB then
@@ -495,6 +510,126 @@ static void run_ts98_del(void)
     RegDeleteValueA(h, RUN_VAL_98);
     RegCloseKey(h);
     blog("settings: autostart OFF (Run key TS98 removed)");
+}
+
+/* The two update toggles, as REG_SZ "1"/"0" under HKLM\Software\TS98.
+ * Defaults: check ON, auto-download-and-install OFF. */
+static int upd_opt_get(const CHAR *name, int def)
+{
+    HKEY h;
+    DWORD type, cb = 0;
+    CHAR v[8];
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, UPD_KEY, 0, KEY_ALL_98, &h) != ERROR_SUCCESS)
+        return def;
+    cb = sizeof(v);
+    if (RegQueryValueExA(h, name, NULL, &type, (BYTE *)v, &cb) != ERROR_SUCCESS ||
+        type != REG_SZ) {
+        RegCloseKey(h);
+        return def;
+    }
+    RegCloseKey(h);
+    return v[0] == '1';
+}
+
+static void upd_opt_set(const CHAR *name, int on)
+{
+    HKEY h;
+    DWORD disp;
+    CHAR v[2] = { (CHAR)('0' + (on ? 1 : 0)), 0 };
+    if (RegCreateKeyExA(HKEY_LOCAL_MACHINE, UPD_KEY, 0, NULL, 0,
+                        KEY_ALL_98, NULL, &h, &disp) != ERROR_SUCCESS)
+        return;
+    RegSetValueExA(h, name, 0, REG_SZ, (const BYTE *)v, 2);
+    RegCloseKey(h);
+    blog("settings: %s=%d", name, on);
+}
+
+static CHAR g_updState[16]  = "";   /* TS98UPD.ST state=, "" = no info */
+static CHAR g_updLatest[24] = "";
+static int  g_updBusy  = 0;         /* a TS98UPD child is in flight */
+static DWORD g_updBusyAt = 0;
+static DWORD g_updLastChk = 0;      /* GetTickCount of the last check spawn */
+
+static void upd_kv(const CHAR *buf, const CHAR *key, CHAR *out, int outsz)
+{
+    CHAR *p = strstr(buf, key);
+    int i = 0;
+    if (!p) { out[0] = 0; return; }
+    p += (int)strlen(key);
+    while (p[i] && p[i] != '\r' && p[i] != '\n' && i < outsz - 1) {
+        out[i] = p[i];
+        i++;
+    }
+    out[i] = 0;
+}
+
+/* Read the whole status file; a missing or torn file parses as "no info"
+ * and the next tick simply retries. */
+static void upd_read(void)
+{
+    FILE *f = fopen(UPD_ST, "rb");
+    CHAR buf[512];
+    int n;
+    if (!f) { g_updState[0] = 0; g_updLatest[0] = 0; return; }
+    n = (int)fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    upd_kv(buf, "state=", g_updState, sizeof(g_updState));
+    upd_kv(buf, "latest=", g_updLatest, sizeof(g_updLatest));
+}
+
+/* Launch TS98UPD hidden: a console child of a GUI process takes SW_HIDE +
+ * its own console (the g98#82 pattern), with no inherited handles. */
+static void upd_spawn(const CHAR *args)
+{
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    CHAR cmd[256];
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    memset(&pi, 0, sizeof(pi));
+    wsprintfA(cmd, "\"%s\" %s", UPD_EXE, args);
+    if (CreateProcessA(UPD_EXE, cmd, NULL, NULL, FALSE, CREATE_NEW_CONSOLE,
+                       NULL, INSTALL_DIR, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);   /* fire-and-forget; the status file speaks */
+        blog("upd: spawned");
+    } else {
+        blog("upd: spawn FAILED err=%lu", (unsigned long)GetLastError());
+    }
+}
+
+/* One tick of the updater loop, off the 5 s status poller: refresh the
+ * state, spawn the periodic check, and run the auto-download toggle. */
+static void upd_tick(void)
+{
+    CHAR prev[16], args[256];
+    lstrcpynA(prev, g_updState, sizeof(prev));
+    upd_read();
+    /* The busy guard stops double-spawns; a child that dies without writing
+     * still must not lock the updater out forever. */
+    if (g_updBusy && (strcmp(prev, g_updState) != 0 ||
+                      (DWORD)(GetTickCount() - g_updBusyAt) > 45u * 60u * 1000u))
+        g_updBusy = 0;
+    if (upd_opt_get("UpdateCheck", 1) && !g_updBusy &&
+        (g_updLastChk == 0 ||
+         (DWORD)(GetTickCount() - g_updLastChk) >= UPD_CHK_MS)) {
+        g_updLastChk = GetTickCount();
+        g_updBusy = 1;
+        g_updBusyAt = g_updLastChk;
+        wsprintfA(args, "-mode check -current " TS98_VERSION " -out \"%s\"", UPD_LOG);
+        upd_spawn(args);
+        return;
+    }
+    if (upd_opt_get("UpdateAuto", 0) && !g_updBusy &&
+        !strcmp(g_updState, "available")) {
+        g_updBusy = 1;
+        g_updBusyAt = GetTickCount();
+        wsprintfA(args, "-mode fetch -out \"%s\"", UPD_LOG);
+        upd_spawn(args);
+    }
 }
 
 /* My Documents on 98 is C:\My Documents for the common single-user install
@@ -2540,6 +2675,7 @@ static HWND g_hAbVL[3] = {0}, g_hAbVV[3] = {0};   /* version-block label/value s
 static HWND g_hStAuto = NULL, g_hStRecv = NULL, g_hStLbl = NULL;
 static HWND g_hStAllow = NULL;   /* Allow incoming connections */
 static HWND g_hStDir = NULL, g_hStBrowse = NULL, g_hStNote = NULL;
+static HWND g_hStUpdChk = NULL, g_hStUpdAuto = NULL;
 static HWND g_hStApply = NULL;
 
 /* Tab strip (g98#84): plain SysTabControl32 -- the native control IS the
@@ -2573,6 +2709,7 @@ static CHAR g_acctState[24] = "";
 /* last loaded/applied values — the dirty check compares against these
  * (g98#85) */
 static int  g_stBaseAuto = 0, g_stBaseRecv = 0, g_stBaseAllow = 0;
+static int  g_stBaseUpdChk = 0, g_stBaseUpdAuto = 0;
 static CHAR g_stBaseDir[260];
 
 static void accounts_info(void);
@@ -4051,6 +4188,8 @@ static void about_show_page(int which)
     ShowWindow(g_hStDir,   set ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hStBrowse,set ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hStNote,  set ? SW_SHOWNORMAL : SW_HIDE);
+    ShowWindow(g_hStUpdChk, set ? SW_SHOWNORMAL : SW_HIDE);
+    ShowWindow(g_hStUpdAuto, set ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hAcLbl,   acct ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hAcList,  acct ? SW_SHOWNORMAL : SW_HIDE);
     ShowWindow(g_hAcInfo,  acct ? SW_SHOWNORMAL : SW_HIDE);
@@ -4121,6 +4260,8 @@ static int settings_dirty(void)
     return ((int)SendMessageA(g_hStAuto, BM_GETCHECK, 0, 0) != g_stBaseAuto)
         || ((int)SendMessageA(g_hStRecv, BM_GETCHECK, 0, 0) != g_stBaseRecv)
         || ((int)SendMessageA(g_hStAllow, BM_GETCHECK, 0, 0) != g_stBaseAllow)
+        || ((int)SendMessageA(g_hStUpdChk, BM_GETCHECK, 0, 0) != g_stBaseUpdChk)
+        || ((int)SendMessageA(g_hStUpdAuto, BM_GETCHECK, 0, 0) != g_stBaseUpdAuto)
         || !st_dir_same();
 }
 
@@ -4139,6 +4280,8 @@ static void settings_capture(void)
     g_stBaseAuto = (int)SendMessageA(g_hStAuto, BM_GETCHECK, 0, 0);
     g_stBaseRecv = (int)SendMessageA(g_hStRecv, BM_GETCHECK, 0, 0);
     g_stBaseAllow = (int)SendMessageA(g_hStAllow, BM_GETCHECK, 0, 0);
+    g_stBaseUpdChk = (int)SendMessageA(g_hStUpdChk, BM_GETCHECK, 0, 0);
+    g_stBaseUpdAuto = (int)SendMessageA(g_hStUpdAuto, BM_GETCHECK, 0, 0);
     GetWindowTextA(g_hStDir, g_stBaseDir, sizeof(g_stBaseDir));
     if (g_hStApply) EnableWindow(g_hStApply, FALSE);
 }
@@ -4158,6 +4301,8 @@ static void settings_apply(void)
     allowOn = (SendMessageA(g_hStAllow, BM_GETCHECK, 0, 0) == BST_CHECKED);
     if (autoOn && !run_ts98_exists()) run_ts98_set();
     else if (!autoOn && run_ts98_exists()) run_ts98_del();
+    upd_opt_set("UpdateCheck", (int)SendMessageA(g_hStUpdChk, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    upd_opt_set("UpdateAuto", (int)SendMessageA(g_hStUpdAuto, BM_GETCHECK, 0, 0) == BST_CHECKED);
     body[el++] = '{';
     src = "\"recvFiles\":";
     for (; *src; ) body[el++] = *src++;
@@ -4337,6 +4482,7 @@ static LRESULT CALLBACK about_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_hStAuto = g_hStRecv = g_hStLbl = NULL;
         g_hStAllow = NULL;
         g_hStDir = g_hStBrowse = g_hStNote = NULL;
+        g_hStUpdChk = g_hStUpdAuto = NULL;
         g_hStApply = NULL;
         g_hAcLbl = g_hAcList = g_hAcInfo = NULL;
         g_hAcNote = g_hAcSwitch = g_hAcLogout = NULL;
@@ -4504,10 +4650,18 @@ static void show_about(int tab)
                            "Folder changes apply the next time the node starts.",
                            WS_CHILD,
                            24, 220, 330, 16, hwnd, NULL, GetModuleHandleA(NULL), NULL);
+    g_hStUpdChk = CreateWindowExA(0, "BUTTON", "Check for updates automatically",
+                           WS_CHILD | BS_AUTOCHECKBOX,
+                           24, 248, 330, 20, hwnd, (HMENU)IDA_UPDCHK,
+                           GetModuleHandleA(NULL), NULL);
+    g_hStUpdAuto = CreateWindowExA(0, "BUTTON", "Automatically download and install updates",
+                           WS_CHILD | BS_AUTOCHECKBOX,
+                           24, 276, 330, 20, hwnd, (HMENU)IDA_UPDAUTO,
+                           GetModuleHandleA(NULL), NULL);
     {
-        HWND hs[] = { g_hStAuto, g_hStRecv, g_hStAllow, g_hStLbl, g_hStDir, g_hStBrowse, g_hStNote };
+        HWND hs[] = { g_hStAuto, g_hStRecv, g_hStAllow, g_hStLbl, g_hStDir, g_hStBrowse, g_hStNote, g_hStUpdChk, g_hStUpdAuto };
         int i;
-        for (i = 0; i < 7; i++) SendMessageA(hs[i], WM_SETFONT, (WPARAM)f, TRUE);
+        for (i = 0; i < 9; i++) SendMessageA(hs[i], WM_SETFONT, (WPARAM)f, TRUE);
     }
 
     /* Accounts page (g98#91), hidden until the tab is chosen: the profile
@@ -4554,6 +4708,10 @@ static void show_about(int tab)
      * daemon; the folder field falls back to My Documents\Taildrop. */
     SendMessageA(g_hStAuto, BM_SETCHECK,
                  run_ts98_exists() ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageA(g_hStUpdChk, BM_SETCHECK,
+                 upd_opt_get("UpdateCheck", 1) ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageA(g_hStUpdAuto, BM_SETCHECK,
+                 upd_opt_get("UpdateAuto", 0) ? BST_CHECKED : BST_UNCHECKED, 0);
     dir[0] = 0;
     /* checked until the daemon says otherwise — a daemon old enough not to
      * report allowIncoming keeps the human's default of ON */
@@ -5833,6 +5991,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
         }
         ipfix_tick(hwnd);   /* g98#120: stale adapter IP detect/repair */
+        upd_tick();
         return 0;
     }
 
@@ -5923,6 +6082,22 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 AppendMenuA(hMenu, MF_SEPARATOR, 0, NULL);
                 AppendMenuA(hMenu, MF_STRING, IDT_OPEN, "Open TS98");
                 AppendMenuA(hMenu, MF_STRING, IDT_SETTINGS, "Settings");
+                /* Update state, straight from TS98UPD.ST (upd_tick keeps it
+                 * fresh); one click to download, one to install. */
+                if (!strcmp(g_updState, "available")) {
+                    CHAR lab[80];
+                    wsprintfA(lab, "Download update %s", g_updLatest);
+                    AppendMenuA(hMenu, MF_STRING, IDT_UPDDOWNLOAD, lab);
+                } else if (!strcmp(g_updState, "downloading")) {
+                    AppendMenuA(hMenu, MF_STRING | MF_GRAYED, IDT_UPDDOWNLOAD,
+                                "Downloading update...");
+                } else if (!strcmp(g_updState, "downloaded")) {
+                    AppendMenuA(hMenu, MF_STRING, IDT_UPDINSTALL,
+                                "Restart to install update");
+                } else if (!strcmp(g_updState, "noasset")) {
+                    AppendMenuA(hMenu, MF_STRING | MF_GRAYED, IDT_UPDDOWNLOAD,
+                                "Update available -- run setup.exe");
+                }
                 /* Exit node flyout (g98#80): shown whenever the daemon
                  * answers — NOT only while connected. Gating it on the
                  * connection hid the one control that clears a selection
@@ -5989,6 +6164,27 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (LOWORD(wp) == IDT_SETTINGS) {
             show_about(0);        /* same window as About; Settings tab (g98#85) */
+            return 0;
+        }
+        if (LOWORD(wp) == IDT_UPDDOWNLOAD) {
+            if (!g_updBusy) {
+                CHAR args[256];
+                g_updBusy = 1;
+                g_updBusyAt = GetTickCount();
+                wsprintfA(args, "-mode fetch -out \"%s\"", UPD_LOG);
+                upd_spawn(args);
+            }
+            return 0;
+        }
+        if (LOWORD(wp) == IDT_UPDINSTALL) {
+            /* TS98UPD waits for our image file to unlock, stops the daemon
+             * through /shutdown, copies the staged files, and starts us
+             * again -- so this handler only has to leave. */
+            CHAR args[256];
+            wsprintfA(args, "-mode install -out \"%s\"", UPD_LOG);
+            upd_spawn(args);
+            tray_remove(hwnd);
+            DestroyWindow(hwnd);
             return 0;
         }
 
