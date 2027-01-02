@@ -97,6 +97,7 @@ func main() {
 	repo := flag.String("repo", defaultRepo, "GitHub repo whose latest release is the update feed")
 	status := flag.String("status", "", "status file path (default: next to this EXE)")
 	out := flag.String("out", "", "also append the report to this file")
+	force := flag.Bool("force", false, "check even if the last success is under 24 h old")
 	flag.Parse()
 
 	// The fetch download can legitimately run for minutes on a slow link, so
@@ -120,7 +121,7 @@ func main() {
 	var err error
 	switch *mode {
 	case "check":
-		err = runCheck(log, statusPath, *current, feedURL)
+		err = runCheck(log, statusPath, *current, feedURL, *force)
 	case "fetch":
 		err = runFetch(log, statusPath, feedURL)
 	case "setup":
@@ -147,11 +148,11 @@ func exeDir() string {
 	return "."
 }
 
-func runCheck(log *report.Log, statusPath, current, feedURL string) error {
+func runCheck(log *report.Log, statusPath, current, feedURL string, force bool) error {
 	if current == "" {
 		return fmt.Errorf("check needs -current")
 	}
-	if statusFresh(statusPath) {
+	if !force && statusFresh(statusPath) {
 		log.F("check skipped: last successful check is under 24 h old")
 		return nil
 	}

@@ -45,6 +45,8 @@
 #define IDM_LSEXITUSE  205   /* sidebar right-click: Use exit node */
 #define IDM_LSEXITDISC 206   /* sidebar right-click: Disconnect exit node */
 #define IDM_OPT_TOGGLE 207   /* Options menu top item: Connect/Disconnect toggle */
+#define IDM_CHKUPD    208   /* Help menu -> Check for Updates (forced) */
+#define IDM_UPDAVAIL  209   /* Help menu -> Update available line */
 /* About/Settings window child IDs (g98#84; Apply g98#85) */
 #define IDA_TAB       301   /* the Settings tab strip (g98#84) */
 #define IDA_PING      307   /* detail-pane Ping button (g98#87) */
@@ -547,9 +549,14 @@ static void upd_opt_set(const CHAR *name, int on)
 
 static CHAR g_updState[16]  = "";   /* TS98UPD.ST state=, "" = no info */
 static CHAR g_updLatest[24] = "";
+static CHAR g_updChecked[40] = "";  /* TS98UPD.ST checkedat= */
+static CHAR g_updErr[128]   = "";   /* TS98UPD.ST err= */
+static CHAR g_updChkBefore[40] = "";/* checkedat as of the manual check */
+static int  g_updManual = 0;        /* a user-initiated check is in flight */
 static int  g_updBusy  = 0;         /* a TS98UPD child is in flight */
 static DWORD g_updBusyAt = 0;
 static DWORD g_updLastChk = 0;      /* GetTickCount of the last check spawn */
+static HMENU g_hMenuHelp = NULL;    /* the main window's Help popup */
 
 static void upd_kv(const CHAR *buf, const CHAR *key, CHAR *out, int outsz)
 {
@@ -577,6 +584,49 @@ static void upd_read(void)
     buf[n] = 0;
     upd_kv(buf, "state=", g_updState, sizeof(g_updState));
     upd_kv(buf, "latest=", g_updLatest, sizeof(g_updLatest));
+    upd_kv(buf, "checkedat=", g_updChecked, sizeof(g_updChecked));
+    upd_kv(buf, "err=", g_updErr, sizeof(g_updErr));
+}
+
+/* Keep the Help menu's dynamic items in step with the update state: the
+ * "Check for Updates" label doubles as the in-flight indicator, and the
+ * update line appears only while one is offerable. */
+static void menu_help_sync(void)
+{
+    CHAR lab[96];
+    if (!g_hMenuHelp)
+        return;
+    while (GetMenuItemCount(g_hMenuHelp) > 2)
+        DeleteMenu(g_hMenuHelp, 2, MF_BYPOSITION);
+    if (g_updManual)
+        ModifyMenuA(g_hMenuHelp, IDM_CHKUPD, MF_BYCOMMAND | MF_STRING | MF_GRAYED,
+                    IDM_CHKUPD, "Checking...");
+    else
+        ModifyMenuA(g_hMenuHelp, IDM_CHKUPD, MF_BYCOMMAND | MF_STRING,
+                    IDM_CHKUPD, "Check for Updates");
+    if (!strcmp(g_updState, "available") || !strcmp(g_updState, "noasset")) {
+        wsprintfA(lab, "Update available -- %s", g_updLatest);
+        AppendMenuA(g_hMenuHelp, MF_SEPARATOR, 0, NULL);
+        AppendMenuA(g_hMenuHelp, MF_STRING, IDM_UPDAVAIL, lab);
+    }
+}
+
+/* The user-initiated check gets the one dialog it deserves: a silent
+ * "nothing happened" is indistinguishable from a broken menu. */
+static void upd_result_box(void)
+{
+    CHAR msg[256];
+    if (!strcmp(g_updState, "fail"))
+        wsprintfA(msg, "The update check failed.\n\n%s", g_updErr);
+    else if (!strcmp(g_updState, "uptodate"))
+        lstrcpynA(msg, "TS98 is up to date.", sizeof(msg));
+    else if (!strcmp(g_updState, "downloaded"))
+        wsprintfA(msg, "TS98 %s is downloaded.\n\nUse the tray menu to install it.",
+                  g_updLatest);
+    else
+        wsprintfA(msg, "TS98 %s is available.\n\nIt is listed under Help.",
+                  g_updLatest);
+    MessageBoxA(g_hMain, msg, "TS98", MB_OK | MB_ICONINFORMATION);
 }
 
 /* Launch TS98UPD hidden: a console child of a GUI process takes SW_HIDE +
@@ -614,6 +664,15 @@ static void upd_tick(void)
     if (g_updBusy && (strcmp(prev, g_updState) != 0 ||
                       (DWORD)(GetTickCount() - g_updBusyAt) > 45u * 60u * 1000u))
         g_updBusy = 0;
+    /* A manual check is done when checkedat moves (success) or the state
+     * goes to fail -- a failed check never refreshes checkedat. */
+    if (g_updManual && (strcmp(g_updChecked, g_updChkBefore) != 0 ||
+                        !strcmp(g_updState, "fail"))) {
+        g_updManual = 0;
+        upd_result_box();
+    }
+    if (strcmp(prev, g_updState) != 0)
+        menu_help_sync();
     if (upd_opt_get("UpdateCheck", 1) && !g_updBusy &&
         (g_updLastChk == 0 ||
          (DWORD)(GetTickCount() - g_updLastChk) >= UPD_CHK_MS)) {
@@ -5092,6 +5151,37 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             show_log();
             return 0;
         }
+        if (LOWORD(wp) == IDM_CHKUPD) {
+            /* -force punches through the 24 h freshness window: the user
+             * asked now, so the cache is not an answer. */
+            if (!g_updBusy) {
+                CHAR args[256];
+                g_updBusy = 1;
+                g_updBusyAt = GetTickCount();
+                g_updLastChk = GetTickCount();
+                lstrcpynA(g_updChkBefore, g_updChecked, sizeof(g_updChkBefore));
+                g_updManual = 1;
+                wsprintfA(args, "-mode check -current " TS98_VERSION
+                          " -force -out \"%s\"", UPD_LOG);
+                upd_spawn(args);
+                menu_help_sync();
+            }
+            return 0;
+        }
+        if (LOWORD(wp) == IDM_UPDAVAIL) {
+            /* same one-click dispatch as the tray's update item */
+            if (!g_updBusy) {
+                CHAR args[256];
+                g_updBusy = 1;
+                g_updBusyAt = GetTickCount();
+                if (!strcmp(g_updState, "noasset"))
+                    wsprintfA(args, "-mode setup -out \"%s\"", UPD_LOG);
+                else
+                    wsprintfA(args, "-mode fetch -out \"%s\"", UPD_LOG);
+                upd_spawn(args);
+            }
+            return 0;
+        }
         /* the search box drives the filter through its EN_CHANGE
          * (notification wParam: LOWORD is the control ID, not the HWND) */
         if (LOWORD(wp) == IDA_SEARCH && HIWORD(wp) == EN_CHANGE) {
@@ -5210,6 +5300,9 @@ static void open_main_window(void)
         }
         AppendMenuA(view, MF_STRING, IDM_VIEWLOG, "TS98 Log...");
         AppendMenuA(help, MF_STRING, IDM_ABOUT, "About TS98...");
+        AppendMenuA(help, MF_STRING, IDM_CHKUPD, "Check for Updates");
+        g_hMenuHelp = help;
+        menu_help_sync();
         {
             /* Options: the
              * Settings/Accounts pages live in the TS98 Settings window; the
