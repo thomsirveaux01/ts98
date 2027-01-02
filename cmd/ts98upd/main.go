@@ -13,6 +13,9 @@
 //	install                  stop the daemon and app, copy the staged files
 //	                         over the install, and restart the tray
 //
+// -repo names the GitHub repo whose latest release is the feed (default:
+// the shipping repo); a test or staging feed is just another repo.
+//
 // The status file is line-based key=value, written whole on every transition:
 //
 //	state=uptodate|available|noasset|downloading|downloaded|fail
@@ -44,6 +47,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -56,7 +60,7 @@ import (
 var rootFS embed.FS
 
 const (
-	releasesURL       = "https://api.github.com/repos/thomsirveaux01/ts98/releases/latest"
+	defaultRepo       = "thomsirveaux01/ts98"
 	userAgent         = "TS98-Updater/1.1"
 	updateAssetPrefix = "ts98-update-"
 	sumsAssetName     = "SHA256SUMS.txt"
@@ -87,6 +91,7 @@ type asset struct {
 func main() {
 	mode := flag.String("mode", "check", "check or fetch")
 	current := flag.String("current", "", "the version this install reports (check)")
+	repo := flag.String("repo", defaultRepo, "GitHub repo whose latest release is the update feed")
 	status := flag.String("status", "", "status file path (default: next to this EXE)")
 	out := flag.String("out", "", "also append the report to this file")
 	flag.Parse()
@@ -108,12 +113,13 @@ func main() {
 		statusPath = filepath.Join(exeDir(), "TS98UPD.ST")
 	}
 
+	feedURL := "https://api.github.com/repos/" + *repo + "/releases/latest"
 	var err error
 	switch *mode {
 	case "check":
-		err = runCheck(log, statusPath, *current)
+		err = runCheck(log, statusPath, *current, feedURL)
 	case "fetch":
-		err = runFetch(log, statusPath)
+		err = runFetch(log, statusPath, feedURL)
 	case "install":
 		err = runInstall(log, statusPath)
 	default:
@@ -136,7 +142,7 @@ func exeDir() string {
 	return "."
 }
 
-func runCheck(log *report.Log, statusPath, current string) error {
+func runCheck(log *report.Log, statusPath, current, feedURL string) error {
 	if current == "" {
 		return fmt.Errorf("check needs -current")
 	}
@@ -144,7 +150,7 @@ func runCheck(log *report.Log, statusPath, current string) error {
 		log.F("check skipped: last successful check is under 24 h old")
 		return nil
 	}
-	rel, err := fetchLatest(log)
+	rel, err := fetchLatest(log, feedURL)
 	if err != nil {
 		return err
 	}
@@ -173,8 +179,8 @@ func runCheck(log *report.Log, statusPath, current string) error {
 	return nil
 }
 
-func runFetch(log *report.Log, statusPath string) error {
-	rel, err := fetchLatest(log)
+func runFetch(log *report.Log, statusPath, feedURL string) error {
+	rel, err := fetchLatest(log, feedURL)
 	if err != nil {
 		return err
 	}
@@ -237,13 +243,13 @@ func client(roots *x509.CertPool) *http.Client {
 	}
 }
 
-func fetchLatest(log *report.Log) (*release, error) {
+func fetchLatest(log *report.Log, feedURL string) (*release, error) {
 	roots, err := rootPool()
 	if err != nil {
 		return nil, err
 	}
 	t0 := time.Now()
-	req, err := http.NewRequestWithContext(context.Background(), "GET", releasesURL, nil)
+	req, err := http.NewRequestWithContext(context.Background(), "GET", feedURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -258,7 +264,7 @@ func fetchLatest(log *report.Log) (*release, error) {
 		return nil, err
 	}
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("GET %s: status %d", releasesURL, resp.StatusCode)
+		return nil, fmt.Errorf("GET %s: status %d", feedURL, resp.StatusCode)
 	}
 	var rel release
 	if err := json.Unmarshal(body, &rel); err != nil {
@@ -418,11 +424,19 @@ func statusFresh(path string) bool {
 // extractUpdate copies the package's known files into dir (created if
 // needed), overwriting by name; the zip's own paths never leave dir.
 func extractUpdate(log *report.Log, zipPath, dir string) error {
-	zr, err := zip.OpenReader(zipPath)
+	f, err := os.Open(zipPath)
 	if err != nil {
 		return err
 	}
-	defer zr.Close()
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	zr, err := zip.NewReader(&seekReaderAt{f: f}, fi.Size())
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(dir, 0777); err != nil {
 		return err
 	}
@@ -455,6 +469,28 @@ func extractUpdate(log *report.Log, zipPath, dir string) error {
 	}
 	log.F("staged %d file(s) in %s", n, dir)
 	return nil
+}
+
+// seekReaderAt gives archive/zip its ReaderAt using only Seek + Read, the two
+// file primitives proven on 9x: os.File.ReadAt goes through Pread, which hands
+// ReadFile a non-NULL OVERLAPPED for a non-overlapped handle, and 9x rejects
+// that with #87 (measured on the Win98 guest, 2027-01-01).
+type seekReaderAt struct {
+	f  *os.File
+	mu sync.Mutex
+}
+
+func (s *seekReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.f.Seek(off, io.SeekStart); err != nil {
+		return 0, err
+	}
+	n, err := io.ReadFull(s.f, p)
+	if err == io.ErrUnexpectedEOF {
+		err = io.EOF
+	}
+	return n, err
 }
 
 func isUpdateFile(name string) bool {

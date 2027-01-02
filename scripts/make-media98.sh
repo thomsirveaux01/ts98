@@ -84,6 +84,24 @@ mkdir -p "$MEDIA/DRIVER/Win2K"
 # path (human 2026-12-28); the manual-staging script and the build-history
 # README both belonged nowhere.
 
+# ---- update package ---------------------------------------------------------
+
+# The in-app updater consumes exactly this pair: a zip of the files it may
+# replace (the fixed list in cmd/ts98upd) and a SHA-256 manifest. Both are
+# GitHub release assets; driver-carrying releases omit them on purpose, which
+# is how installed clients get steered to setup.exe instead.
+VER="$(sed -n 's/^#define TS98_VERSION "\(.*\)"$/\1/p' "$REPO/gui/version.h")"
+[ -n "$VER" ] || die "could not read TS98_VERSION from gui/version.h"
+UFILES=""
+for f in TS98.EXE TS98WIN.EXE TS98CLI.EXE TS98FIX.EXE 3RDPARTY.TXT LICENSE.TXT; do
+  [ -f "$MEDIA/$f" ] && UFILES="$UFILES $f"
+done
+UPD="$MEDIA/ts98-update-$VER.zip"
+rm -f "$UPD" "$MEDIA/SHA256SUMS.txt"
+( cd "$MEDIA" && zip -q -j -X "$UPD" $UFILES ) || die "zip failed"
+( cd "$MEDIA" && shasum -a 256 "ts98-update-$VER.zip" ) > "$MEDIA/SHA256SUMS.txt"
+say "update package: $(basename "$UPD") + SHA256SUMS.txt"
+
 say "media written to $MEDIA:"
 ls -laR "$MEDIA" | sed -n '1,40p'
 
