@@ -86,6 +86,9 @@
 #define IDI_EXITB     107   /* 16x16 blue arrow, the exit-node toggle (g98#106) */
 #define IDI_SEARCHI   108   /* 8x8 magnifier, the search box's left edge */
 #define IDI_SELF      109   /* 8x8 desktop monitor, the self node in the sidebar */
+#define IDI_TRAY_UPD 110   /* 16x16 monogram with an update badge; the .rc
+                            * entry lands with the art -- until then the load
+                            * comes back NULL and the badge logic idles */
 #define IDB_WELCOME   210   /* the first-run wizard's welcome art (g98#121) */
 #define IDB_ADAPTER   211   /* the adapter-page Device Manager screenshot (g98#121) */
 #define WM_TRAYCB     (WM_APP + 1)
@@ -182,6 +185,7 @@ __declspec(dllimport) HINSTANCE WINAPI ShellExecuteA(HWND, LPCSTR, LPCSTR,
                                                      LPCSTR, LPCSTR, int);
 
 static HICON g_icon_live, g_icon_off, g_icon_exit;
+static HICON g_icon_upd = NULL;  /* update badge; NULL until the art ships */
 static HICON g_dot_live, g_dot_off;   /* 8x8 status dots; NULL -> hand-drawn fallback */
 static CHAR  g_menuStatus[128] = ""; /* WM_MEASUREITEM has no menu handle; the status text is kept here for sizing */
 static CHAR  g_menuUpd[96] = "";     /* same, for whichever update item is showing */
@@ -956,10 +960,25 @@ static void build_tip(char *out, int size)
  * state changes (set_state alone would skip that). */
 static int g_iconCode = -1;   /* code last registered with the shell */
 
+/* States a waiting update earns the badge for; the badge yields only to
+ * the exit-node art, which is a deliberately chosen network state. */
+static int upd_offerable(void)
+{
+    return !strcmp(g_updState, "available") ||
+           !strcmp(g_updState, "noasset") ||
+           !strcmp(g_updState, "downloading") ||
+           !strcmp(g_updState, "downloaded") ||
+           !strcmp(g_updState, "setupdownloading");
+}
+
 static int icon_code(void)
 {
-    if (g_state != 1) return 0;
-    return g_exit ? 2 : 1;
+    int base;
+    if (g_state != 1) base = 0;
+    else base = g_exit ? 2 : 1;
+    if (g_icon_upd && base != 2 && upd_offerable())
+        return 3;
+    return base;
 }
 
 static void fill_nid(HWND hwnd, NOTIFYICONDATA_V1 *nid)
@@ -971,6 +990,7 @@ static void fill_nid(HWND hwnd, NOTIFYICONDATA_V1 *nid)
     nid->uFlags = TNIF_MESSAGE | TNIF_ICON | TNIF_TIP;
     nid->uCallbackMessage = WM_TRAYCB;
     nid->hIcon = (g_state == 1 && g_exit && g_icon_exit) ? g_icon_exit
+               : (g_icon_upd && upd_offerable()) ? g_icon_upd
                : (g_state == 1 ? g_icon_live : g_icon_off);
     build_tip(nid->szTip, sizeof(nid->szTip));
 }
@@ -6091,6 +6111,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         ipfix_tick(hwnd);   /* g98#120: stale adapter IP detect/repair */
         upd_tick();
+        maybe_reicon(hwnd); /* the update badge rides the 5 s poller */
         return 0;
     }
 
@@ -6501,6 +6522,11 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev, LPSTR lpcmd, int nshow)
     g_icon_exit = LoadImageA(GetModuleHandleA(NULL),
                              MAKEINTRESOURCEA(IDI_TRAY_EXIT),
                              IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+    /* the update badge; NULL until the .rc carries the art, and the badge
+     * logic idles without it */
+    g_icon_upd = LoadImageA(GetModuleHandleA(NULL),
+                            MAKEINTRESOURCEA(IDI_TRAY_UPD),
+                            IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
     /* the 8x8 status dots (g98#103): used by the sidebar
      * and the detail pane. 8bpp BMP-entry ICOs with a real AND mask, the one
      * icon encoding 98 honors natively. */
