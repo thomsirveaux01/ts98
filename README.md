@@ -22,7 +22,8 @@ Testing was done on cycle-accurate 86Box VMs — a 300MHz Pentium II with 128MB 
  - Tailscale and WireGuard. Real WireGuard-encrypted tunnels, mediated by the Tailscale control plane. Can communicate with both modern tailnet nodes and other TS98 nodes.  
  - Exit nodes. TS98 can route all traffic through exit nodes on your tailnet. A TS98 node cannot serve as an exit node itself.   
  - Taildrop. Send and receive files from modern systems and other TS98 nodes.   
- - Auto-starting tray agent and GUI. This is my attempt at a period-appropriate user interface that also keeps most of what’s good about the modern Windows and macOS Tailscale GUI.   
+ - Auto-starting tray agent and GUI. This is my attempt at a period-appropriate user interface that also keeps most of what’s good about the modern Windows and macOS Tailscale GUI.
+ - Y2K compliant. 
 
 ### What needs work, or will probably be added eventually  
 
