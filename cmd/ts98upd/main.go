@@ -3,23 +3,42 @@
 
 //go:build windows
 
-// Command ts98upd checks GitHub Releases for a newer TS98 and reports what it
-// found. Check mode only: it names the newest release and whether this build
-// is behind, then exits. It never downloads or installs anything yet.
+// Command ts98upd is TS98's update checker and downloader. The tray spawns
+// it; it never touches the UI itself and its whole output contract is the
+// status file it writes (see statusFile).
+//
+//	check [-current vX.Y.Z]  compare the newest GitHub release against -current
+//	fetch                    download the newest release's update package and
+//	                         verify its size and SHA-256
+//
+// The status file is line-based key=value, written whole on every transition:
+//
+//	state=uptodate|available|noasset|downloading|downloaded|fail
+//	latest=v1.1.0          newest release tag seen
+//	current=v1.1.0          the -current this run compared against
+//	asset=NAME              the update package asset
+//	assetbytes=N            its announced size
+//	checkedat=RFC3339       last SUCCESSFUL API contact; the tray's 24 h
+//	                         window keys off this, so failures retry sooner
+//	err=MESSAGE             why state=fail
 package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"ts98/internal/quit98"
@@ -29,82 +48,281 @@ import (
 //go:embed roots/*.pem
 var rootFS embed.FS
 
-// currentTag is the release this build belongs to; the updater compares it
-// against the newest tag on the repo.
-const currentTag = "v1.0.0"
-
 const (
-	releasesURL = "https://api.github.com/repos/thomsirveaux01/ts98/releases/latest"
-	userAgent   = "TS98-Updater/1.1"
-	dialTimeout = 20 * time.Second
+	releasesURL       = "https://api.github.com/repos/thomsirveaux01/ts98/releases/latest"
+	userAgent         = "TS98-Updater/1.1"
+	updateAssetPrefix = "ts98-update-"
+	sumsAssetName     = "SHA256SUMS.txt"
+	apiTimeout        = 30 * time.Second
 )
 
 // release is the slice of the releases/latest JSON this tool reads.
 type release struct {
-	TagName string `json:"tag_name"`
-	Assets  []struct {
-		Name string `json:"name"`
-		Size int    `json:"size"`
-	} `json:"assets"`
+	TagName string  `json:"tag_name"`
+	Assets  []asset `json:"assets"`
+}
+
+type asset struct {
+	Name               string `json:"name"`
+	Size               int    `json:"size"`
+	BrowserDownloadURL string `json:"browser_download_url"`
 }
 
 func main() {
+	mode := flag.String("mode", "check", "check or fetch")
+	current := flag.String("current", "", "the version this install reports (check)")
+	status := flag.String("status", "", "status file path (default: next to this EXE)")
 	out := flag.String("out", "", "also append the report to this file")
 	flag.Parse()
 
-	// A console EXE that cannot answer the session-end query is the reason a
-	// reboot hangs; the watchdog makes sure no failed check outlives it.
-	quit98.Start(quit98.Options{Name: "TS98UPD", Watchdog: 2 * time.Minute})
+	// The fetch download can legitimately run for minutes on a slow link, so
+	// the watchdog is a hung-process backstop, not a speed limit.
+	watchdog := 2 * time.Minute
+	if *mode == "fetch" {
+		watchdog = 30 * time.Minute
+	}
+	quit98.Start(quit98.Options{Name: "TS98UPD", Watchdog: watchdog})
 
 	log := report.New(*out)
-	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
-	defer cancel()
+	statusPath := *status
+	if statusPath == "" {
+		statusPath = filepath.Join(exeDir(), "TS98UPD.ST")
+	}
 
-	log.F("TS98 update check, local clock %s", time.Now().Format(time.RFC3339))
-
-	roots, err := rootPool()
+	var err error
+	switch *mode {
+	case "check":
+		err = runCheck(log, statusPath, *current)
+	case "fetch":
+		err = runFetch(log, statusPath)
+	default:
+		err = fmt.Errorf("unknown mode %q", *mode)
+	}
 	if err != nil {
-		log.F("FATAL roots: %v", err)
-		os.Exit(1)
-	}
-
-	ip, err := resolve(ctx, log, roots)
-	if err != nil {
-		log.F("RESULT FAIL: resolve: %v", err)
-		os.Exit(1)
-	}
-
-	if err := handshake(ctx, log, roots, ip); err != nil {
-		log.F("RESULT FAIL: tls: %v", err)
-		os.Exit(1)
-	}
-
-	rel, serverDate, err := fetch(ctx, log, roots)
-	if err != nil {
-		log.F("RESULT FAIL: http: %v", err)
-		os.Exit(1)
-	}
-
-	if serverDate, perr := time.Parse(time.RFC1123, serverDate); perr == nil {
-		log.F("server date %s, local clock off by %s",
-			serverDate.UTC().Format(time.RFC1123),
-			time.Since(serverDate.UTC()).Truncate(time.Second))
-	}
-
-	log.F("latest release: %s (%d assets)", rel.TagName, len(rel.Assets))
-	for _, a := range rel.Assets {
-		log.F("  asset %s (%d bytes)", a.Name, a.Size)
-	}
-	if rel.TagName == currentTag {
-		log.F("RESULT OK: up to date at %s", currentTag)
-	} else {
-		log.F("RESULT UPDATE: newest is %s, this build is %s", rel.TagName, currentTag)
+		log.F("ERROR %v", err)
+		writeStatus(statusPath, map[string]string{"state": "fail", "err": err.Error()})
 	}
 	fmt.Println(log.Summary())
+	if err != nil {
+		os.Exit(1)
+	}
 }
 
-// rootPool builds the trust store from the compiled-in ISRG roots so the check
-// never depends on the (empty or stale) system store.
+func exeDir() string {
+	if exe, err := os.Executable(); err == nil {
+		return filepath.Dir(exe)
+	}
+	return "."
+}
+
+func runCheck(log *report.Log, statusPath, current string) error {
+	if current == "" {
+		return fmt.Errorf("check needs -current")
+	}
+	rel, err := fetchLatest(log)
+	if err != nil {
+		return err
+	}
+	fields := map[string]string{
+		"latest":    rel.TagName,
+		"current":   current,
+		"checkedat": time.Now().Format(time.RFC3339),
+	}
+	switch {
+	case compareVersions(rel.TagName, current) <= 0:
+		fields["state"] = "uptodate"
+		log.F("%s is up to date with %s", current, rel.TagName)
+	case updateAsset(rel) == nil:
+		// A release without an update package is a manual-install release
+		// (driver changes among them); the tray points at setup.exe instead.
+		fields["state"] = "noasset"
+		log.F("%s is newer but carries no %s* asset", rel.TagName, updateAssetPrefix)
+	default:
+		a := updateAsset(rel)
+		fields["state"] = "available"
+		fields["asset"] = a.Name
+		fields["assetbytes"] = strconv.Itoa(a.Size)
+		log.F("update available: %s (%s)", rel.TagName, a.Name)
+	}
+	writeStatus(statusPath, fields)
+	return nil
+}
+
+func runFetch(log *report.Log, statusPath string) error {
+	rel, err := fetchLatest(log)
+	if err != nil {
+		return err
+	}
+	a := updateAsset(rel)
+	if a == nil {
+		return fmt.Errorf("release %s carries no %s* asset", rel.TagName, updateAssetPrefix)
+	}
+	writeStatus(statusPath, map[string]string{
+		"state": "downloading", "latest": rel.TagName,
+		"asset": a.Name, "assetbytes": strconv.Itoa(a.Size),
+		"checkedat": time.Now().Format(time.RFC3339),
+	})
+
+	sums, err := fetchSums(log, rel)
+	if err != nil {
+		return err
+	}
+	wantHash, ok := sums[a.Name]
+	if !ok {
+		return fmt.Errorf("%s has no %s line for %s", sumsAssetName, sumsAssetName, a.Name)
+	}
+
+	dest := filepath.Join(exeDir(), a.Name)
+	if err := download(log, a, dest, wantHash); err != nil {
+		// A partial package must never sit next to a good one: the tray keys
+		// "ready to install" off state=downloaded, and a stale file would lie.
+		os.Remove(dest)
+		return err
+	}
+	writeStatus(statusPath, map[string]string{
+		"state": "downloaded", "latest": rel.TagName,
+		"asset": a.Name, "assetbytes": strconv.Itoa(a.Size),
+		"checkedat": time.Now().Format(time.RFC3339),
+	})
+	log.F("downloaded and verified %s", a.Name)
+	return nil
+}
+
+func updateAsset(rel *release) *asset {
+	for i := range rel.Assets {
+		if strings.HasPrefix(strings.ToLower(rel.Assets[i].Name), updateAssetPrefix) {
+			return &rel.Assets[i]
+		}
+	}
+	return nil
+}
+
+func client(roots *x509.CertPool) *http.Client {
+	return &http.Client{
+		Timeout: apiTimeout,
+		Transport: &http.Transport{
+			// The compiled-in roots cover every host in the flow, including
+			// the redirect target that serves release assets.
+			TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+		},
+	}
+}
+
+func fetchLatest(log *report.Log) (*release, error) {
+	roots, err := rootPool()
+	if err != nil {
+		return nil, err
+	}
+	t0 := time.Now()
+	req, err := http.NewRequestWithContext(context.Background(), "GET", releasesURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	resp, err := client(roots).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("GET %s: status %d", releasesURL, resp.StatusCode)
+	}
+	var rel release
+	if err := json.Unmarshal(body, &rel); err != nil {
+		return nil, fmt.Errorf("parsing release JSON: %v", err)
+	}
+	log.F("latest release %s (%d assets) in %s", rel.TagName, len(rel.Assets),
+		time.Since(t0).Truncate(time.Millisecond))
+	return &rel, nil
+}
+
+// fetchSums reads the release's SHA-256 manifest. It rides the same TLS
+// connection and release as the package, so it guards against corruption,
+// not against a compromised release.
+func fetchSums(log *report.Log, rel *release) (map[string]string, error) {
+	roots, err := rootPool()
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range rel.Assets {
+		if a.Name != sumsAssetName {
+			continue
+		}
+		req, err := http.NewRequestWithContext(context.Background(), "GET", a.BrowserDownloadURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", userAgent)
+		resp, err := client(roots).Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+		if err != nil {
+			return nil, err
+		}
+		sums := map[string]string{}
+		for _, line := range strings.Split(string(body), "\n") {
+			f := strings.Fields(line)
+			if len(f) == 2 {
+				sums[f[1]] = strings.ToLower(f[0])
+			}
+		}
+		log.F("read %s (%d entries)", sumsAssetName, len(sums))
+		return sums, nil
+	}
+	return nil, fmt.Errorf("release %s carries no %s", rel.TagName, sumsAssetName)
+}
+
+func download(log *report.Log, a *asset, dest, wantHash string) error {
+	t0 := time.Now()
+	roots, err := rootPool()
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(context.Background(), "GET", a.BrowserDownloadURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	resp, err := client(roots).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("GET %s: status %d", a.Name, resp.StatusCode)
+	}
+	// 98's CreateFileA rejects the append right, so the package goes down as
+	// one sequential write through a plain create-truncate handle.
+	f, err := os.OpenFile(dest, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(f, h), resp.Body)
+	if err != nil {
+		return fmt.Errorf("writing %s: %v", a.Name, err)
+	}
+	f.Sync()
+	if a.Size > 0 && n != int64(a.Size) {
+		return fmt.Errorf("%s: got %d bytes, release says %d", a.Name, n, a.Size)
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != wantHash {
+		return fmt.Errorf("%s: SHA-256 %s, manifest says %s", a.Name, got, wantHash)
+	}
+	log.F("downloaded %d bytes in %s", n, time.Since(t0).Truncate(time.Millisecond))
+	return nil
+}
+
+// rootPool builds the trust store from the compiled-in ISRG roots so the
+// updater never depends on the guest's (empty or stale) system store.
 func rootPool() (*x509.CertPool, error) {
 	files, err := rootFS.ReadDir("roots")
 	if err != nil {
@@ -123,93 +341,48 @@ func rootPool() (*x509.CertPool, error) {
 	return pool, nil
 }
 
-func tlsConfig(roots *x509.CertPool) *tls.Config {
-	return &tls.Config{RootCAs: roots, ServerName: "api.github.com", MinVersion: tls.VersionTLS12}
+// writeStatus writes the whole file in one shot; a torn write reads back as
+// an unparseable file, which the tray treats as "no update information".
+func writeStatus(path string, fields map[string]string) {
+	var b strings.Builder
+	for _, k := range []string{"state", "latest", "current", "asset", "assetbytes", "checkedat", "err"} {
+		if v, ok := fields[k]; ok {
+			b.WriteString(k)
+			b.WriteByte('=')
+			b.WriteString(v)
+			b.WriteString("\n")
+		}
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0644)
+	if err != nil {
+		return
+	}
+	f.WriteString(b.String())
+	f.Close()
 }
 
-// resolve isolates name resolution from the rest so a failure names its stage.
-func resolve(ctx context.Context, log *report.Log, roots *x509.CertPool) (string, error) {
-	t0 := time.Now()
-	addrs, err := net.DefaultResolver.LookupHost(ctx, "api.github.com")
-	if err != nil {
-		return "", err
+// compareVersions orders dotted version tags with an optional leading v.
+func compareVersions(a, b string) int {
+	pa, pb := parseVersion(a), parseVersion(b)
+	for i := 0; i < 4; i++ {
+		if pa[i] != pb[i] {
+			if pa[i] < pb[i] {
+				return -1
+			}
+			return 1
+		}
 	}
-	log.F("resolved api.github.com -> %v in %s", addrs, time.Since(t0).Truncate(time.Millisecond))
-	return addrs[0], nil
+	return 0
 }
 
-// handshake proves the compiled-in roots validate GitHub's chain and reports
-// what the guest's TLS stack actually negotiated.
-func handshake(ctx context.Context, log *report.Log, roots *x509.CertPool, ip string) error {
-	t0 := time.Now()
-	d := net.Dialer{Timeout: dialTimeout}
-	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(ip, "443"))
-	if err != nil {
-		return err
+func parseVersion(s string) [4]int {
+	var out [4]int
+	s = strings.TrimPrefix(strings.TrimSpace(s), "v")
+	for i, part := range strings.SplitN(s, ".", 4) {
+		if i > 3 {
+			break
+		}
+		out[i], _ = strconv.Atoi(part)
 	}
-	defer conn.Close()
-	tc := tls.Config{RootCAs: roots, ServerName: "api.github.com", MinVersion: tls.VersionTLS12}
-	tconn := tls.Client(conn, &tc)
-	if err := tconn.HandshakeContext(ctx); err != nil {
-		return err
-	}
-	defer tconn.Close()
-	st := tconn.ConnectionState()
-	leaf := ""
-	if len(st.PeerCertificates) > 0 {
-		leaf = st.PeerCertificates[0].Issuer.CommonName
-	}
-	log.F("TLS %s cipher 0x%04x, %d chain certs, leaf issued by %q, in %s",
-		tlsVersionName(st.Version), st.CipherSuite, len(st.PeerCertificates), leaf,
-		time.Since(t0).Truncate(time.Millisecond))
-	return nil
-}
-
-func tlsVersionName(v uint16) string {
-	switch v {
-	case tls.VersionTLS12:
-		return "1.2"
-	case tls.VersionTLS13:
-		return "1.3"
-	}
-	return fmt.Sprintf("0x%04x", v)
-}
-
-// fetch does the real HTTPS request and reads the newest-release JSON.
-func fetch(ctx context.Context, log *report.Log, roots *x509.CertPool) (release, string, error) {
-	var rel release
-	client := &http.Client{
-		Timeout:   dialTimeout,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}},
-	}
-	t0 := time.Now()
-	req, err := http.NewRequestWithContext(ctx, "GET", releasesURL, nil)
-	if err != nil {
-		return rel, "", err
-	}
-	req.Header.Set("User-Agent", userAgent)
-	resp, err := client.Do(req)
-	if err != nil {
-		return rel, "", err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return rel, "", err
-	}
-	log.F("GET %s -> %d in %s", releasesURL, resp.StatusCode, time.Since(t0).Truncate(time.Millisecond))
-	if resp.StatusCode != 200 {
-		return rel, "", fmt.Errorf("status %d: %s", resp.StatusCode, truncate(string(body), 200))
-	}
-	if err := json.Unmarshal(body, &rel); err != nil {
-		return rel, "", err
-	}
-	return rel, resp.Header.Get("Date"), nil
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "..."
+	return out
 }
